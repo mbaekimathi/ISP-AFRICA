@@ -840,6 +840,34 @@ def _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, i
     return list(gadgets.values())
 
 
+def _merge_registrations(gadgets, rows):
+    """Fold wireless/CAPsMAN registration stats into already-scoped gadgets.
+
+    Rows only enrich gadgets the port scope already admitted — a shared CAP
+    serving other customers must not leak their MACs in. 'bytes' is the AP's
+    'tx,rx' counter pair: tx toward the client (out of the router), rx from
+    it (in). rx/tx-rate are negotiated PHY rates, not live throughput, so
+    they stay out of downBps/upBps. last-ip can surface a client address the
+    NAS never ARP'd for — useful on its own, and it lets the connection table
+    match the gadget when the address is one the NAS routes.
+    """
+    by_mac = {norm_mac(item["mac"]): item for item in gadgets}
+    for row in rows or []:
+        item = by_mac.get(norm_mac(row.get("mac-address")))
+        if item is None:
+            continue
+        sent, _, received = str(row.get("bytes") or "").partition(",")
+        item["bytesOut"] += byte_count(sent)
+        item["bytesIn"] += byte_count(received)
+        item["ip"] = item["ip"] or str(row.get("last-ip") or "").strip()
+        item["online"] = True
+        uptime = str(row.get("uptime") or "")
+        item["uptime"] = uptime or item["uptime"]
+        item["seconds"] = max(item["seconds"], uptime_seconds(uptime))
+        if item["via"] in ("lan", "dhcp"):
+            item["via"] = "wifi"
+
+
 def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_PORT, opener=None):
     """End devices the router can see on its LAN.
 
@@ -857,6 +885,11 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
     The connection table is only read when at least one gadget has an IP —
     behind a NAT'd CPE no per-device traffic is knowable, so the read is
     skipped. DNS static entries name gadgets without a DHCP host-name.
+
+    Wireless clients registered on the NAS's own interfaces or on CAPsMAN
+    CAPs get byte counters, uptime and a last-seen IP even when the LAN is
+    NAT'd — registration rows only ever enrich gadgets the port scope
+    already admitted.
     """
     connect = opener or socket.create_connection
     try:
@@ -879,6 +912,11 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
         gadgets = _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, interface, peer_mac)
         if gadgets is None:
             return []
+        _merge_registrations(
+            gadgets,
+            optional_rows(sock, reader, "/caps-man/registration-table/print")
+            + optional_rows(sock, reader, "/interface/wireless/registration-table/print"),
+        )
         if any(item["ip"] for item in gadgets):
             dns_static = optional_rows(sock, reader, "/ip/dns/static/print")
             connections = optional_rows(sock, reader, "/ip/firewall/connection/print")

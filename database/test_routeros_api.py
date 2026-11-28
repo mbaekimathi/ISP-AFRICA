@@ -560,6 +560,8 @@ class RouterOsApiTests(unittest.TestCase):
                 + done,
                 done,  # hotspot hosts
                 done,  # hotspot active
+                done,  # caps-man registrations
+                done,  # wireless registrations
                 done,  # dns static
                 done,  # firewall connections
             ]
@@ -606,6 +608,8 @@ class RouterOsApiTests(unittest.TestCase):
                 sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=on-interface=ether2") + done,
                 done,  # hotspot hosts
                 done,  # hotspot active
+                done,  # caps-man registrations
+                done,  # wireless registrations
                 sentence("!re", "=name=ap.upstairs", "=address=10.10.0.242") + done,  # dns static
                 sentence(
                     "!re",
@@ -657,6 +661,8 @@ class RouterOsApiTests(unittest.TestCase):
                 sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=on-interface=ether2") + done,
                 done,  # hotspot hosts
                 done,  # hotspot active
+                done,  # caps-man registrations
+                done,  # wireless registrations
             ]
         )
         gadgets = routeros_api.lan_gadgets(
@@ -697,6 +703,52 @@ class RouterOsApiTests(unittest.TestCase):
             opener=lambda _address, _timeout: sock,
         )
         self.assertEqual(gadgets, [])
+
+    def test_lan_gadgets_merges_wireless_registrations(self):
+        done = sentence("!done")
+        sock = ScriptedSocket(
+            [
+                done,  # login
+                done,  # arp — nothing learned at L3
+                done,  # leases
+                sentence("!re", "=mac-address=88:3F:D3:38:F2:EF", "=on-interface=ether2") + done,
+                done,  # hotspot hosts
+                done,  # hotspot active
+                sentence(  # caps-man registrations
+                    "!re",
+                    "=mac-address=88:3F:D3:38:F2:EF",
+                    "=interface=cap-2floor",
+                    "=bytes=90000,2000",
+                    "=uptime=1h30m",
+                    "=last-ip=192.168.8.55",
+                )
+                + sentence(  # another customer's client — must be ignored
+                    "!re",
+                    "=mac-address=AA:BB:CC:DD:EE:FF",
+                    "=bytes=1,2",
+                    "=uptime=5m",
+                )
+                + done,
+                done,  # wireless registrations
+                sentence("!re", "=name=amina-phone", "=address=192.168.8.55") + done,  # dns static
+                done,  # firewall connections
+            ]
+        )
+        gadgets = routeros_api.lan_gadgets(
+            "10.88.0.2",
+            "secret-password",
+            "ether2",
+            opener=lambda _address, _timeout: sock,
+        )
+        self.assertEqual(len(gadgets), 1)
+        gadget = gadgets[0]
+        self.assertEqual(gadget["ip"], "192.168.8.55")
+        self.assertEqual(gadget["name"], "amina-phone")
+        self.assertEqual(gadget["bytesOut"], 90000)
+        self.assertEqual(gadget["bytesIn"], 2000)
+        self.assertEqual(gadget["seconds"], 5400)
+        self.assertTrue(gadget["online"])
+        self.assertEqual(gadget["via"], "wifi")
 
     def test_hotspot_hosts_lists_connected_unpaid_devices(self):
         sock = ScriptedSocket(
