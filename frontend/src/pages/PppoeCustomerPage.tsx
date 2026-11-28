@@ -174,7 +174,7 @@ function duration(seconds: number) {
 }
 
 function viaLabel(via: string | undefined) {
-  const map: Record<string, string> = { pppoe: "PPPoE", dhcp: "DHCP", hotspot: "Hotspot", voucher: "Voucher", lan: "LAN" };
+  const map: Record<string, string> = { pppoe: "PPPoE", dhcp: "DHCP", hotspot: "Hotspot", voucher: "Voucher", lan: "LAN", wifi: "Wi-Fi" };
   return map[via ?? ""] ?? "";
 }
 
@@ -986,175 +986,171 @@ export function PppoeCustomerPage() {
         />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.85fr)]">
-        <div className="grid min-w-0 gap-4 content-start">
-          <section className="card overflow-hidden">
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-              <div>
-                <h2 className="text-sm font-semibold">Devices</h2>
-                <p className="text-xs text-muted-foreground">
-                  {devices.length} device{devices.length === 1 ? "" : "s"} on this account
-                </p>
-              </div>
-              <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
-                {devices.filter((device) => device.online).length} online
-              </span>
-            </header>
-            <div className="px-4 py-2 sm:px-5">
-              {devices.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">No devices have connected yet.</p>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {devices.map((device) => {
-                    const meta: string[] = [];
-                    if (device.online && device.rates && (device.rates.downBps > 0 || device.rates.upBps > 0)) {
-                      meta.push(`${rateLabel(device.rates.upBps)}↓ ${rateLabel(device.rates.downBps)}↑`);
-                    }
-                    if (device.bytesIn > 0 || device.bytesOut > 0) {
-                      meta.push(`${bytes(device.bytesIn)}↓ ${bytes(device.bytesOut)}↑`);
-                    }
-                    if (device.sessions > 0) {
-                      meta.push(`${device.sessions} session${device.sessions === 1 ? "" : "s"}`);
-                    }
-                    if (meta.length === 0) {
-                      meta.push(device.online ? "Idle" : "No traffic yet");
-                    }
-                    return (
-                      <li key={device.mac} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3">
-                        <div className="min-w-0">
-                          <p className="flex items-center gap-2 text-sm font-medium">
-                            <span className={cn("h-2 w-2 shrink-0 rounded-full", device.online ? "bg-success" : "bg-border")} aria-hidden="true" />
-                            {device.name ||
-                              (device.kind === "router"
-                                ? device.vendor
-                                  ? `${device.vendor} router`
-                                  : "Customer router"
-                                : device.vendor || "Unknown device")}
-                            {device.kind === "router" ? (
-                              <span className="rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">Router</span>
-                            ) : null}
-                          </p>
-                          <p className="truncate text-xs text-muted-foreground">
-                            <code>{device.mac}</code>
-                            {viaLabel(device.via) ? ` · ${viaLabel(device.via)}` : ""}
-                            {device.ip ? ` · ${device.ip}` : ""}
-                          </p>
-                        </div>
-                        <div className="text-left text-xs tabular-nums text-muted-foreground sm:text-right">
-                          <p className={device.online ? "font-medium text-success" : ""}>
-                            {device.online ? `Online ${device.onlineFor || ""}`.trim() : `Last seen ${device.lastSeen ?? "never"}`}
-                          </p>
-                          <p>{meta.join(" · ")}</p>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {!subscriber.accessInterface ? (
-                <p className="border-t border-border py-3 text-xs text-muted-foreground">
-                  Online sessions list gadgets on this client&apos;s access port (not the whole bridge). Save a VLAN / access
-                  interface on the customer to keep listing them when they are offline.
-                </p>
-              ) : null}
+      <div className="mt-4 grid min-w-0 gap-4">
+        <section className="card overflow-hidden">
+          <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-semibold">Usage</h2>
+              <p className="text-xs tabular-nums text-muted-foreground">
+                Last 30 days · {bytes(subscriber.usage.monthBytesIn + subscriber.usage.monthBytesOut)} ({bytes(subscriber.usage.monthBytesIn)}↓{" "}
+                {bytes(subscriber.usage.monthBytesOut)}↑)
+              </p>
             </div>
-          </section>
-
-          <section className="card overflow-hidden">
-            <header className="flex flex-wrap items-baseline justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-              <div>
-                <h2 className="text-sm font-semibold">Usage</h2>
+          </header>
+          <div className="grid gap-5 p-4 sm:p-5">
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <p className="flex items-center gap-2 text-sm font-medium">
+                  Live speed
+                  <span className="live-dot" aria-hidden="true" />
+                </p>
                 <p className="text-xs tabular-nums text-muted-foreground">
-                  Last 30 days · {bytes(subscriber.usage.monthBytesIn + subscriber.usage.monthBytesOut)} ({bytes(subscriber.usage.monthBytesIn)}↓{" "}
-                  {bytes(subscriber.usage.monthBytesOut)}↑)
+                  {latestSample ? (
+                    <>
+                      <span className="text-success">↓</span> {rateLabel(latestSample.downBps)}{" "}
+                      <span className="text-primary">↑</span> {rateLabel(latestSample.upBps)}
+                    </>
+                  ) : (
+                    "Collecting…"
+                  )}
                 </p>
               </div>
-            </header>
-            <div className="grid gap-5 p-4 sm:p-5">
-              <div>
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="flex items-center gap-2 text-sm font-medium">
-                    Live speed
-                    <span className="live-dot" aria-hidden="true" />
-                  </p>
-                  <p className="text-xs tabular-nums text-muted-foreground">
-                    {latestSample ? (
-                      <>
-                        <span className="text-success">↓</span> {rateLabel(latestSample.downBps)}{" "}
-                        <span className="text-primary">↑</span> {rateLabel(latestSample.upBps)}
-                      </>
-                    ) : (
-                      "Collecting…"
-                    )}
-                  </p>
-                </div>
-                {liveSamples.length < 2 ? (
-                  <p className="mt-3 text-sm text-muted-foreground">Collecting live samples…</p>
-                ) : (
-                  <LiveTrendChart
-                    ariaLabel="Live throughput trend"
-                    formatValue={rateLabel}
-                    data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBps, b: sample.upBps }))}
-                  />
-                )}
-              </div>
-              <div className="border-t border-border pt-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="text-sm font-medium">Live usage</p>
-                  <p className="text-xs tabular-nums text-muted-foreground">
-                    {latestSample && firstSampleAt
-                      ? `↓ ${bytes(latestSample.downBytes)} ↑ ${bytes(latestSample.upBytes)} since ${clockLabel(firstSampleAt)}`
-                      : "Accumulates while this page is open."}
-                  </p>
-                </div>
-                {liveSamples.length < 2 ? (
-                  <p className="mt-3 text-sm text-muted-foreground">Usage builds up here as live samples arrive.</p>
-                ) : (
-                  <LiveTrendChart
-                    ariaLabel="Live usage trend"
-                    formatValue={bytes}
-                    data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBytes, b: sample.upBytes }))}
-                  />
-                )}
-              </div>
-              <div className="border-t border-border pt-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="text-sm font-medium">Online activity</p>
-                  <p className="text-xs tabular-nums text-muted-foreground">Last 3 hours · {totalOnline} min online</p>
-                </div>
-                {usageTrend === null ? (
-                  <p className="mt-3 text-sm text-muted-foreground">Reading activity…</p>
-                ) : (
-                  <TrendChart
-                    ariaLabel="Online activity"
-                    emptyText="No activity in the last 3 hours."
-                    formatY={(value) => `${value} min`}
-                    data={usageTrend.map((point) => ({ x: point.label, y: point.minutes }))}
-                  />
-                )}
-              </div>
-              <div className="border-t border-border pt-5">
-                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
-                  <p className="text-sm font-medium">Router health · {subscriber.routerName}</p>
-                  <p className="text-xs tabular-nums text-muted-foreground">Last 3 hours · {totalDown} min down</p>
-                </div>
-                {healthTrend === null ? (
-                  <p className="mt-3 text-sm text-muted-foreground">Reading router health…</p>
-                ) : (
-                  <TrendChart
-                    ariaLabel="Router downtime"
-                    emptyText="No downtime recorded."
-                    formatY={(value) => `${value} min`}
-                    data={healthTrend.map((point) => ({ x: point.label, y: point.minutes }))}
-                  />
-                )}
-              </div>
+              {liveSamples.length < 2 ? (
+                <p className="mt-3 text-sm text-muted-foreground">Collecting live samples…</p>
+              ) : (
+                <LiveTrendChart
+                  ariaLabel="Live throughput trend"
+                  formatValue={rateLabel}
+                  data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBps, b: sample.upBps }))}
+                />
+              )}
             </div>
-          </section>
-        </div>
+            <div className="border-t border-border pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <p className="text-sm font-medium">Live usage</p>
+                <p className="text-xs tabular-nums text-muted-foreground">
+                  {latestSample && firstSampleAt
+                    ? `↓ ${bytes(latestSample.downBytes)} ↑ ${bytes(latestSample.upBytes)} since ${clockLabel(firstSampleAt)}`
+                    : "Accumulates while this page is open."}
+                </p>
+              </div>
+              {liveSamples.length < 2 ? (
+                <p className="mt-3 text-sm text-muted-foreground">Usage builds up here as live samples arrive.</p>
+              ) : (
+                <LiveTrendChart
+                  ariaLabel="Live usage trend"
+                  formatValue={bytes}
+                  data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBytes, b: sample.upBytes }))}
+                />
+              )}
+            </div>
+            <div className="border-t border-border pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <p className="text-sm font-medium">Online activity</p>
+                <p className="text-xs tabular-nums text-muted-foreground">Last 3 hours · {totalOnline} min online</p>
+              </div>
+              {usageTrend === null ? (
+                <p className="mt-3 text-sm text-muted-foreground">Reading activity…</p>
+              ) : (
+                <TrendChart
+                  ariaLabel="Online activity"
+                  emptyText="No activity in the last 3 hours."
+                  formatY={(value) => `${value} min`}
+                  data={usageTrend.map((point) => ({ x: point.label, y: point.minutes }))}
+                />
+              )}
+            </div>
+            <div className="border-t border-border pt-5">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                <p className="text-sm font-medium">Router health · {subscriber.routerName}</p>
+                <p className="text-xs tabular-nums text-muted-foreground">Last 3 hours · {totalDown} min down</p>
+              </div>
+              {healthTrend === null ? (
+                <p className="mt-3 text-sm text-muted-foreground">Reading router health…</p>
+              ) : (
+                <TrendChart
+                  ariaLabel="Router downtime"
+                  emptyText="No downtime recorded."
+                  formatY={(value) => `${value} min`}
+                  data={healthTrend.map((point) => ({ x: point.label, y: point.minutes }))}
+                />
+              )}
+            </div>
+          </div>
+        </section>
 
-        <section className="card flex min-h-[22rem] min-w-0 flex-col overflow-hidden xl:max-h-[44rem]">
+        <section className="card overflow-hidden">
           <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-semibold">Devices</h2>
+              <p className="text-xs text-muted-foreground">
+                {devices.length} device{devices.length === 1 ? "" : "s"} on this account
+              </p>
+            </div>
+            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+              {devices.filter((device) => device.online).length} online
+            </span>
+          </header>
+          <div className="px-4 py-2 sm:px-5">
+            {devices.length === 0 ? (
+              <p className="py-8 text-center text-sm text-muted-foreground">No devices have connected yet.</p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {devices.map((device) => {
+                  const meta: string[] = [];
+                  if (device.online && device.rates && (device.rates.downBps > 0 || device.rates.upBps > 0)) {
+                    meta.push(`${rateLabel(device.rates.upBps)}↓ ${rateLabel(device.rates.downBps)}↑`);
+                  }
+                  if (device.bytesIn > 0 || device.bytesOut > 0) {
+                    meta.push(`${bytes(device.bytesIn)}↓ ${bytes(device.bytesOut)}↑`);
+                  }
+                  if (device.sessions > 0) {
+                    meta.push(`${device.sessions} session${device.sessions === 1 ? "" : "s"}`);
+                  }
+                  if (meta.length === 0) {
+                    meta.push(device.online ? "Idle" : "No traffic yet");
+                  }
+                  return (
+                    <li key={device.mac} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3">
+                      <div className="min-w-0">
+                        <p className="flex items-center gap-2 text-sm font-medium">
+                          <span className={cn("h-2 w-2 shrink-0 rounded-full", device.online ? "bg-success" : "bg-border")} aria-hidden="true" />
+                          {device.name ||
+                            (device.kind === "router"
+                              ? device.vendor
+                                ? `${device.vendor} router`
+                                : "Customer router"
+                              : device.vendor || "Unknown device")}
+                          {device.kind === "router" ? (
+                            <span className="rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">Router</span>
+                          ) : null}
+                        </p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          <code>{device.mac}</code>
+                          {viaLabel(device.via) ? ` · ${viaLabel(device.via)}` : ""}
+                          {device.ip ? ` · ${device.ip}` : ""}
+                        </p>
+                      </div>
+                      <div className="text-left text-xs tabular-nums text-muted-foreground sm:text-right">
+                        <p className={device.online ? "font-medium text-success" : ""}>
+                          {device.online ? `Online ${device.onlineFor || ""}`.trim() : `Last seen ${device.lastSeen ?? "never"}`}
+                        </p>
+                        <p>{meta.join(" · ")}</p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {!subscriber.accessInterface ? (
+              <p className="border-t border-border py-3 text-xs text-muted-foreground">
+                Online sessions list gadgets on this client&apos;s access port (not the whole bridge). Save a VLAN / access
+                interface on the customer to keep listing them when they are offline.
+              </p>
+            ) : null}
+          </div>
+
+          <header className="flex flex-wrap items-center justify-between gap-2 border-y border-border px-4 py-3 sm:px-5">
             <div>
               <h2 className="text-sm font-semibold">History</h2>
               <p className="text-xs text-muted-foreground">{history.length} events</p>
@@ -1163,7 +1159,7 @@ export function PppoeCustomerPage() {
               Export CSV
             </button>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
+          <div className="max-h-[28rem] overflow-y-auto px-4 py-3 sm:px-5">
             {history.length === 0 ? (
               <p className="py-8 text-center text-sm text-muted-foreground">No activity yet.</p>
             ) : (

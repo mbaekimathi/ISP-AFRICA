@@ -724,192 +724,139 @@ export function HotspotClientPage() {
         />
       </div>
 
-      <div className="mt-4 grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(20rem,0.85fr)]">
-        <div className="grid min-w-0 gap-4 content-start">
-          <section className="card overflow-hidden">
-            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-              <div>
-                <h2 className="text-sm font-semibold">Devices</h2>
-                <p className="text-xs text-muted-foreground">
-                  {detail.devices.length} device{detail.devices.length === 1 ? "" : "s"} on this purchase
-                </p>
-              </div>
-              <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
-                {detail.devices.filter((device) => device.online).length} online
-              </span>
-            </header>
-            <div className="px-4 py-2 sm:px-5">
-              {!detail.routerReachable ? (
-                <p className="notice mb-3 text-sm">
-                  {client.routerName || "The router"} did not answer, so live status may be out of date.
-                </p>
-              ) : null}
-              {detail.devices.length === 0 ? (
-                <p className="py-8 text-center text-sm text-muted-foreground">Devices appear here once the payment is confirmed.</p>
-              ) : (
-                <ul className="divide-y divide-border">
-                  {detail.devices.map((device, index) => {
-                    const state = deviceState(device);
-                    const left = device.sessionTimeLeft
-                      ? device.sessionTimeLeft
-                      : device.secondsLeft != null && device.secondsLeft > 0
-                        ? duration(device.secondsLeft)
-                        : device.status === "issued"
-                          ? `Up to ${duration(device.seconds)}`
-                          : "—";
-                    return (
-                      <li key={device.id || device.mac || index} className="flex items-center gap-3 py-3">
-                        <span
-                          className={cn(
-                            "flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
-                            device.online
-                              ? "bg-emerald-500/10 text-emerald-600"
-                              : device.connected
-                                ? "bg-amber-500/10 text-amber-600"
-                                : "bg-primary/10 text-primary",
-                          )}
-                          aria-hidden="true"
-                        >
-                          {device.payer ? <UserRound className="h-4 w-4" /> : <Ticket className="h-4 w-4" />}
-                        </span>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-sm font-medium">{device.payer ? "Paying device" : `Device ${index + 1}`}</span>
-                            <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
-                          </div>
-                          <p className="truncate text-xs text-muted-foreground">
-                            {device.mac || "No device yet"}
-                            {device.ip ? ` · ${device.ip}` : ""}
-                          </p>
-                        </div>
-                        <div className="shrink-0 text-right">
-                          {device.code ? (
-                            <button
-                              type="button"
-                              aria-label={`Copy voucher ${device.code}`}
-                              className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-primary"
-                              onClick={() => copyCode(device.code)}
-                            >
-                              {device.code}
-                              {copiedCode === device.code ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
-                            </button>
-                          ) : null}
-                          <p className="text-xs tabular-nums text-muted-foreground">{left}</p>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-              {(detail.hosts?.length ?? 0) ? (
-                <div className="border-t border-border py-3">
-                  <p className="text-xs font-semibold text-warning">On the Wi-Fi, not surfing</p>
-                  <ul className="mt-2 grid gap-1.5">
-                    {(detail.hosts ?? []).map((host) => (
-                      <li key={host.mac} className="flex flex-wrap justify-between gap-x-3 text-xs">
-                        <span className="font-medium">{host.label || host.mac}</span>
-                        <span className="text-muted-foreground">
-                          {host.ip || "—"} · on for {host.uptime || "—"}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ) : null}
-            </div>
-          </section>
-
-          <section className="card overflow-hidden">
-            <header className="border-b border-border px-4 py-3 sm:px-5">
-              <h2 className="text-sm font-semibold">Usage</h2>
-              <p className="text-xs tabular-nums text-muted-foreground">
-                {bytes(detail.usage.bytesIn)} down · {bytes(detail.usage.bytesOut)} up · last 14 days
-              </p>
-            </header>
-            <div className="grid gap-4 p-4 sm:p-5">
-              <TrendChart
-                data={(detail.usage.days ?? []).map((day) => ({ x: day.day.slice(5), y: day.bytesIn + day.bytesOut }))}
-                formatY={bytes}
-                emptyText="No usage recorded yet."
-                ariaLabel="Hotspot guest usage for the last 14 days"
-              />
-              {detail.sessions.length ? (
-                <ul className="divide-y divide-border border-t border-border">
-                  {detail.sessions.map((session, index) => (
-                    <li key={index} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-sm">
-                      <span className="min-w-0">
-                        <span className="font-medium">{session.label}</span>
-                        <span className="block text-xs text-muted-foreground">
-                          {session.start ?? "—"} → {session.live ? "now" : session.stop ?? "—"}
-                        </span>
+      <div className="mt-4 grid min-w-0 gap-4">
+        <section className="card overflow-hidden">
+          <header className="border-b border-border px-4 py-3 sm:px-5">
+            <h2 className="text-sm font-semibold">Usage</h2>
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {bytes(detail.usage.bytesIn)} down · {bytes(detail.usage.bytesOut)} up · last 14 days
+            </p>
+          </header>
+          <div className="grid gap-4 p-4 sm:p-5">
+            <TrendChart
+              data={(detail.usage.days ?? []).map((day) => ({ x: day.day.slice(5), y: day.bytesIn + day.bytesOut }))}
+              formatY={bytes}
+              emptyText="No usage recorded yet."
+              ariaLabel="Hotspot guest usage for the last 14 days"
+            />
+            {detail.sessions.length ? (
+              <ul className="divide-y divide-border border-t border-border">
+                {detail.sessions.map((session, index) => (
+                  <li key={index} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-2.5 text-sm">
+                    <span className="min-w-0">
+                      <span className="font-medium">{session.label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {session.start ?? "—"} → {session.live ? "now" : session.stop ?? "—"}
                       </span>
-                      <span className="text-right text-xs tabular-nums text-muted-foreground">
-                        {session.live ? <StatusBadge tone="active">Live</StatusBadge> : duration(session.seconds)}
-                        <span className="block">{bytes(session.bytesIn + session.bytesOut)}</span>
+                    </span>
+                    <span className="text-right text-xs tabular-nums text-muted-foreground">
+                      {session.live ? <StatusBadge tone="active">Live</StatusBadge> : duration(session.seconds)}
+                      <span className="block">{bytes(session.bytesIn + session.bytesOut)}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        </section>
+
+        <section className="card overflow-hidden">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+            <div>
+              <h2 className="text-sm font-semibold">Devices</h2>
+              <p className="text-xs text-muted-foreground">
+                {detail.devices.length} device{detail.devices.length === 1 ? "" : "s"} on this purchase
+              </p>
+            </div>
+            <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[11px] font-semibold tabular-nums text-muted-foreground">
+              {detail.devices.filter((device) => device.online).length} online
+            </span>
+          </header>
+          <div className="px-4 py-2 sm:px-5">
+            {!detail.routerReachable ? (
+              <p className="notice mb-3 text-sm">
+                {client.routerName || "The router"} did not answer, so live status may be out of date.
+              </p>
+            ) : null}
+            {detail.devices.length === 0 ? (
+              <p className="py-8 text-center text-sm text-muted-foreground">Devices appear here once the payment is confirmed.</p>
+            ) : (
+              <ul className="divide-y divide-border">
+                {detail.devices.map((device, index) => {
+                  const state = deviceState(device);
+                  const left = device.sessionTimeLeft
+                    ? device.sessionTimeLeft
+                    : device.secondsLeft != null && device.secondsLeft > 0
+                      ? duration(device.secondsLeft)
+                      : device.status === "issued"
+                        ? `Up to ${duration(device.seconds)}`
+                        : "—";
+                  return (
+                    <li key={device.id || device.mac || index} className="flex items-center gap-3 py-3">
+                      <span
+                        className={cn(
+                          "flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
+                          device.online
+                            ? "bg-emerald-500/10 text-emerald-600"
+                            : device.connected
+                              ? "bg-amber-500/10 text-amber-600"
+                              : "bg-primary/10 text-primary",
+                        )}
+                        aria-hidden="true"
+                      >
+                        {device.payer ? <UserRound className="h-4 w-4" /> : <Ticket className="h-4 w-4" />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium">{device.payer ? "Paying device" : `Device ${index + 1}`}</span>
+                          <StatusBadge tone={state.tone}>{state.label}</StatusBadge>
+                        </div>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {device.mac || "No device yet"}
+                          {device.ip ? ` · ${device.ip}` : ""}
+                        </p>
+                      </div>
+                      <div className="shrink-0 text-right">
+                        {device.code ? (
+                          <button
+                            type="button"
+                            aria-label={`Copy voucher ${device.code}`}
+                            className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-primary"
+                            onClick={() => copyCode(device.code)}
+                          >
+                            {device.code}
+                            {copiedCode === device.code ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+                          </button>
+                        ) : null}
+                        <p className="text-xs tabular-nums text-muted-foreground">{left}</p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {(detail.hosts?.length ?? 0) ? (
+              <div className="border-t border-border py-3">
+                <p className="text-xs font-semibold text-warning">On the Wi-Fi, not surfing</p>
+                <ul className="mt-2 grid gap-1.5">
+                  {(detail.hosts ?? []).map((host) => (
+                    <li key={host.mac} className="flex flex-wrap justify-between gap-x-3 text-xs">
+                      <span className="font-medium">{host.label || host.mac}</span>
+                      <span className="text-muted-foreground">
+                        {host.ip || "—"} · on for {host.uptime || "—"}
                       </span>
                     </li>
                   ))}
                 </ul>
-              ) : null}
-            </div>
-          </section>
+              </div>
+            ) : null}
+          </div>
 
-          {detail.transactions.length ? (
-            <section className="card overflow-hidden">
-              <header className="border-b border-border px-4 py-3 sm:px-5">
-                <h2 className="text-sm font-semibold">Payments</h2>
-                <p className="text-xs text-muted-foreground">
-                  {detail.transactions.length} payment{detail.transactions.length === 1 ? "" : "s"} for this guest
-                </p>
-              </header>
-              <ul className="divide-y divide-border px-4 sm:px-5">
-                {detail.transactions.map((tx) => (
-                  <li key={tx.id} className="flex items-center gap-3 py-3">
-                    <span
-                      className={cn(
-                        "flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
-                        tx.status === "paid"
-                          ? "bg-emerald-500/10 text-emerald-600"
-                          : tx.status === "failed"
-                            ? "bg-red-500/10 text-red-600"
-                            : "bg-amber-500/10 text-amber-600",
-                      )}
-                      aria-hidden="true"
-                    >
-                      <Wallet className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-sm font-semibold tabular-nums">{money(tx.amount)}</span>
-                        <span className="text-sm text-muted-foreground">{tx.packageName}</span>
-                        <StatusBadge tone={statusTone[tx.status] ?? "neutral"}>{tx.status}</StatusBadge>
-                      </div>
-                      <p className="truncate text-xs text-muted-foreground">
-                        {tx.paidAt ?? tx.createdAt ?? "—"}
-                        {tx.mpesaCode ? ` · ${tx.mpesaCode}` : ""}
-                        {` · ${tx.devices} device${tx.devices === 1 ? "" : "s"}`}
-                      </p>
-                    </div>
-                    {tx.current ? (
-                      <span className="shrink-0 text-xs text-muted-foreground">Viewing</span>
-                    ) : (
-                      <Link to={home(`/hotspot/${tx.id}`)} className="shrink-0 text-xs font-semibold text-primary hover:underline">
-                        Open
-                      </Link>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </section>
-          ) : null}
-        </div>
-
-        <section className="card flex min-h-[22rem] min-w-0 flex-col overflow-hidden xl:max-h-[44rem]">
-          <header className="border-b border-border px-4 py-3 sm:px-5">
+          <header className="border-y border-border px-4 py-3 sm:px-5">
             <h2 className="text-sm font-semibold">History</h2>
             <p className="text-xs text-muted-foreground">{journeyCount} events</p>
           </header>
-          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3 sm:px-5">
+          <div className="max-h-[28rem] overflow-y-auto px-4 py-3 sm:px-5">
             <GenerationTree
               paid={{
                 amount: client.amount,
@@ -924,6 +871,55 @@ export function HotspotClientPage() {
             />
           </div>
         </section>
+
+        {detail.transactions.length ? (
+          <section className="card overflow-hidden">
+            <header className="border-b border-border px-4 py-3 sm:px-5">
+              <h2 className="text-sm font-semibold">Payments</h2>
+              <p className="text-xs text-muted-foreground">
+                {detail.transactions.length} payment{detail.transactions.length === 1 ? "" : "s"} for this guest
+              </p>
+            </header>
+            <ul className="divide-y divide-border px-4 sm:px-5">
+              {detail.transactions.map((tx) => (
+                <li key={tx.id} className="flex items-center gap-3 py-3">
+                  <span
+                    className={cn(
+                      "flex h-9 w-9 shrink-0 items-center justify-center rounded-full",
+                      tx.status === "paid"
+                        ? "bg-emerald-500/10 text-emerald-600"
+                        : tx.status === "failed"
+                          ? "bg-red-500/10 text-red-600"
+                          : "bg-amber-500/10 text-amber-600",
+                    )}
+                    aria-hidden="true"
+                  >
+                    <Wallet className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-semibold tabular-nums">{money(tx.amount)}</span>
+                      <span className="text-sm text-muted-foreground">{tx.packageName}</span>
+                      <StatusBadge tone={statusTone[tx.status] ?? "neutral"}>{tx.status}</StatusBadge>
+                    </div>
+                    <p className="truncate text-xs text-muted-foreground">
+                      {tx.paidAt ?? tx.createdAt ?? "—"}
+                      {tx.mpesaCode ? ` · ${tx.mpesaCode}` : ""}
+                      {` · ${tx.devices} device${tx.devices === 1 ? "" : "s"}`}
+                    </p>
+                  </div>
+                  {tx.current ? (
+                    <span className="shrink-0 text-xs text-muted-foreground">Viewing</span>
+                  ) : (
+                    <Link to={home(`/hotspot/${tx.id}`)} className="shrink-0 text-xs font-semibold text-primary hover:underline">
+                      Open
+                    </Link>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
       </div>
 
       {message ? <p className="mt-4 notice" role="alert">{message}</p> : null}
