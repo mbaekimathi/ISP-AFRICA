@@ -259,6 +259,7 @@ def identify(cursor, ip):
                 """
                 SELECT s.id AS subscriber_id, s.client_id, s.first_name, s.last_name, s.phone,
                        s.pppoe_username, s.status, s.router_id, s.package_id,
+                       COALESCE(p.link_kind, s.link_kind, 'retail') AS link_kind,
                        p.name AS package_name, p.download_mbps, p.upload_mbps,
                        p.simultaneous_devices AS package_devices,
                        sub.price, sub.billing_cycle, sub.cycle_days, sub.grace_days
@@ -505,7 +506,7 @@ def pppoe_packages(cursor, client_id, router_id):
     cursor.execute(
         f"""
         SELECT p.id, p.name, p.price, p.download_mbps, p.upload_mbps, p.availability_routers,
-               p.simultaneous_devices,
+               p.simultaneous_devices, COALESCE(p.link_kind, 'retail') AS link_kind,
                COALESCE(p.service_type, c.service_type, 'pppoe') AS service_type,
                COALESCE(p.validity_amount, c.validity_amount, 1) AS validity_amount,
                COALESCE(p.validity_unit, c.validity_unit, 'months') AS validity_unit,
@@ -537,6 +538,10 @@ def pppoe_offers(cursor, row):
     immediately; the subscription's frozen price is only used when the
     package itself is no longer on sale."""
     offers = pppoe_packages(cursor, row["client_id"], str(row.get("router_id") or ""))
+    tier = str(row.get("link_kind") or "retail")
+    same_tier = [offer for offer in offers if str(offer.get("link_kind") or "retail") == tier]
+    if same_tier:
+        offers = same_tier
     own = next((offer for offer in offers if str(offer["id"]) == str(row["package_id"])), None)
     if own is None and row.get("package_id"):
         cycle = max(1, int(row.get("cycle_days") or 30))
@@ -1661,6 +1666,8 @@ def hotspot_pending_from_row(row):
         "amount": row.get("amount"),
         "download": int(row["download_mbps"] or 0),
         "upload": int(row["upload_mbps"] or 0),
+        "burst": int(row.get("burst_enabled") or 0),
+        "burst_seconds": int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
         "seconds": int(row["periods"] or 1) * validity_seconds(row["validity_amount"], row["validity_unit"]),
         "devices": int(row["devices"] or 1),
         "limits": pppoe_store.hotspot_byte_limits(row),
@@ -2292,7 +2299,9 @@ def authorize_hotspot_grant(pending, voucher=None):
     username = (voucher or {}).get("username") or f"hs-{secrets.token_hex(4)}"
     secret = (voucher or {}).get("password") or secrets.token_hex(4)
     profile = f"hs-{pending['package_id'][:8]}"
-    rate = f"{pending['upload']}M/{pending['download']}M"
+    rate = pppoe_service.burst_limit(
+        pending["upload"], pending["download"], pending.get("burst"), pending.get("burst_seconds")
+    )
     cap = pppoe_store.hotspot_native_cap(pending.get("limits") or {})
     report = routeros_api.authorize_hotspot_client(
         pending["tunnel_ip"],
@@ -3059,6 +3068,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                 "amount": format(Decimal(charged), ".2f"),
                 "download": int(package["download_mbps"]),
                 "upload": int(package["upload_mbps"]),
+                "burst": int(package.get("burst_enabled") or 0),
+                "burst_seconds": int(package.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
                 "seconds": quote_result["seconds"],
                 "devices": quote_result["devices"],
                 "limits": pppoe_store.hotspot_byte_limits(package),
@@ -3340,7 +3351,10 @@ class PortalHandler(BaseHTTPRequestHandler):
                 try:
                     secret = routeros_api.open_password(voucher["api_secret"] or "")
                     profile = f"hs-{str(voucher['package_id'])[:8]}"
-                    rate = f"{int(voucher['upload_mbps'] or 0)}M/{int(voucher['download_mbps'] or 0)}M"
+                    rate = pppoe_service.burst_limit(
+                        voucher["upload_mbps"], voucher["download_mbps"],
+                        voucher.get("burst_enabled"), voucher.get("burst_time_seconds"),
+                    )
                     cap = pppoe_store.hotspot_native_cap(pppoe_store.hotspot_byte_limits(voucher)) or 0
                     routeros_api.authorize_hotspot_client(
                         voucher["tunnel_ip"],

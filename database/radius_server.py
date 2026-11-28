@@ -43,6 +43,7 @@ STATUS_INTERIM = 3
 REPLY_ATTRS = {
     "Framed-IP-Address": (8, "ipaddr"),
     "Reply-Message": (18, "string"),
+    "Framed-Route": (22, "string"),
     "Session-Timeout": (27, "integer"),
     "Idle-Timeout": (28, "integer"),
     "Acct-Interim-Interval": (85, "integer"),

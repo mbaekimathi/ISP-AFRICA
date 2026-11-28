@@ -12,7 +12,7 @@ import { useAuth } from "@/providers/AuthProvider";
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ0123456789";
 
 type RouterOption = { id: string; name: string; tunnelStatus: string };
-type PackageOption = { id: string; name: string; price: string; downloadMbps: number; uploadMbps: number };
+type PackageOption = { id: string; name: string; linkKind?: string; price: string; downloadMbps: number; uploadMbps: number };
 
 function generatePassword() {
   const bytes = new Uint32Array(10);
@@ -41,6 +41,8 @@ const empty = {
   graceDays: "3",
   autoRenew: true,
   staticIp: "",
+  linkLabel: "",
+  routedPrefix: "",
   sessionLimit: "1",
   accessInterface: "",
   mtu: "1492",
@@ -265,7 +267,7 @@ export function PppoeRegisterPage() {
             <select id="package" className="field" value={form.packageId} disabled={!form.routerId} onChange={(event) => setField("packageId", event.target.value)} required>
               <option value="">Choose a package</option>
               {packages.map((item) => (
-                <option key={item.id} value={item.id}>{item.name} · {item.downloadMbps}/{item.uploadMbps} Mbps · KSh {item.price}</option>
+                <option key={item.id} value={item.id}>{item.name}{item.linkKind === "wholesale" ? " (business)" : ""} · {item.downloadMbps}/{item.uploadMbps} Mbps · KSh {item.price}</option>
               ))}
             </select>
           </FormField>
@@ -273,6 +275,14 @@ export function PppoeRegisterPage() {
           <FormField id="serial" label="Router / ONU serial" error={errors.serial}>
             <input id="serial" className="field" value={form.serial} onChange={(event) => setField("serial", event.target.value)} />
           </FormField>
+          {selectedPackage?.linkKind === "wholesale" ? (
+            <>
+              <StatusBadge tone="active">Business / wholesale link</StatusBadge>
+              <FormField id="link-label" label="Link label" error={errors.linkLabel} hint="e.g. Acme Net — Kibera POP">
+                <input id="link-label" className="field" value={form.linkLabel} onChange={(event) => setField("linkLabel", event.target.value)} />
+              </FormField>
+            </>
+          ) : null}
         </section>
         <details className="rounded-xl border border-border bg-surface p-5">
           <summary className="cursor-pointer text-base font-semibold">Billing details</summary>
@@ -318,6 +328,11 @@ export function PppoeRegisterPage() {
             <FormField id="static-ip" label="Static IP" error={errors.staticIp}>
               <input id="static-ip" className="field" value={form.staticIp} onChange={(event) => setField("staticIp", event.target.value)} />
             </FormField>
+            {selectedPackage?.linkKind === "wholesale" ? (
+              <FormField id="routed-prefix" label="Routed prefix" error={errors.routedPrefix} hint="Optional CIDR routed to this link, e.g. 10.60.0.0/24. Needs a static IP.">
+                <input id="routed-prefix" className="field" value={form.routedPrefix} onChange={(event) => setField("routedPrefix", event.target.value)} />
+              </FormField>
+            ) : null}
             <FormField id="sessions" label="Simultaneous sessions" error={errors.sessionLimit}>
               <input id="sessions" className="field" value={form.sessionLimit} onChange={(event) => setField("sessionLimit", event.target.value)} />
             </FormField>

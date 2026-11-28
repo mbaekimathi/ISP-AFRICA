@@ -20,6 +20,9 @@ RESTRICTED_GROUP = "pppoe-restricted"
 EXPIRED_GROUP = "pppoe-expired"
 RESTRICTED_SESSION_SECONDS = 900
 RESTRICTED_RATE_LIMIT = "64k/64k"
+BURST_MULTIPLIER = 2
+DEFAULT_BURST_SECONDS = 8
+MAX_BURST_SECONDS = 300
 
 
 def normalize_phone(value):
@@ -91,6 +94,72 @@ def clean_username(value):
     return text
 
 
+LINK_KINDS = {"retail", "wholesale"}
+
+
+def clean_link_kind(value):
+    """'retail' for a normal subscriber, 'wholesale' for a downstream ISP link."""
+    kind = str(value or "retail").strip().lower()
+    return kind if kind in LINK_KINDS else ""
+
+
+def clean_routed_prefix(value):
+    """'10.60.0.9/24' normalizes to '10.60.0.0/24'. None when empty, 'invalid' when not a CIDR."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return str(ipaddress.ip_network(text, strict=False))
+    except ValueError:
+        return "invalid"
+
+
+def check_routed_prefix(value, context, assigned_ip, errors):
+    """Normalize a routed prefix and append any issues. Returns the CIDR or None.
+
+    A routed block is the wholesale handoff: it must be unique system-wide,
+    stay clear of networks the platform itself uses and the router's framed
+    pool, and ride on a static framed IP as its gateway.
+    """
+    routed = clean_routed_prefix(value)
+    if routed == "invalid":
+        issue(errors, "routedPrefix", "Enter a routed prefix as a CIDR like 10.60.0.0/24, or leave it empty.")
+        return None
+    if not routed:
+        return None
+    net = ipaddress.ip_network(routed)
+    if net.version != 4 or not 8 <= net.prefixlen <= 30:
+        issue(errors, "routedPrefix", "Use an IPv4 routed prefix between /8 and /30.")
+        return routed
+    for item in context.get("routedPrefixes", []):
+        try:
+            if net.overlaps(ipaddress.ip_network(str(item))):
+                issue(errors, "routedPrefix", f"That routed prefix overlaps {item}, which is already assigned.")
+                break
+        except ValueError:
+            continue
+    else:
+        for item in context.get("reservedNets", []):
+            try:
+                if net.overlaps(ipaddress.ip_network(str(item))):
+                    issue(errors, "routedPrefix", "That routed prefix overlaps a network this system manages.")
+                    break
+            except ValueError:
+                continue
+    pool = context.get("pool")
+    if pool and not any(item["field"] == "routedPrefix" for item in errors):
+        try:
+            first = ipaddress.IPv4Address(pool.get("start"))
+            last = ipaddress.IPv4Address(pool.get("end"))
+            if int(net.network_address) <= int(last) and int(net.broadcast_address) >= int(first):
+                issue(errors, "routedPrefix", "That routed prefix overlaps this router's address pool.")
+        except (ipaddress.AddressValueError, TypeError):
+            pass
+    if not assigned_ip and not any(item["field"] == "routedPrefix" for item in errors):
+        issue(errors, "routedPrefix", "A routed prefix needs a static IP as its gateway — assign one or configure the router's address range.")
+    return routed
+
+
 def add_months(day, months):
     index = day.month - 1 + months
     year = day.year + index // 12
@@ -150,8 +219,29 @@ def ipv4_list(start, end):
     return [str(ipaddress.IPv4Address(number)) for number in range(int(first), int(last) + 1)]
 
 
+def burst_limit(upload, download, enabled=False, seconds=DEFAULT_BURST_SECONDS):
+    """MikroTik rate-limit value (rx/tx) with an optional double-speed burst.
+
+    A burst package lets the queue run at double the package rate while the
+    rolling average stays under the sustained cap; the threshold is the
+    package rate itself, so sustained full-speed traffic settles back to the
+    package speed once the burst window fills.
+    """
+    upload, download = int(upload or 0), int(download or 0)
+    base = f"{upload}M/{download}M"
+    if not enabled:
+        return base
+    seconds = max(1, int(seconds or DEFAULT_BURST_SECONDS))
+    return f"{base} {upload * BURST_MULTIPLIER}M/{download * BURST_MULTIPLIER}M {base} {seconds}/{seconds}"
+
+
 def rate_limit(package):
-    return f"{int(package['uploadMbps'])}M/{int(package['downloadMbps'])}M"
+    return burst_limit(
+        package["uploadMbps"],
+        package["downloadMbps"],
+        package.get("burstEnabled"),
+        package.get("burstTimeSeconds"),
+    )
 
 
 def issue(items, field, message):
@@ -316,6 +406,15 @@ def validate_pppoe_provisioning(payload, context, today=None):
             pool_name = None
     else:
         issue(warnings, "staticIp", "No approved address range is saved. RADIUS will use the pool name pppoe-pool.")
+    link_kind = clean_link_kind((package or {}).get("linkKind")) or "retail"
+    link_label = str(payload.get("linkLabel") or "").strip()
+    if len(link_label) > 80:
+        issue(errors, "linkLabel", "Enter a shorter link label.")
+    routed = check_routed_prefix(payload.get("routedPrefix"), context, assigned_ip, errors)
+    if routed and link_kind != "wholesale":
+        issue(errors, "routedPrefix", "Routed prefixes are only available on business (wholesale) packages.")
+    if not routed and link_kind == "wholesale" and not assigned_ip:
+        issue(warnings, "staticIp", "Wholesale links work best with a static IP so the downstream router keeps a fixed address.")
     auto_renew = bool(payload.get("autoRenew", True))
     if errors:
         return {"errors": errors, "warnings": warnings, "normalized": None}
@@ -339,6 +438,9 @@ def validate_pppoe_provisioning(payload, context, today=None):
             "packageId": package["id"],
             "serial": serial,
             "staticIp": assigned_ip,
+            "linkKind": link_kind,
+            "linkLabel": link_label,
+            "routedPrefix": routed,
             "poolName": pool_name,
             "startDate": start.isoformat() if start else None,
             "status": "active" if active else "pending_activation",
@@ -382,6 +484,11 @@ def radius_plan(plan):
         replies.append({"attribute": "Framed-IP-Address", "op": ":=", "value": plan["staticIp"]})
     elif plan.get("poolName"):
         replies.append({"attribute": "Framed-Pool", "op": ":=", "value": plan["poolName"]})
+    if active and plan.get("routedPrefix") and plan.get("staticIp"):
+        # Wholesale handoff: route the downstream ISP's block through their
+        # framed IP. Only sent while active — a restricted session gets no
+        # route, so the routed network loses its return path on re-auth.
+        replies.append({"attribute": "Framed-Route", "op": ":=", "value": f"{plan['routedPrefix']} {plan['staticIp']} 1"})
     if active:
         # No Session-Timeout for a paying subscriber: one fixed at dial time
         # outlives a renewal and cuts the client at the old expiry anyway.
@@ -395,6 +502,12 @@ def radius_plan(plan):
     else:
         replies.append({"attribute": "Session-Timeout", "op": ":=", "value": str(RESTRICTED_SESSION_SECONDS)})
         suspended = plan.get("status") == "suspended"
+        if plan.get("routedPrefix"):
+            # Park the downstream block itself in the blocked list: RouterOS
+            # reads 'list:prefix' as 'add this address to this list', and the
+            # dynamic entry dies with the session.
+            blocked = "pppoe-suspended" if suspended else "pppoe-expired"
+            replies.append({"attribute": "Mikrotik-Address-List", "op": ":=", "value": f"{blocked}:{plan['routedPrefix']}"})
         group = RESTRICTED_GROUP if suspended else EXPIRED_GROUP
         group_replies = [
             {"attribute": "Mikrotik-Rate-Limit", "op": ":=", "value": RESTRICTED_RATE_LIMIT},

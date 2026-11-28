@@ -157,6 +157,25 @@ def register_c2b(cursor, actor_id):
     return {"c2b": gateway_store.c2b_health(cursor), "result": result}, None
 
 
+def mark_c2b_external(cursor, actor_id):
+    """Record URLs Safaricom registered manually — used when the portal app is
+    not entitled to registerurl and Safaricom applies the generated URLs on
+    request. No Daraja call is made."""
+    health = gateway_store.c2b_health(cursor)
+    if not health.get("confirmationUrl") or not health.get("validationUrl"):
+        return None, "Set a public HTTPS callback address first — Safaricom needs the generated URLs."
+    registration = health.get("registration") or {}
+    if registration.get("accountType") != "paybill":
+        return None, "Switch the company account type to Paybill — Till numbers cannot carry an account reference."
+    detail = "Registered externally — Safaricom applied the generated URLs."
+    gateway_store.mark_c2b_registered(cursor, True, detail)
+    gateway_store.audit(
+        cursor, None, "employee", actor_id, "c2b.register.external",
+        new={"detail": detail},
+    )
+    return {"c2b": gateway_store.c2b_health(cursor)}, None
+
+
 def pending_changes(cursor):
     return {"pending": gateway_store.pending_destination_changes(cursor)}
 

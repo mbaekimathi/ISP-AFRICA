@@ -75,6 +75,20 @@ export async function updateAccountProfile(input: AccountInput): Promise<PublicA
   return withProfilePhoto(body.account);
 }
 
+export type LoginCodeCheck = {
+  loginCode: string;
+  available: boolean;
+  reason: string;
+};
+
+export async function checkLoginCode(
+  loginCode: string,
+  kind: "client" | "employee" = "client",
+): Promise<LoginCodeCheck> {
+  const params = new URLSearchParams({ code: loginCode, kind });
+  return apiRequest<LoginCodeCheck>(`/api/login-code/check?${params}`);
+}
+
 export async function loginWithCode(loginCode: string, password: string): Promise<PublicAccount> {
   const body = await apiRequest<{ account: PublicAccount }>("/api/client/login", {
     method: "POST",

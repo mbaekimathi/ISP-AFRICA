@@ -82,6 +82,9 @@ export type Subscriber = {
   buildingName: string;
   houseNumber: string;
   staticIp: string;
+  linkKind?: string;
+  linkLabel?: string;
+  routedPrefix?: string;
   rateLimit: string;
   downloadMbps: number | null;
   uploadMbps: number | null;
@@ -1140,6 +1143,12 @@ export function PppoeCustomerPage() {
                 <InfoRow label="Email">{subscriber.email || "—"}</InfoRow>
                 <InfoRow label="Device serial">{subscriber.serial || "—"}</InfoRow>
                 <InfoRow label="IP assignment">{subscriber.staticIp || "From pool"}</InfoRow>
+                {subscriber.linkKind === "wholesale" ? (
+                  <>
+                    <InfoRow label="Link type">Wholesale{subscriber.linkLabel ? ` · ${subscriber.linkLabel}` : ""}</InfoRow>
+                    {subscriber.routedPrefix ? <InfoRow label="Routed prefix">{subscriber.routedPrefix}</InfoRow> : null}
+                  </>
+                ) : null}
               </dl>
             </div>
             </div>

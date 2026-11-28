@@ -354,6 +354,25 @@ class C2bTests(unittest.TestCase):
         self.assertEqual(body["ResponseType"], "Completed")
         self.assertEqual(body["ConfirmationURL"], "https://cb.example/confirm")
 
+    def test_register_falls_back_to_v2_on_scope_rejection(self):
+        transport = FakeTransport(
+            TOKEN_OK,
+            (400, {"errorMessage": "Error Occurred - Invalid Access Token -"}),
+            TOKEN_OK,
+            ACK,
+        )
+        out = fresh_client(transport).c2b_register(
+            "https://cb.example/confirm", "https://cb.example/validate")
+        self.assertEqual(out["ResponseCode"], "0")
+        self.assertTrue(transport.urls()[-1].endswith("/mpesa/c2b/v2/registerurl"))
+
+    def test_register_does_not_fallback_on_other_errors(self):
+        transport = FakeTransport(TOKEN_OK, (400, {"errorMessage": "Invalid ShortCode"}))
+        with self.assertRaises(DarajaError):
+            fresh_client(transport).c2b_register(
+                "https://cb.example/confirm", "https://cb.example/validate")
+        self.assertFalse(any(url.endswith("v2/registerurl") for url in transport.urls()))
+
     def test_simulate_sandbox_only(self):
         transport = FakeTransport(TOKEN_OK, ACK)
         fresh_client(transport).c2b_simulate(100, "0700123456", "REF1")

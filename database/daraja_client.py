@@ -56,6 +56,7 @@ OAUTH_PATH = "/oauth/v1/generate?grant_type=client_credentials"
 STK_PUSH_PATH = "/mpesa/stkpush/v1/processrequest"
 STK_QUERY_PATH = "/mpesa/stkpushquery/v1/query"
 C2B_REGISTER_PATH = "/mpesa/c2b/v1/registerurl"
+C2B_REGISTER_V2_PATH = "/mpesa/c2b/v2/registerurl"
 C2B_SIMULATE_PATH = "/mpesa/c2b/v1/simulate"
 B2C_PATH = "/mpesa/b2c/v1/paymentrequest"
 B2B_PATH = "/mpesa/b2b/v1/paymentrequest"
@@ -72,6 +73,7 @@ RETRYABLE_PATHS = (
     TRANSACTION_STATUS_PATH,
     ACCOUNT_BALANCE_PATH,
     C2B_REGISTER_PATH,
+    C2B_REGISTER_V2_PATH,
 )
 
 TIMEOUT_SECONDS = 15
@@ -351,15 +353,21 @@ class DarajaClient:
     def c2b_register(self, confirmation_url, validation_url, response_type="Completed"):
         if response_type not in ("Completed", "Cancelled"):
             raise DarajaError("C2B response type must be Completed or Cancelled.")
-        return self._post(
-            C2B_REGISTER_PATH,
-            {
-                "ShortCode": validate_shortcode(self.config.short_code, "business shortcode"),
-                "ResponseType": response_type,
-                "ConfirmationURL": confirmation_url,
-                "ValidationURL": validation_url,
-            },
-        )
+        payload = {
+            "ShortCode": validate_shortcode(self.config.short_code, "business shortcode"),
+            "ResponseType": response_type,
+            "ConfirmationURL": confirmation_url,
+            "ValidationURL": validation_url,
+        }
+        try:
+            return self._post(C2B_REGISTER_PATH, payload)
+        except DarajaError as error:
+            if not _token_scope_error(error):
+                raise
+            # A valid token rejected for this resource can still be entitled on
+            # the v2 endpoint — some live apps are provisioned there only.
+            self._drop_token()
+            return self._post(C2B_REGISTER_V2_PATH, payload)
 
     def c2b_simulate(self, amount, phone, bill_reference=""):
         """Sandbox only — production C2B traffic comes from real subscribers."""
@@ -472,6 +480,15 @@ class DarajaClient:
             **self._payout_urls(result_url, timeout_url),
         }
         return self._post(REVERSAL_PATH, payload, retry=False)
+
+
+def _token_scope_error(error):
+    """The token minted fine but is not authorised for the resource — 401/403
+    or the generic 'Invalid Access Token' body Daraja returns when an app is
+    not subscribed to the API product."""
+    if getattr(error, "status", None) in (401, 403):
+        return True
+    return "invalid access token" in str(error).lower()
 
 
 def _error_body(raw):

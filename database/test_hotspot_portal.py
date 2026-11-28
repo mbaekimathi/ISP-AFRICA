@@ -1366,3 +1366,57 @@ class ByteLimitResolutionTests(unittest.TestCase):
         }
         pending = portal_server.hotspot_pending_from_row(row)
         self.assertEqual(pending["limits"]["fair"]["rate"], "1M/1M")
+
+    def test_pending_row_carries_burst_and_grant_rate_doubles(self):
+        row = {
+            "purchase_id": "pu-1", "client_id": "c1", "device_id": "d1", "package_id": "pkg-1",
+            "mac": "AA:BB:CC:DD:EE:FF", "ip": "10.5.50.10", "periods": 1,
+            "download_mbps": 10, "upload_mbps": 5, "devices": 1,
+            "validity_amount": 1, "validity_unit": "days",
+            "burst_enabled": 1, "burst_time_seconds": 15,
+        }
+        pending = portal_server.hotspot_pending_from_row(row)
+        self.assertEqual(pending["burst"], 1)
+        self.assertEqual(pending["burst_seconds"], 15)
+
+    def test_grant_rate_limit_uses_package_burst(self):
+        pending = {
+            "package_id": "pkg-12345678",
+            "upload": 5,
+            "download": 10,
+            "burst": 1,
+            "burst_seconds": 15,
+            "api_secret": "sealed",
+            "tunnel_ip": "10.88.0.5",
+            "ip": "10.5.50.10",
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "seconds": 86400,
+            "limits": {},
+        }
+        captured = {}
+        with mock.patch.object(routeros_api, "open_password", return_value="pw"), mock.patch.object(
+            routeros_api, "authorize_hotspot_client", return_value={"online": True}
+        ) as authorize:
+            portal_server.authorize_hotspot_grant(pending)
+        args, _kwargs = authorize.call_args
+        self.assertEqual(args[7], "5M/10M 10M/20M 5M/10M 15/15")
+
+    def test_package_fields_validate_the_burst_window(self):
+        base = {
+            "name": "Home 10", "serviceType": "pppoe", "price": "2500", "billingModel": "recurring",
+            "downloadMbps": 10, "uploadMbps": 5, "validityAmount": 1, "validityUnit": "months",
+            "status": "active",
+        }
+        fields = api.clean_package_fields({**base, "burstEnabled": True})
+        self.assertEqual(fields["burst_enabled"], 1)
+        self.assertEqual(fields["burst_seconds"], 8)
+        fields = api.clean_package_fields({**base, "burstEnabled": True, "burstTimeSeconds": 30})
+        self.assertEqual(fields["burst_seconds"], 30)
+        fields = api.clean_package_fields({**base, "burstEnabled": False, "burstTimeSeconds": "junk"})
+        self.assertEqual(fields["burst_enabled"], 0)
+        with self.assertRaises(api.ApiError):
+            api.clean_package_fields({**base, "burstEnabled": True, "burstTimeSeconds": 0})
+        with self.assertRaises(api.ApiError):
+            api.clean_package_fields({**base, "burstEnabled": True, "burstTimeSeconds": 301})
+        with self.assertRaises(api.ApiError):
+            api.clean_package_fields({**base, "burstEnabled": True, "burstTimeSeconds": "soon"})

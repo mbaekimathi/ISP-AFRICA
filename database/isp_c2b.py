@@ -505,10 +505,9 @@ def _explain_register_error(message, environment=""):
     if "invalid access token" in lower or "401" in lower or "403" in lower:
         env = environment or "live/sandbox"
         return (
-            f"{text} — Daraja rejected the token for C2B Register URL. On the M-Pesa "
-            f"portal, open this {env} app and enable “Customer to Business Register URL” "
-            f"(and C2B) for shortcode matching your Paybill, then re-save the consumer "
-            f"key/secret here and try again. STK-only apps cannot register C2B URLs."
+            f"{text} — Token is valid but the {env} app lacks the C2B API product. "
+            f"Enable “Customer to Business” on the Daraja app or email the generated "
+            f"URLs to apisupport@safaricom.co.ke, then retry."
         )[:255]
     if "invalid" in lower and ("credential" in lower or "consumer" in lower):
         return (

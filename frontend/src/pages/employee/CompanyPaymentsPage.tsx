@@ -229,20 +229,31 @@ export function CompanyPaymentsPage() {
       );
   }
 
-  function registerC2b() {
+  function registerC2b(external = false) {
     setError("");
     setNotice("");
     setC2bBusy(true);
-    apiRequest<{ c2b: C2bHealth }>("/api/employee/company/payments/c2b/register", { method: "POST", body: "{}" })
+    apiRequest<{ c2b: C2bHealth }>("/api/employee/company/payments/c2b/register", {
+      method: "POST",
+      body: JSON.stringify({ external }),
+    })
       .then((body) => {
         setC2b(body.c2b);
-        setNotice("C2B URLs registered with Safaricom — manual Paybill payments can now reach this system.");
+        setNotice(
+          external
+            ? "Marked as registered — Safaricom applied the generated URLs."
+            : "C2B URLs registered with Safaricom — manual Paybill payments can now reach this system.",
+        );
       })
       .catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : "C2B registration failed.");
         refreshC2b();
       })
       .finally(() => setC2bBusy(false));
+  }
+
+  function c2bNeedsExternal(detail: string) {
+    return /access token|not subscribed|not entitled|lacks the c2b/i.test(detail);
   }
 
   function postDaraja(body: { gateway: "daraja"; daraja: Record<string, unknown> }) {
@@ -597,15 +608,39 @@ export function CompanyPaymentsPage() {
               {c2b.confirmationUrl ? (
                 <p className="break-all font-mono text-[11px]">Confirmation: {c2b.confirmationUrl}</p>
               ) : null}
+              {c2b.validationUrl ? (
+                <p className="break-all font-mono text-[11px]">Validation: {c2b.validationUrl}</p>
+              ) : null}
             </div>
+            {!c2b.registration.ok && c2bNeedsExternal(c2b.registration.detail) ? (
+              <div className="grid gap-1.5 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3.5 py-3 text-xs leading-5 text-amber-900">
+                <p className="font-medium">Safaricom is refusing this app's token for Register URL.</p>
+                <p>
+                  The consumer key/secret is valid — the app just isn't subscribed to the “Customer to
+                  Business” product for this shortcode. Enable it on the Daraja portal app, or email the
+                  two URLs above to <span className="font-mono">apisupport@safaricom.co.ke</span> and ask
+                  them to register them for shortcode {c2b.registration.shortCode || "the Paybill"} (response
+                  type “Completed”). Once they confirm, use “Safaricom registered these” below.
+                </p>
+              </div>
+            ) : null}
             <div className="flex flex-wrap items-center gap-3">
               <PrimaryButton
                 type="button"
                 disabled={c2bBusy || !c2b.confirmationUrl || c2b.registration.accountType !== "paybill"}
-                onClick={registerC2b}
+                onClick={() => registerC2b()}
               >
                 {c2bBusy ? "Registering…" : c2b.registration.ok ? "Re-register C2B URLs" : "Register C2B URLs"}
               </PrimaryButton>
+              {!c2b.registration.ok ? (
+                <SecondaryButton
+                  type="button"
+                  disabled={c2bBusy || !c2b.confirmationUrl || c2b.registration.accountType !== "paybill"}
+                  onClick={() => registerC2b(true)}
+                >
+                  Safaricom registered these
+                </SecondaryButton>
+              ) : null}
               <SecondaryButton type="button" disabled={c2bBusy} onClick={refreshC2b}>
                 Refresh status
               </SecondaryButton>

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "@/components/brand/Logo";
 import { FormField } from "@/components/ui/FormField";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import { PrimaryButton } from "@/components/ui/Buttons";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -79,10 +80,9 @@ export function EmployeeLoginPage() {
             />
           </FormField>
           <FormField id="employee-password" label="Password" error={errors.password} hint="6 digits.">
-            <input
+            <PasswordInput
               id="employee-password"
               name="password"
-              type="password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="current-password"

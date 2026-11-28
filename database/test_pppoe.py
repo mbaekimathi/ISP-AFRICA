@@ -152,6 +152,49 @@ class PppoeValidationTests(unittest.TestCase):
         self.assertFalse(pppoe_store.subscription_can_surf({"status": "active", "billing_status": "suspended", "expiry_date": None}, TODAY))
         self.assertTrue(pppoe_store.subscription_can_surf({"status": "active", "billing_status": "paid", "expiry_date": date(2026, 10, 20)}, TODAY))
 
+    def test_burst_limit_format(self):
+        self.assertEqual(pppoe_service.burst_limit(5, 10), "5M/10M")
+        self.assertEqual(pppoe_service.burst_limit(5, 10, True), "5M/10M 10M/20M 5M/10M 8/8")
+        self.assertEqual(pppoe_service.burst_limit(5, 10, True, 20), "5M/10M 10M/20M 5M/10M 20/20")
+        self.assertEqual(pppoe_service.burst_limit(5, 10, True, 0), "5M/10M 10M/20M 5M/10M 8/8")
+
+    def test_burst_package_doubles_the_plan_rate(self):
+        ctx = context()
+        ctx["package"] = {**ctx["package"], "burstEnabled": True, "burstTimeSeconds": 12}
+        checked = pppoe_service.validate_pppoe_provisioning(payload(), ctx, TODAY)
+        self.assertEqual(checked["errors"], [])
+        self.assertEqual(checked["normalized"]["rateLimit"], "5M/10M 10M/20M 5M/10M 12/12")
+        built = pppoe_service.radius_plan(checked["normalized"])
+        self.assertEqual(built["groupReplies"][0]["value"], "5M/10M 10M/20M 5M/10M 12/12")
+
+    def test_plan_from_saved_bursts_when_the_package_allows_it(self):
+        row = {
+            "password_sealed": routeros_api.seal_password("pass1234"),
+            "status": "active",
+            "session_limit": 1,
+            "package_id": "pkg-1",
+            "download_mbps": 10,
+            "upload_mbps": 5,
+            "burst_enabled": 1,
+            "burst_time_seconds": 6,
+            "static_ip": None,
+        }
+        plan = pppoe_store.plan_from_saved(row, True)
+        self.assertEqual(plan["rateLimit"], "5M/10M 10M/20M 5M/10M 6/6")
+
+    def test_plan_from_saved_without_burst_columns_stays_flat(self):
+        row = {
+            "password_sealed": routeros_api.seal_password("pass1234"),
+            "status": "active",
+            "session_limit": 1,
+            "package_id": "pkg-1",
+            "download_mbps": 10,
+            "upload_mbps": 5,
+            "static_ip": None,
+        }
+        plan = pppoe_store.plan_from_saved(row, True)
+        self.assertEqual(plan["rateLimit"], "5M/10M")
+
     def test_empty_start_date_dials_into_the_suspended_list(self):
         checked = pppoe_service.validate_pppoe_provisioning(payload(startDate=""), context(), TODAY)
         plan = checked["normalized"]

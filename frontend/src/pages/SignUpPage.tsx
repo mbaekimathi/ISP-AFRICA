@@ -1,12 +1,13 @@
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate } from "react-router-dom";
 import { Logo } from "@/components/brand/Logo";
 import { FormField } from "@/components/ui/FormField";
+import { PasswordInput } from "@/components/ui/PasswordInput";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { fileToProfilePhoto } from "@/lib/accounts";
+import { checkLoginCode, fileToProfilePhoto } from "@/lib/accounts";
 import { useAuth } from "@/providers/AuthProvider";
 
 type SignUpValues = {
@@ -35,7 +36,7 @@ const emptyValues: SignUpValues = {
 
 const codePattern = /^\d{6}$/;
 
-function validate(values: SignUpValues, photo: string) {
+function validate(values: SignUpValues) {
   const errors: SignUpErrors = {};
   if (values.firstName.trim().length < 2) errors.firstName = "Enter your first name.";
   if (values.lastName.trim().length < 2) errors.lastName = "Enter your last name.";
@@ -52,7 +53,6 @@ function validate(values: SignUpValues, photo: string) {
   if (!codePattern.test(values.loginCode)) errors.loginCode = "Enter a 6-digit login code.";
   if (!codePattern.test(values.password)) errors.password = "Use a 6-digit password.";
   if (values.confirmPassword !== values.password) errors.confirmPassword = "Passwords do not match.";
-  if (!photo) errors.photo = "Upload a profile photo.";
   return errors;
 }
 
@@ -65,6 +65,34 @@ export function SignUpPage() {
   const [errors, setErrors] = useState<SignUpErrors>({});
   const [pending, setPending] = useState(false);
   const [step, setStep] = useState(0);
+  const [codeStatus, setCodeStatus] = useState<"idle" | "checking" | "available" | "taken">("idle");
+  const [codeReason, setCodeReason] = useState("");
+  const codeRequest = useRef(0);
+
+  useEffect(() => {
+    const code = values.loginCode;
+    if (!codePattern.test(code)) {
+      setCodeStatus("idle");
+      setCodeReason("");
+      return;
+    }
+    setCodeStatus("checking");
+    const request = ++codeRequest.current;
+    const timer = window.setTimeout(() => {
+      checkLoginCode(code, "client")
+        .then((result) => {
+          if (request !== codeRequest.current) return;
+          setCodeStatus(result.available ? "available" : "taken");
+          setCodeReason(result.reason);
+        })
+        .catch(() => {
+          if (request !== codeRequest.current) return;
+          setCodeStatus("idle");
+          setCodeReason("");
+        });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [values.loginCode]);
 
   if (!ready) {
     return <LiveLoad label="Loading account" />;
@@ -95,11 +123,14 @@ export function SignUpPage() {
 
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const nextErrors = validate(values, photo);
+    const nextErrors = validate(values);
+    if (codeStatus === "taken") {
+      nextErrors.loginCode = codeReason || "That login code is already in use.";
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) {
       const profileError = Boolean(
-        nextErrors.firstName || nextErrors.lastName || nextErrors.username || nextErrors.email || nextErrors.phone || nextErrors.photo,
+        nextErrors.firstName || nextErrors.lastName || nextErrors.username || nextErrors.email || nextErrors.phone,
       );
       setStep(profileError ? 0 : 1);
       return;
@@ -115,6 +146,15 @@ export function SignUpPage() {
       setPending(false);
     }
   }
+
+  const codeFieldError =
+    errors.loginCode || (codeStatus === "taken" ? codeReason || "That login code is already in use." : undefined);
+  const codeHint =
+    codeStatus === "checking"
+      ? "Checking that code…"
+      : codeStatus === "available"
+        ? "That login code is available."
+        : "You will use this code to sign in.";
 
   return (
     <div className="page-shell py-14">
@@ -192,7 +232,7 @@ export function SignUpPage() {
             </FormField>
           </div>
           <div className="grid gap-4" hidden={step !== 1}>
-            <FormField id="signup-code" label="6-digit login code" error={errors.loginCode} hint="You will use this code to sign in.">
+            <FormField id="signup-code" label="6-digit login code" error={codeFieldError} hint={codeHint}>
               <input
                 id="signup-code"
                 name="loginCode"
@@ -201,16 +241,16 @@ export function SignUpPage() {
                 autoComplete="off"
                 maxLength={6}
                 value={values.loginCode}
-                aria-invalid={Boolean(errors.loginCode)}
-                aria-describedby={errors.loginCode ? "signup-code-error" : "signup-code-hint"}
+                aria-invalid={Boolean(codeFieldError)}
+                data-valid={codeStatus === "available" || undefined}
+                aria-describedby={codeFieldError ? "signup-code-error" : "signup-code-hint"}
                 onChange={(event) => update("loginCode", event.target.value.replace(/\D/g, "").slice(0, 6))}
               />
             </FormField>
           <FormField id="signup-password" label="Password" error={errors.password} hint="Must be 6 digits.">
-            <input
+            <PasswordInput
               id="signup-password"
               name="new-password"
-              type="password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
@@ -222,10 +262,9 @@ export function SignUpPage() {
             />
           </FormField>
           <FormField id="confirm-password" label="Confirm password" error={errors.confirmPassword}>
-            <input
+            <PasswordInput
               id="confirm-password"
               name="confirm-password"
-              type="password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
@@ -238,7 +277,7 @@ export function SignUpPage() {
           </FormField>
           </div>
           <div className="grid gap-4" hidden={step !== 0}>
-            <FormField id="profile-photo" label="Profile photo" error={errors.photo}>
+            <FormField id="profile-photo" label="Profile photo (optional)" error={errors.photo} hint="You can add one later from your account.">
               <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
                 {photo ? (
                   <img src={photo} alt="Selected profile photo" className="h-20 w-20 rounded-full object-cover" />
@@ -254,7 +293,7 @@ export function SignUpPage() {
                   accept="image/*"
                   className="field py-2"
                   aria-invalid={Boolean(errors.photo)}
-                  aria-describedby={errors.photo ? "profile-photo-error" : undefined}
+                  aria-describedby={errors.photo ? "profile-photo-error" : "profile-photo-hint"}
                   onChange={(event) => void onPhoto(event.target.files?.[0])}
                 />
               </div>

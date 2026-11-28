@@ -79,6 +79,20 @@ def ensure_schema(cursor):
         cursor.execute("CREATE UNIQUE INDEX uq_pppoe_pay_token ON pppoe_subscribers (pay_token)")
     except Exception:
         pass
+    # Wholesale handoff: a downstream ISP on its own billing system gets a
+    # routed block delivered by Framed-Route through the link's static IP.
+    for column, definition in (
+        ("link_kind", "link_kind ENUM('retail','wholesale') NOT NULL DEFAULT 'retail'"),
+        ("link_label", "link_label VARCHAR(80) NOT NULL DEFAULT ''"),
+        ("routed_prefix", "routed_prefix VARCHAR(24) NULL"),
+    ):
+        cursor.execute("SHOW COLUMNS FROM pppoe_subscribers LIKE %s", (column,))
+        if cursor.fetchone() is None:
+            cursor.execute(f"ALTER TABLE pppoe_subscribers ADD COLUMN {definition}")
+    try:
+        cursor.execute("CREATE UNIQUE INDEX uq_pppoe_routed_prefix ON pppoe_subscribers (routed_prefix)")
+    except Exception:
+        pass
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS pppoe_subscriptions (
@@ -546,7 +560,8 @@ def load_router(cursor, client_id, router_id):
 def load_package(cursor, client_id, package_id):
     cursor.execute(
         """
-        SELECT id, name, price, download_mbps, upload_mbps, status, availability_routers, simultaneous_devices
+        SELECT id, name, link_kind, price, download_mbps, upload_mbps, status, availability_routers, simultaneous_devices,
+               burst_enabled, burst_time_seconds
         FROM isp_packages
         WHERE id = %s AND client_id = %s
         """,
@@ -562,9 +577,12 @@ def load_package(cursor, client_id, package_id):
     return {
         "id": row["id"],
         "name": row["name"],
+        "linkKind": row.get("link_kind") or "retail",
         "price": format(Decimal(row["price"]), ".2f"),
         "downloadMbps": int(row["download_mbps"]),
         "uploadMbps": int(row["upload_mbps"]),
+        "burstEnabled": bool(row.get("burst_enabled")),
+        "burstTimeSeconds": int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
         "status": row["status"],
         "devices": int(row["simultaneous_devices"] or 0),
         "routers": routers if isinstance(routers, list) else [],
@@ -589,6 +607,23 @@ def context_for(cursor, client_id, payload, ignore_id=None):
     package = load_package(cursor, client_id, str(payload.get("packageId") or ""))
     cursor.execute("SELECT static_ip FROM pppoe_subscribers WHERE static_ip IS NOT NULL AND static_ip <> ''")
     used = {row["static_ip"] for row in cursor.fetchall()}
+    cursor.execute("SELECT routed_prefix FROM pppoe_subscribers WHERE routed_prefix IS NOT NULL AND routed_prefix <> ''")
+    prefixes = {row["routed_prefix"] for row in cursor.fetchall()}
+    if ignore_id:
+        cursor.execute("SELECT static_ip, routed_prefix FROM pppoe_subscribers WHERE id = %s", (ignore_id,))
+        own = cursor.fetchone()
+        if own:
+            used.discard(own["static_ip"])
+            prefixes.discard(own["routed_prefix"])
+    # Networks a routed prefix may never swallow: the client PPPoE pool every
+    # router shares, the portal netmap space, and the management tunnel itself.
+    reserved = [routeros_api.PPPOE_NETWORK, f"{routeros_api.PORTAL_MAP_PREFIX}.0.0/16"]
+    try:
+        import wg_host
+
+        reserved.append(str(wg_host.tunnel_network()))
+    except Exception:
+        pass
     pool = None
     interfaces = None
     if router and router.get("poolStart") and router.get("poolEnd"):
@@ -602,6 +637,8 @@ def context_for(cursor, client_id, payload, ignore_id=None):
         "router": router,
         "package": package,
         "usedIps": used,
+        "routedPrefixes": prefixes,
+        "reservedNets": reserved,
         "interfaces": interfaces,
         "pool": pool,
     }
@@ -790,8 +827,9 @@ def register_subscriber(cursor, client_id, payload):
             INSERT INTO pppoe_subscribers (
               id, client_id, first_name, last_name, phone, email, building_name, house_number,
               pppoe_username, password_sealed, router_id, package_id, router_serial, static_ip,
+              link_kind, link_label, routed_prefix,
               session_limit, access_interface, mtu, status, start_date, created_by
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 subscriber_id,
@@ -808,6 +846,9 @@ def register_subscriber(cursor, client_id, payload):
                 plan["packageId"],
                 plan["serial"] or None,
                 plan["staticIp"],
+                plan["linkKind"],
+                plan["linkLabel"],
+                plan["routedPrefix"],
                 plan["sessionLimit"],
                 plan["accessInterface"],
                 plan["mtu"],
@@ -916,6 +957,7 @@ def packages_for_router(cursor, client_id, router_id):
                 {
                     "id": package["id"],
                     "name": package["name"],
+                    "linkKind": package["linkKind"],
                     "price": package["price"],
                     "downloadMbps": package["downloadMbps"],
                     "uploadMbps": package["uploadMbps"],
@@ -969,6 +1011,9 @@ def public_row(row):
         "packageId": row["package_id"],
         "packageName": row.get("package_name") or "",
         "serial": row.get("router_serial") or "",
+        "linkKind": row.get("package_link_kind") or row.get("link_kind") or "retail",
+        "linkLabel": row.get("link_label") or "",
+        "routedPrefix": row.get("routed_prefix") or "",
         "status": status,
         "connection": pppoe_service.connection_label(
             int(row.get("open_sessions") or 0),
@@ -1068,6 +1113,10 @@ def list_subscribers(cursor, client_id, query, service="pppoe"):
     if billing:
         where.append("sub.billing_status = %s")
         args.append(billing)
+    kind = (query.get("kind") or [""])[0]
+    if kind in ("retail", "wholesale"):
+        where.append("COALESCE(p.link_kind, s.link_kind) = %s")
+        args.append(kind)
     if search:
         where.append("(s.first_name LIKE %s OR s.last_name LIKE %s OR s.phone LIKE %s OR s.pppoe_username LIKE %s OR s.router_serial LIKE %s)")
         like = f"%{search}%"
@@ -1080,7 +1129,7 @@ def list_subscribers(cursor, client_id, query, service="pppoe"):
     sql = f"""
         SELECT s.*, sub.billing_status, sub.expiry_date, sub.price, sub.next_due_date,
                sub.cycle_days, sub.start_date AS sub_start,
-               p.name AS package_name, p.download_mbps, p.upload_mbps,
+               p.name AS package_name, p.link_kind AS package_link_kind, p.download_mbps, p.upload_mbps,
                p.data_allowance_amount, p.data_allowance_unit,
                d.name AS router_name, d.tunnel_status,
                (SELECT COUNT(*) FROM radacct a WHERE a.username = s.pppoe_username AND a.acctstoptime IS NULL) AS open_sessions,
@@ -1148,7 +1197,8 @@ def require_owned(cursor, client_id, subscriber_id):
         """
         SELECT s.*, sub.id AS subscription_id, sub.billing_status, sub.expiry_date, sub.price, sub.next_due_date, sub.billing_cycle,
                sub.cycle_days, sub.grace_days, sub.auto_renew, sub.discount, sub.discount_reason, sub.start_date AS sub_start,
-               p.name AS package_name, p.download_mbps, p.upload_mbps, p.simultaneous_devices AS package_devices,
+               p.name AS package_name, p.link_kind AS package_link_kind, p.download_mbps, p.upload_mbps, p.simultaneous_devices AS package_devices,
+               p.burst_enabled, p.burst_time_seconds,
                d.name AS router_name, d.tunnel_status, d.tunnel_ip, d.api_secret,
                (SELECT e.action FROM pppoe_events e WHERE e.subscriber_id = s.id ORDER BY e.created_at DESC LIMIT 1) AS last_action
         FROM pppoe_subscribers s
@@ -1296,7 +1346,9 @@ def subscriber_detail(cursor, client_id, subscriber_id):
             "discount": format(Decimal(row["discount"] or 0), ".2f"),
             "discountReason": row["discount_reason"] or "",
             "billingCycle": row["billing_cycle"] or "monthly",
-            "rateLimit": f"{int(row['upload_mbps'] or 0)}M/{int(row['download_mbps'] or 0)}M",
+            "rateLimit": pppoe_service.burst_limit(
+                row["upload_mbps"], row["download_mbps"], row.get("burst_enabled"), row.get("burst_time_seconds")
+            ),
         }
     )
     body["billing"] = billing_block(cursor, subscriber_id, row)
@@ -1960,8 +2012,11 @@ def plan_from_saved(row, active):
         "radiusActive": active,
         "expiryDate": stamp(row.get("expiry_date")),
         "staticIp": row["static_ip"] or None,
+        "routedPrefix": row.get("routed_prefix") or None,
         "poolName": None if row["static_ip"] else "pppoe-pool",
-        "rateLimit": f"{upload}M/{download}M",
+        "rateLimit": pppoe_service.burst_limit(
+            upload, download, row.get("burst_enabled"), row.get("burst_time_seconds")
+        ),
         "groupName": f"pppoe-{row['package_id']}" if active else pppoe_service.RESTRICTED_GROUP,
     }
 
@@ -1987,7 +2042,8 @@ def sync_router_access(cursor, client_id, router_id):
     cursor.execute(
         """
         SELECT s.id, s.status, s.password_sealed, s.pppoe_username, s.package_id, s.session_limit,
-               s.static_ip, sub.expiry_date, sub.billing_status, p.download_mbps, p.upload_mbps,
+               s.static_ip, s.routed_prefix, sub.expiry_date, sub.billing_status, p.download_mbps, p.upload_mbps,
+               p.burst_enabled, p.burst_time_seconds,
                p.simultaneous_devices AS package_devices
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
@@ -2123,7 +2179,8 @@ def disconnect_router_clients(cursor, client_id, router_id, actor_id, reason):
     cursor.execute(
         """
         SELECT s.id, s.status, s.password_sealed, s.pppoe_username, s.package_id, s.session_limit,
-               s.static_ip, s.router_id, sub.expiry_date, p.download_mbps, p.upload_mbps,
+               s.static_ip, s.routed_prefix, s.router_id, sub.expiry_date, p.download_mbps, p.upload_mbps,
+               p.burst_enabled, p.burst_time_seconds,
                p.simultaneous_devices AS package_devices
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
@@ -2201,8 +2258,9 @@ def reconcile(cursor, client_id):
     cursor.execute(
         """
         SELECT s.id, s.status, s.start_date, s.password_sealed, s.pppoe_username, s.package_id, s.session_limit,
-               s.static_ip, s.router_id, sub.expiry_date, sub.billing_status, sub.next_due_date,
-               p.download_mbps, p.upload_mbps, p.simultaneous_devices AS package_devices
+               s.static_ip, s.routed_prefix, s.router_id, sub.expiry_date, sub.billing_status, sub.next_due_date,
+               p.download_mbps, p.upload_mbps, p.burst_enabled, p.burst_time_seconds,
+               p.simultaneous_devices AS package_devices
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
         LEFT JOIN isp_packages p ON p.id = s.package_id
@@ -2313,8 +2371,15 @@ def sync_paid_package(cursor, client_id, subscriber_id, package_id, package_pric
     cycle = package_cycle_days(cursor, client_id, package_id)
     price = format(Decimal(str(package_price or 0)), ".2f")
     cursor.execute(
-        "UPDATE pppoe_subscribers SET package_id = %s WHERE id = %s",
-        (package_id, subscriber_id),
+        """
+        UPDATE pppoe_subscribers s
+        LEFT JOIN isp_packages p ON p.id = %s
+        SET s.package_id = %s,
+            s.link_kind = COALESCE(p.link_kind, s.link_kind),
+            s.routed_prefix = IF(COALESCE(p.link_kind, 'retail') = 'wholesale', s.routed_prefix, NULL)
+        WHERE s.id = %s
+        """,
+        (package_id, package_id, subscriber_id),
     )
     cursor.execute(
         """
@@ -2365,8 +2430,13 @@ def renew(cursor, client_id, subscriber_id, payload):
         row["billing_status"] = "pending"
         if package:
             row["package_name"] = package["name"]
+            row["link_kind"] = package["linkKind"]
+            if package["linkKind"] != "wholesale":
+                row["routed_prefix"] = None
             row["download_mbps"] = package["downloadMbps"]
             row["upload_mbps"] = package["uploadMbps"]
+            row["burst_enabled"] = package["burstEnabled"]
+            row["burst_time_seconds"] = package["burstTimeSeconds"]
             row["package_devices"] = package["devices"]
     # Prefer the package price quoted on the pay page so partial payments buy
     # the same number of days the customer was shown while typing.
@@ -2439,8 +2509,13 @@ def renew(cursor, client_id, subscriber_id, payload):
                 ),
             )
             cursor.execute(
-                "UPDATE pppoe_subscribers SET package_id = %s WHERE id = %s",
-                (row["package_id"], subscriber_id),
+                "UPDATE pppoe_subscribers SET package_id = %s, link_kind = %s, routed_prefix = IF(%s, routed_prefix, NULL) WHERE id = %s",
+                (
+                    row["package_id"],
+                    (package or {}).get("linkKind") or row.get("link_kind") or "retail",
+                    1 if (package or {}).get("linkKind") == "wholesale" else 0,
+                    subscriber_id,
+                ),
             )
         cursor.execute(
             """
@@ -2502,11 +2577,13 @@ def upgrade(cursor, client_id, subscriber_id, payload):
             date.today(),
             int(row["cycle_days"] or 30),
         )
+    # A wholesale -> retail move drops the routed block the link carried.
+    keep_prefix = package["linkKind"] == "wholesale"
     begin(cursor)
     try:
         cursor.execute(
-            "UPDATE pppoe_subscribers SET package_id = %s WHERE id = %s",
-            (package["id"], subscriber_id),
+            "UPDATE pppoe_subscribers SET package_id = %s, link_kind = %s, routed_prefix = IF(%s, routed_prefix, NULL) WHERE id = %s",
+            (package["id"], package["linkKind"], 1 if keep_prefix else 0, subscriber_id),
         )
         cursor.execute(
             "UPDATE pppoe_subscriptions SET package_id = %s, price = %s WHERE subscriber_id = %s",
@@ -2515,8 +2592,13 @@ def upgrade(cursor, client_id, subscriber_id, payload):
         if credit > 0:
             create_invoice(cursor, client_id, subscriber_id, format(-credit, ".2f"), "prorate", "paid")
         row["package_id"] = package["id"]
+        row["link_kind"] = package["linkKind"]
+        if not keep_prefix:
+            row["routed_prefix"] = None
         row["upload_mbps"] = package["uploadMbps"]
         row["download_mbps"] = package["downloadMbps"]
+        row["burst_enabled"] = package["burstEnabled"]
+        row["burst_time_seconds"] = package["burstTimeSeconds"]
         plan = apply_plan(cursor, row, subscription_can_surf(row, date.today()))
         log_event(cursor, client_id, subscriber_id, client_id, "upgrade", package["name"])
         finish(cursor)
@@ -2601,8 +2683,8 @@ def migrate(cursor, client_id, subscriber_id, payload):
     begin(cursor)
     try:
         cursor.execute(
-            "UPDATE pppoe_subscribers SET router_id = %s, package_id = %s, static_ip = NULL WHERE id = %s AND client_id = %s",
-            (router["id"], package["id"], subscriber_id, client_id),
+            "UPDATE pppoe_subscribers SET router_id = %s, package_id = %s, link_kind = %s, static_ip = NULL, routed_prefix = NULL WHERE id = %s AND client_id = %s",
+            (router["id"], package["id"], package["linkKind"], subscriber_id, client_id),
         )
         if cursor.rowcount != 1:
             raise PppoeError(400, "The MikroTik move was not saved.")
@@ -2612,9 +2694,13 @@ def migrate(cursor, client_id, subscriber_id, payload):
         )
         row["router_id"] = router["id"]
         row["package_id"] = package["id"]
+        row["link_kind"] = package["linkKind"]
         row["static_ip"] = None
+        row["routed_prefix"] = None
         row["upload_mbps"] = package["uploadMbps"]
         row["download_mbps"] = package["downloadMbps"]
+        row["burst_enabled"] = package["burstEnabled"]
+        row["burst_time_seconds"] = package["burstTimeSeconds"]
         try:
             apply_plan(cursor, row, subscription_can_surf(row, date.today()))
         except routeros_api.RouterError:
@@ -2859,7 +2945,8 @@ def delete_subscriber(cursor, client_id, subscriber_id):
             SET deleted = 1, status = 'cancelled',
                 pppoe_username = LEFT(CONCAT(pppoe_username, '-del-', LEFT(id, 8)), 64),
                 phone = LEFT(CONCAT('del-', LEFT(id, 8), '-', phone), 20),
-                router_serial = IF(router_serial IS NULL, NULL, LEFT(CONCAT(router_serial, '-del-', LEFT(id, 8)), 64))
+                router_serial = IF(router_serial IS NULL, NULL, LEFT(CONCAT(router_serial, '-del-', LEFT(id, 8)), 64)),
+                routed_prefix = IF(routed_prefix IS NULL, NULL, LEFT(CONCAT('del-', LEFT(id, 8)), 24))
             WHERE id = %s
             """,
             (subscriber_id,),
@@ -3067,6 +3154,21 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
         )
         if cursor.fetchone():
             raise PppoeError(400, "That serial number is already registered.")
+    # The link kind follows the package — it is no longer a per-subscriber choice.
+    link_kind = row.get("package_link_kind") or row.get("link_kind") or "retail"
+    link_label = str(payload.get("linkLabel", row.get("link_label") or "")).strip()
+    if len(link_label) > 80:
+        raise PppoeError(400, "Enter a shorter link label.")
+    routed = row.get("routed_prefix") or None
+    if "routedPrefix" in payload or routed:
+        ctx = context_for(cursor, client_id, {"routerId": row["router_id"], "packageId": row["package_id"]}, ignore_id=subscriber_id)
+        routed_errors = []
+        routed = pppoe_service.check_routed_prefix(payload.get("routedPrefix") if "routedPrefix" in payload else routed, ctx, row["static_ip"], routed_errors)
+        if routed_errors:
+            raise PppoeError(400, routed_errors[0]["message"])
+        if routed and link_kind != "wholesale":
+            raise PppoeError(400, "Routed prefixes are only available on business (wholesale) packages.")
+    routed_changed = routed != (row.get("routed_prefix") or None)
     old_username = row["pppoe_username"]
     username = pppoe_service.clean_username(payload.get("username")) or old_username
     renamed = username != old_username
@@ -3085,25 +3187,30 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
             """
             UPDATE pppoe_subscribers
             SET first_name = %s, last_name = %s, phone = %s, email = %s, building_name = %s, house_number = %s,
-                router_serial = %s, pppoe_username = %s, password_sealed = %s
+                router_serial = %s, pppoe_username = %s, password_sealed = %s,
+                link_kind = %s, link_label = %s, routed_prefix = %s
             WHERE id = %s AND client_id = %s
             """,
-            (first, last, phone, email, building, house, serial or None, username, sealed, subscriber_id, client_id),
+            (first, last, phone, email, building, house, serial or None, username, sealed,
+             link_kind, link_label, routed, subscriber_id, client_id),
         )
         if renamed:
             for table in ("radcheck", "radreply", "radusergroup"):
                 cursor.execute(f"DELETE FROM {table} WHERE username = %s", (old_username,))
             # Accounting updates match on session id, so open sessions keep counting under the new name.
             cursor.execute("UPDATE radacct SET username = %s WHERE username = %s", (username, old_username))
-        if renamed or password:
+        if renamed or password or routed_changed:
             row["pppoe_username"] = username
             row["password_sealed"] = sealed
+            row["routed_prefix"] = routed
             apply_plan(cursor, row, subscription_can_surf(row, date.today()))
         changes = ["Customer details updated."]
         if renamed:
             changes.append(f"Username {old_username} -> {username}.")
         if password:
             changes.append("Password replaced.")
+        if routed_changed:
+            changes.append(f"Routed prefix {'removed' if not routed else 'now ' + routed}.")
         log_event(cursor, client_id, subscriber_id, client_id, "edit", " ".join(changes))
         finish(cursor)
     except PppoeError:
@@ -3115,6 +3222,10 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
     body = subscriber_detail(cursor, client_id, subscriber_id)
     if password:
         body["password"] = password
+    if routed_changed:
+        # A route only lands on the NAS at auth time — drop the session so the
+        # CPE redials and picks up (or loses) the routed block right away.
+        body["coa"] = coa_for(cursor, row, row["pppoe_username"])
     return body
 
 
@@ -3787,7 +3898,9 @@ HOTSPOT_LIMIT_COLUMNS = """
                COALESCE(p.fair_throttle_download, c.fair_throttle_download) AS fair_throttle_download,
                COALESCE(p.fair_throttle_upload, c.fair_throttle_upload) AS fair_throttle_upload,
                COALESCE(p.fair_reset_amount, c.fair_reset_amount) AS fair_reset_amount,
-               COALESCE(p.fair_reset_unit, c.fair_reset_unit) AS fair_reset_unit
+               COALESCE(p.fair_reset_unit, c.fair_reset_unit) AS fair_reset_unit,
+               COALESCE(p.burst_enabled, c.burst_enabled, 0) AS burst_enabled,
+               COALESCE(p.burst_time_seconds, c.burst_time_seconds, 8) AS burst_time_seconds
 """
 
 
@@ -4412,7 +4525,9 @@ def hotspot_recharge(cursor, client_id, purchase_id, payload):
     online = []
     if live_hosts and secret:
         profile = f"hs-{str(row['package_id'])[:8]}"
-        rate = f"{int(row['upload_mbps'] or 0)}M/{int(row['download_mbps'] or 0)}M"
+        rate = pppoe_service.burst_limit(
+            row["upload_mbps"], row["download_mbps"], row.get("burst_enabled"), row.get("burst_time_seconds")
+        )
         cap = hotspot_native_cap(hotspot_byte_limits(row)) or 0
         slot = 0
         for mac in device_macs:

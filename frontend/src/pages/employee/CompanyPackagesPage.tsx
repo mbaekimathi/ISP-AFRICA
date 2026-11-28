@@ -22,10 +22,13 @@ type PackageRecord = {
   id: string;
   name: string;
   serviceType: ServiceType;
+  linkKind?: string;
   price: string;
   billingModel: BillingModel;
   downloadMbps: number;
   uploadMbps: number;
+  burstEnabled: boolean;
+  burstTimeSeconds: number;
   validityAmount: number;
   validityUnit: TimeUnit;
   dataAllowanceAmount: string | null;
@@ -56,10 +59,13 @@ type PackageRecord = {
 type Draft = {
   name: string;
   serviceType: "" | ServiceType;
+  linkKind: "retail" | "wholesale";
   price: string;
   billingModel: "" | BillingModel;
   downloadMbps: string;
   uploadMbps: string;
+  burstEnabled: boolean;
+  burstSeconds: string;
   validityAmount: string;
   validityUnit: "" | TimeUnit;
   dataEnabled: boolean;
@@ -93,10 +99,13 @@ type Draft = {
 const emptyDraft: Draft = {
   name: "",
   serviceType: "",
+  linkKind: "retail",
   price: "",
   billingModel: "",
   downloadMbps: "",
   uploadMbps: "",
+  burstEnabled: false,
+  burstSeconds: "",
   validityAmount: "",
   validityUnit: "",
   dataEnabled: false,
@@ -150,10 +159,13 @@ function payload(draft: Draft) {
   return {
     name: draft.name.trim(),
     serviceType: draft.serviceType,
+    linkKind: draft.serviceType === "pppoe" ? draft.linkKind : "retail",
     price: draft.price.trim(),
     billingModel: draft.billingModel,
     downloadMbps: Number(draft.downloadMbps),
     uploadMbps: Number(draft.uploadMbps),
+    burstEnabled: draft.burstEnabled,
+    burstTimeSeconds: draft.burstEnabled ? draft.burstSeconds.trim() : "",
     validityAmount: draft.serviceType === "hotspot" && draft.deviceMode === "multiple" ? 1 : Number(draft.validityAmount),
     validityUnit: draft.validityUnit,
     dataAllowanceAmount: draft.dataEnabled ? draft.dataAllowanceAmount.trim() : "",
@@ -186,10 +198,13 @@ function draftFrom(record: PackageRecord): Draft {
   return {
     name: record.name,
     serviceType: record.serviceType,
+    linkKind: record.linkKind === "wholesale" ? "wholesale" : "retail",
     price: record.price,
     billingModel: record.billingModel,
     downloadMbps: String(record.downloadMbps),
     uploadMbps: String(record.uploadMbps),
+    burstEnabled: Boolean(record.burstEnabled),
+    burstSeconds: record.burstTimeSeconds ? String(record.burstTimeSeconds) : "",
     validityAmount: String(record.validityAmount),
     validityUnit: record.validityUnit,
     dataEnabled: Boolean(record.dataAllowanceAmount),
@@ -659,6 +674,23 @@ function PackageFields({
         ) : null}
         {draft.serviceType === "pppoe" ? (
           <FormField
+            id={`${idPrefix}-link-kind`}
+            label="Package tier"
+            hint="Business dedicated is for reseller links — a downstream ISP that bills its own customers elsewhere and can receive a routed prefix."
+          >
+            <select
+              id={`${idPrefix}-link-kind`}
+              className="field"
+              value={draft.linkKind}
+              onChange={(event) => set("linkKind", event.target.value as Draft["linkKind"])}
+            >
+              <option value="retail">Retail</option>
+              <option value="wholesale">Business dedicated (wholesale)</option>
+            </select>
+          </FormField>
+        ) : null}
+        {draft.serviceType === "pppoe" ? (
+          <FormField
             id={`${idPrefix}-devices`}
             label="Devices"
             hint="How many devices may connect at once. Leave it unlimited or set a limit."
@@ -761,8 +793,32 @@ function PackageFields({
         <div className="grid gap-4 sm:col-span-2">
         <div className="grid gap-1">
           <p className="text-sm font-medium text-foreground">Usage limits</p>
-          <p className="text-sm text-muted-foreground">Enable a data allowance, fair use, or both. A limit stays off until you turn it on.</p>
+          <p className="text-sm text-muted-foreground">Enable a speed burst, a data allowance, fair use, or any mix. A limit stays off until you turn it on.</p>
         </div>
+        <UsageLimit
+          id={`${idPrefix}-burst-enabled`}
+          title="Speed burst"
+          description="Let clients reach double the package speed for short bursts while the link has spare capacity."
+          enabled={draft.burstEnabled}
+          onToggle={(enabled) => set("burstEnabled", enabled)}
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <FormField
+              id={`${idPrefix}-burst-seconds`}
+              label="Burst window (seconds)"
+              hint="How long the average is measured before the client settles back to the package speed. Leave empty for 8."
+            >
+              <input
+                id={`${idPrefix}-burst-seconds`}
+                className="field"
+                inputMode="numeric"
+                placeholder="8"
+                value={draft.burstSeconds}
+                onChange={(event) => set("burstSeconds", event.target.value)}
+              />
+            </FormField>
+          </div>
+        </UsageLimit>
         <UsageLimit
           id={`${idPrefix}-data-enabled`}
           title="Data allowance"
@@ -902,8 +958,10 @@ function packageDetails(item: PackageRecord, clients: PackageClient[]) {
   return [
     { label: "Price", value: `KSh ${item.price}` },
     { label: "Service", value: serviceLabels[item.serviceType] },
+    { label: "Tier", value: item.linkKind === "wholesale" ? "Business dedicated" : "Retail" },
     { label: "Billing", value: billingLabels[item.billingModel] },
     { label: "Speed", value: `${item.downloadMbps} / ${item.uploadMbps} Mbps` },
+    { label: "Burst", value: item.burstEnabled ? `2× for ~${item.burstTimeSeconds}s` : "Off" },
     { label: "Validity", value: item.serviceType === "hotspot" && item.simultaneousDevices === 0 ? `Each period = ${periodLabel(item.validityAmount, item.validityUnit)}` : `${item.validityAmount} ${item.validityUnit}` },
     { label: "Grace", value: item.graceAmount ? periodLabel(item.graceAmount, item.graceUnit) : "None" },
     { label: "Devices", value: deviceLabel(item) },

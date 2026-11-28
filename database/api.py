@@ -178,6 +178,20 @@ def clean_package_fields(payload):
         validity_amount = 1
     download = package_speed(payload.get("downloadMbps"), "download")
     upload = package_speed(payload.get("uploadMbps"), "upload")
+    burst_enabled = bool(payload.get("burstEnabled")) and not isinstance(payload.get("burstEnabled"), str)
+    burst_seconds = pppoe_service.DEFAULT_BURST_SECONDS
+    if burst_enabled:
+        raw_seconds = payload.get("burstTimeSeconds")
+        if raw_seconds in (None, ""):
+            raw_seconds = pppoe_service.DEFAULT_BURST_SECONDS
+        try:
+            burst_seconds = int(raw_seconds)
+        except (TypeError, ValueError):
+            burst_seconds = -1
+        if not 1 <= burst_seconds <= pppoe_service.MAX_BURST_SECONDS or (
+            isinstance(raw_seconds, float) and burst_seconds != raw_seconds
+        ):
+            raise ApiError(400, "Enter a burst window from 1 to 300 seconds.")
     data_amount, data_unit = optional_data_amount(
         payload.get("dataAllowanceAmount"),
         payload.get("dataAllowanceUnit"),
@@ -232,6 +246,11 @@ def clean_package_fields(payload):
     return {
         "name": name,
         "service_type": service_type,
+        "link_kind": package_choice(
+            payload.get("linkKind") or "retail",
+            LINK_KINDS,
+            "Choose a retail or wholesale package.",
+        ),
         "price": format(price, ".2f"),
         "billing_model": package_choice(
             payload.get("billingModel"),
@@ -240,6 +259,8 @@ def clean_package_fields(payload):
         ),
         "download": download,
         "upload": upload,
+        "burst_enabled": 1 if burst_enabled else 0,
+        "burst_seconds": burst_seconds,
         "validity_amount": validity_amount,
         "validity_unit": validity_unit,
         "data_amount": data_amount,
@@ -1681,6 +1702,8 @@ def public_package(row):
         "billingModel": row.get("billing_model") or "recurring",
         "downloadMbps": int(row["download_mbps"]),
         "uploadMbps": int(row["upload_mbps"]),
+        "burstEnabled": bool(row.get("burst_enabled")),
+        "burstTimeSeconds": int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
         "validityAmount": int(row.get("validity_amount") or 1),
         "validityUnit": row.get("validity_unit") or "months",
         "dataAllowanceAmount": None if data_amount is None else format(Decimal(data_amount), ".2f"),
@@ -1707,16 +1730,19 @@ def public_package(row):
         "routers": load_offer_names(row.get("availability_routers")),
         "defaultPackage": bool(row.get("company_package_id")) and not int(row.get("customized") or 0),
         "imageDataUrl": row.get("image_data_url") or "",
+        "linkKind": row.get("link_kind") or "retail",
     }
 
 
 SERVICE_TYPES = {"pppoe", "hotspot"}
 BILLING_MODELS = {"recurring", "prepaid", "voucher", "usage"}
+LINK_KINDS = {"retail", "wholesale"}
 TIME_UNITS = {"hours", "days", "weeks", "months"}
 DATA_UNITS = {"MB", "GB"}
 PACKAGE_STATUSES = {"draft", "active", "archived", "suspended"}
 COMPANY_PACKAGE_COLUMNS = """
-  id, name, service_type, price, billing_model, download_mbps, upload_mbps,
+  id, name, service_type, link_kind, price, billing_model, download_mbps, upload_mbps,
+  burst_enabled, burst_time_seconds,
   validity_amount, validity_unit, data_allowance_amount, data_allowance_unit,
   fair_use_amount, fair_use_unit, fair_use_policy, fair_use_action,
   fair_throttle_download, fair_throttle_upload, data_allowance_action,
@@ -1727,7 +1753,8 @@ COMPANY_PACKAGE_COLUMNS = """
   availability_service_areas, availability_clients, applies_to_all, image_data_url
 """
 ISP_PACKAGE_COLUMNS = """
-  id, client_id, name, service_type, price, billing_model, download_mbps, upload_mbps,
+  id, client_id, name, service_type, link_kind, price, billing_model, download_mbps, upload_mbps,
+  burst_enabled, burst_time_seconds,
   validity_amount, validity_unit, data_allowance_amount, data_allowance_unit,
   data_allowance_action, data_throttle_download, data_throttle_upload,
   data_reset_amount, data_reset_unit,
@@ -1912,6 +1939,8 @@ def public_company_package(row):
         "billingModel": row["billing_model"],
         "downloadMbps": int(row["download_mbps"]),
         "uploadMbps": int(row["upload_mbps"]),
+        "burstEnabled": bool(row.get("burst_enabled")),
+        "burstTimeSeconds": int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
         "validityAmount": int(row["validity_amount"]),
         "validityUnit": row["validity_unit"],
         "dataAllowanceAmount": None if data_amount is None else format(Decimal(data_amount), ".2f"),
@@ -1938,6 +1967,7 @@ def public_company_package(row):
         "clients": load_offer_names(row.get("availability_clients")),
         "appliesToAll": bool(int(row.get("applies_to_all") or 0)),
         "imageDataUrl": row.get("image_data_url") or "",
+        "linkKind": row.get("link_kind") or "retail",
     }
 
 
@@ -2343,6 +2373,8 @@ def ensure_schema():
                   price DECIMAL(10,2) NOT NULL,
                   download_mbps INT NOT NULL,
                   upload_mbps INT NOT NULL,
+                  burst_enabled TINYINT NOT NULL DEFAULT 0,
+                  burst_time_seconds INT NOT NULL DEFAULT 8,
                   status ENUM('active', 'suspended') NOT NULL DEFAULT 'active',
                   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   availability_routers TEXT NULL,
@@ -2393,6 +2425,9 @@ def ensure_schema():
                 ("extra_period_price", "extra_period_price DECIMAL(10,2) NULL"),
                 ("grace_amount", "grace_amount INT NULL"),
                 ("grace_unit", "grace_unit ENUM('hours', 'days', 'weeks', 'months') NULL"),
+                ("burst_enabled", "burst_enabled TINYINT NOT NULL DEFAULT 0"),
+                ("burst_time_seconds", "burst_time_seconds INT NOT NULL DEFAULT 8"),
+                ("link_kind", "link_kind ENUM('retail', 'wholesale') NOT NULL DEFAULT 'retail'"),
             ):
                 cursor.execute("SHOW COLUMNS FROM isp_packages LIKE %s", (column,))
                 if cursor.fetchone() is None:
@@ -2417,6 +2452,8 @@ def ensure_schema():
                   billing_model ENUM('recurring', 'prepaid', 'voucher', 'usage') NOT NULL DEFAULT 'recurring',
                   download_mbps INT NOT NULL,
                   upload_mbps INT NOT NULL,
+                  burst_enabled TINYINT NOT NULL DEFAULT 0,
+                  burst_time_seconds INT NOT NULL DEFAULT 8,
                   validity_amount INT NOT NULL DEFAULT 1,
                   validity_unit ENUM('hours', 'days', 'weeks', 'months') NOT NULL DEFAULT 'months',
                   data_allowance_amount DECIMAL(12,2) NULL,
@@ -2473,6 +2510,9 @@ def ensure_schema():
                 ("availability_clients", "availability_clients TEXT NULL"),
                 ("applies_to_all", "applies_to_all TINYINT NOT NULL DEFAULT 1"),
                 ("image_data_url", "image_data_url MEDIUMTEXT NULL"),
+                ("burst_enabled", "burst_enabled TINYINT NOT NULL DEFAULT 0"),
+                ("burst_time_seconds", "burst_time_seconds INT NOT NULL DEFAULT 8"),
+                ("link_kind", "link_kind ENUM('retail', 'wholesale') NOT NULL DEFAULT 'retail'"),
             ):
                 cursor.execute("SHOW COLUMNS FROM company_packages LIKE %s", (column,))
                 if cursor.fetchone() is None:
@@ -4711,6 +4751,8 @@ class Handler(BaseHTTPRequestHandler):
             return {"account": self.register(cursor, "client", payload)}, None
         if method == "POST" and path == "/api/employee/register":
             return {"employee": self.register(cursor, "employee", payload)}, None
+        if method == "GET" and path == "/api/login-code/check":
+            return self.check_login_code(cursor, query), None
         if method == "POST" and path == "/api/client/profile":
             return self.update_profile(cursor, "client", payload, token.get("isp_client_session"))
         if method == "GET" and path == "/api/client/staff":
@@ -4777,7 +4819,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path == "/api/employee/company/payments/c2b":
             return self.read_company_c2b(cursor, token.get("isp_employee_session")), None
         if method == "POST" and path == "/api/employee/company/payments/c2b/register":
-            return self.register_company_c2b(cursor, token.get("isp_employee_session")), None
+            return self.register_company_c2b(cursor, payload, token.get("isp_employee_session")), None
         if path.startswith("/api/employee/company/gateway"):
             return self.company_gateway(cursor, method, path, payload, query, token), None
         if method == "GET" and path == "/api/employee/company/communications":
@@ -5295,6 +5337,21 @@ document.getElementById('pay').onclick=async function(){{
         )
         cursor.execute("SELECT * FROM isp_employees WHERE id = %s", (account_id,))
         return public_employee(cursor.fetchone())
+
+    def check_login_code(self, cursor, query):
+        code = str((query.get("code") or [""])[0] or "").strip()
+        kind = str((query.get("kind") or ["client"])[0] or "").strip()
+        if len(code) != 6 or not code.isdigit():
+            raise ApiError(400, "Enter a 6-digit login code.")
+        if kind not in ("client", "employee"):
+            raise ApiError(400, "That account kind is not supported.")
+        table = "isp_clients" if kind == "client" else "isp_employees"
+        if unique_taken(cursor, table, "login_code", code, None):
+            label = "an ISP client account" if kind == "client" else "a company employee"
+            return {"loginCode": code, "available": False, "reason": f"That login code is already in use by {label}."}
+        if unique_taken(cursor, "isp_client_employees", "login_code", code, None):
+            return {"loginCode": code, "available": False, "reason": "That login code is already in use by a staff account."}
+        return {"loginCode": code, "available": True, "reason": ""}
 
     def update_profile(self, cursor, kind, payload, token):
         account_id = session_account_id(cursor, token, kind)
@@ -9443,7 +9500,8 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute(
             """
             INSERT INTO isp_packages (
-              id, client_id, name, service_type, price, billing_model, download_mbps, upload_mbps,
+              id, client_id, name, service_type, link_kind, price, billing_model, download_mbps, upload_mbps,
+              burst_enabled, burst_time_seconds,
               validity_amount, validity_unit,
               data_allowance_amount, data_allowance_unit, data_allowance_action,
               data_throttle_download, data_throttle_upload, data_reset_amount, data_reset_unit,
@@ -9452,7 +9510,8 @@ document.getElementById('pay').onclick=async function(){{
               simultaneous_devices, extra_device_price, extra_period_price, grace_amount, grace_unit,
               status, availability_routers, image_data_url
             ) VALUES (
-              %s, %s, %s, %s, %s, %s, %s, %s,
+              %s, %s, %s, %s, %s, %s, %s, %s, %s,
+              %s, %s,
               %s, %s,
               %s, %s, %s,
               %s, %s, %s, %s,
@@ -9467,10 +9526,13 @@ document.getElementById('pay').onclick=async function(){{
                 client_id,
                 fields["name"],
                 fields["service_type"],
+                fields["link_kind"],
                 fields["price"],
                 fields["billing_model"],
                 fields["download"],
                 fields["upload"],
+                fields["burst_enabled"],
+                fields["burst_seconds"],
                 fields["validity_amount"],
                 fields["validity_unit"],
                 fields["data_amount"],
@@ -9519,8 +9581,9 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 UPDATE isp_packages
-                SET name = %s, service_type = %s, price = %s, billing_model = %s,
-                    download_mbps = %s, upload_mbps = %s, validity_amount = %s, validity_unit = %s,
+                SET name = %s, service_type = %s, link_kind = %s, price = %s, billing_model = %s,
+                    download_mbps = %s, upload_mbps = %s, burst_enabled = %s, burst_time_seconds = %s,
+                    validity_amount = %s, validity_unit = %s,
                     data_allowance_amount = %s, data_allowance_unit = %s, data_allowance_action = %s,
                     data_throttle_download = %s, data_throttle_upload = %s,
                     data_reset_amount = %s, data_reset_unit = %s,
@@ -9535,10 +9598,13 @@ document.getElementById('pay').onclick=async function(){{
                 (
                     fields["name"],
                     fields["service_type"],
+                    fields["link_kind"],
                     fields["price"],
                     fields["billing_model"],
                     fields["download"],
                     fields["upload"],
+                    fields["burst_enabled"],
+                    fields["burst_seconds"],
                     fields["validity_amount"],
                     fields["validity_unit"],
                     fields["data_amount"],
@@ -9797,14 +9863,17 @@ document.getElementById('pay').onclick=async function(){{
         gateway_store.ensure_callback_secret(cursor)
         return {"c2b": gateway_store.c2b_health(cursor)}
 
-    def register_company_c2b(self, cursor, token):
+    def register_company_c2b(self, cursor, payload, token):
         employee_id = require_director(cursor, token, "company payments")
         gateway_store.remember_public_base(cursor, self.learned_public_base())
         gateway_store.ensure_callback_secret(cursor)
         connection = cursor.connection
         connection.autocommit(False)
         try:
-            result, error = gateway_api.register_c2b(cursor, employee_id)
+            if (payload or {}).get("external"):
+                result, error = gateway_api.mark_c2b_external(cursor, employee_id)
+            else:
+                result, error = gateway_api.register_c2b(cursor, employee_id)
             if error:
                 connection.commit()  # persist failed registration stamp
                 raise ApiError(400, error)
@@ -10340,8 +10409,9 @@ document.getElementById('pay').onclick=async function(){{
                 cursor.execute(
                     """
                     UPDATE isp_packages
-                    SET name = %s, service_type = %s, price = %s, billing_model = %s,
-                        download_mbps = %s, upload_mbps = %s, validity_amount = %s, validity_unit = %s,
+                    SET name = %s, service_type = %s, link_kind = %s, price = %s, billing_model = %s,
+                        download_mbps = %s, upload_mbps = %s, burst_enabled = %s, burst_time_seconds = %s,
+                        validity_amount = %s, validity_unit = %s,
                         data_allowance_amount = %s, data_allowance_unit = %s, data_allowance_action = %s,
                         data_throttle_download = %s, data_throttle_upload = %s,
                         data_reset_amount = %s, data_reset_unit = %s,
@@ -10356,10 +10426,13 @@ document.getElementById('pay').onclick=async function(){{
                     (
                         row["name"],
                         row.get("service_type") or "pppoe",
+                        row.get("link_kind") or "retail",
                         row["price"],
                         row.get("billing_model") or "recurring",
                         row["download_mbps"],
                         row["upload_mbps"],
+                        int(row.get("burst_enabled") or 0),
+                        int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
                         int(row.get("validity_amount") or 1),
                         row.get("validity_unit") or "months",
                         row.get("data_allowance_amount"),
@@ -10402,7 +10475,8 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 INSERT INTO isp_packages (
-                  id, client_id, name, service_type, price, billing_model, download_mbps, upload_mbps,
+                  id, client_id, name, service_type, link_kind, price, billing_model, download_mbps, upload_mbps,
+                  burst_enabled, burst_time_seconds,
                   validity_amount, validity_unit,
                   data_allowance_amount, data_allowance_unit, data_allowance_action,
                   data_throttle_download, data_throttle_upload, data_reset_amount, data_reset_unit,
@@ -10411,7 +10485,8 @@ document.getElementById('pay').onclick=async function(){{
                   simultaneous_devices, extra_device_price, extra_period_price, grace_amount, grace_unit,
                   status, availability_routers, company_package_id, customized, image_data_url
                 ) VALUES (
-                  %s, %s, %s, %s, %s, %s, %s, %s,
+                  %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                  %s, %s,
                   %s, %s,
                   %s, %s, %s,
                   %s, %s, %s, %s,
@@ -10426,10 +10501,13 @@ document.getElementById('pay').onclick=async function(){{
                     client_id,
                     row["name"],
                     row.get("service_type") or "pppoe",
+                    row.get("link_kind") or "retail",
                     row["price"],
                     row.get("billing_model") or "recurring",
                     row["download_mbps"],
                     row["upload_mbps"],
+                    int(row.get("burst_enabled") or 0),
+                    int(row.get("burst_time_seconds") or pppoe_service.DEFAULT_BURST_SECONDS),
                     int(row.get("validity_amount") or 1),
                     row.get("validity_unit") or "months",
                     row.get("data_allowance_amount"),
@@ -10528,7 +10606,8 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute(
             """
             INSERT INTO company_packages (
-              id, name, service_type, price, billing_model, download_mbps, upload_mbps,
+              id, name, service_type, link_kind, price, billing_model, download_mbps, upload_mbps,
+              burst_enabled, burst_time_seconds,
               validity_amount, validity_unit, data_allowance_amount, data_allowance_unit,
               fair_use_amount, fair_use_unit, fair_use_policy, fair_use_action,
               fair_throttle_download, fair_throttle_upload, data_allowance_action,
@@ -10538,7 +10617,8 @@ document.getElementById('pay').onclick=async function(){{
               grace_amount, grace_unit, status, availability_routers, availability_locations,
               availability_service_areas, availability_clients, applies_to_all, image_data_url
             ) VALUES (
-              %s, %s, %s, %s, %s, %s, %s,
+              %s, %s, %s, %s, %s, %s, %s, %s,
+              %s, %s,
               %s, %s, %s, %s,
               %s, %s, %s, %s,
               %s, %s, %s,
@@ -10552,10 +10632,13 @@ document.getElementById('pay').onclick=async function(){{
                 package_id,
                 fields["name"],
                 fields["service_type"],
+                fields["link_kind"],
                 fields["price"],
                 fields["billing_model"],
                 fields["download"],
                 fields["upload"],
+                fields["burst_enabled"],
+                fields["burst_seconds"],
                 fields["validity_amount"],
                 fields["validity_unit"],
                 fields["data_amount"],
@@ -10607,8 +10690,9 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 UPDATE company_packages
-                SET name = %s, service_type = %s, price = %s, billing_model = %s,
-                    download_mbps = %s, upload_mbps = %s, validity_amount = %s, validity_unit = %s,
+                SET name = %s, service_type = %s, link_kind = %s, price = %s, billing_model = %s,
+                    download_mbps = %s, upload_mbps = %s, burst_enabled = %s, burst_time_seconds = %s,
+                    validity_amount = %s, validity_unit = %s,
                     data_allowance_amount = %s, data_allowance_unit = %s,
                     fair_use_amount = %s, fair_use_unit = %s, fair_use_policy = %s,
                     fair_use_action = %s, fair_throttle_download = %s, fair_throttle_upload = %s,
@@ -10623,10 +10707,13 @@ document.getElementById('pay').onclick=async function(){{
                 (
                     fields["name"],
                     fields["service_type"],
+                    fields["link_kind"],
                     fields["price"],
                     fields["billing_model"],
                     fields["download"],
                     fields["upload"],
+                    fields["burst_enabled"],
+                    fields["burst_seconds"],
                     fields["validity_amount"],
                     fields["validity_unit"],
                     fields["data_amount"],
