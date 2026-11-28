@@ -576,6 +576,18 @@ def env_certificate(environment):
     return (os.environ.get(f"ISP_DARAJA_CERT_{env}") or "").strip()
 
 
+def certificate_available(environment):
+    """True when daraja_client can resolve a Safaricom cert for payouts at
+    call time — env var (path or inline PEM), else the built-in PEM shipped
+    under database/certs/ that _cert_pem falls back to."""
+    if env_certificate(environment):
+        return True
+    import daraja_client
+
+    path = daraja_client.BUILTIN_CERT_FILES.get(str(environment or ""))
+    return bool(path and os.path.isfile(path))
+
+
 def daraja_checklist(row, callback_base=""):
     """Everything the pooled gateway still needs — presence only, never
     values. 'ok' flags let the page list what is missing."""
@@ -591,7 +603,7 @@ def daraja_checklist(row, callback_base=""):
         {
             "key": "certificate",
             "label": "Safaricom certificate — for payouts",
-            "ok": True,
+            "ok": bool(row.get("certificate") or certificate_available(row.get("environment"))),
         },
         {"key": "callbackBase", "label": "Public callback address", "ok": bool(callback_base)},
     ]
@@ -746,7 +758,7 @@ def gateway_precheck(cursor):
     payouts_ready = bool(
         row.get("initiator_name")
         and row.get("initiator_password_enc")
-        and (row.get("certificate") or env_certificate(row.get("environment")))
+        and (row.get("certificate") or certificate_available(row.get("environment")))
     )
     checks.append({
         "key": "payouts",

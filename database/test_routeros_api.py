@@ -4,6 +4,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import oui
 import routeros_api
 
 
@@ -33,6 +34,19 @@ class ScriptedSocket:
 
 def sentence(*words):
     return routeros_api.encode_sentence(words)
+
+
+class OuiTests(unittest.TestCase):
+    def test_vendor_labels(self):
+        self.assertEqual(oui.vendor_for("88:3F:D3:39:19:6D"), "Huawei")
+        self.assertEqual(oui.vendor_for("d0-ea-11-e8-2c-7e"), "MikroTik")
+        self.assertEqual(oui.vendor_for("10:AF:1B:25:28:E2"), "")
+        self.assertEqual(oui.vendor_for(""), "")
+
+    def test_private_mac(self):
+        self.assertEqual(oui.vendor_for("3A:11:22:33:44:55"), "Private MAC")
+        self.assertEqual(oui.vendor_for("A2:99:88:77:66:55"), "Private MAC")
+        self.assertNotEqual(oui.vendor_for("A8:99:88:77:66:55"), "Private MAC")
 
 
 class RouterOsApiTests(unittest.TestCase):
@@ -546,6 +560,8 @@ class RouterOsApiTests(unittest.TestCase):
                 + done,
                 done,  # hotspot hosts
                 done,  # hotspot active
+                done,  # dns static
+                done,  # firewall connections
             ]
         )
         gadgets = routeros_api.lan_gadgets(
@@ -559,6 +575,100 @@ class RouterOsApiTests(unittest.TestCase):
         self.assertIn(routeros_api.norm_mac("CC:2D:21:B9:A2:BF"), macs)
         self.assertIn(routeros_api.norm_mac("50:0F:F5:F8:7C:A8"), macs)
         self.assertNotIn(routeros_api.norm_mac("18:60:24:F4:68:F6"), macs)
+
+    def test_lan_gadgets_names_and_tracks_ip_gadgets(self):
+        done = sentence("!done")
+        sock = ScriptedSocket(
+            [
+                done,  # login
+                sentence(
+                    "!re",
+                    "=mac-address=88:3F:D3:39:19:6D",
+                    "=address=10.10.0.241",
+                    "=interface=ether2",
+                    "=complete=true",
+                )
+                + done,
+                sentence(
+                    "!re",
+                    "=mac-address=88:3F:D3:39:19:6D",
+                    "=address=10.10.0.241",
+                    "=host-name=Amina-Phone",
+                    "=status=bound",
+                )
+                + sentence(
+                    "!re",
+                    "=mac-address=D0:EA:11:E8:2C:7E",
+                    "=address=10.10.0.242",
+                    "=status=bound",
+                )
+                + done,
+                sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=on-interface=ether2") + done,
+                done,  # hotspot hosts
+                done,  # hotspot active
+                sentence("!re", "=name=ap.upstairs", "=address=10.10.0.242") + done,  # dns static
+                sentence(
+                    "!re",
+                    "=src-address=10.10.0.241:51100",
+                    "=dst-address=142.250.72.14:443",
+                    "=orig-bytes=2000",
+                    "=repl-bytes=90000",
+                    "=orig-rate=8000",
+                    "=repl-rate=1.2Mbps",
+                )
+                + sentence(
+                    "!re",
+                    "=src-address=203.0.113.9:53",
+                    "=dst-address=10.10.0.242:5353",
+                    "=orig-bytes=400",
+                    "=repl-bytes=16",
+                    "=orig-rate=0",
+                    "=repl-rate=0",
+                )
+                + done,
+            ]
+        )
+        gadgets = routeros_api.lan_gadgets(
+            "10.88.0.2",
+            "secret-password",
+            "ether2",
+            opener=lambda _address, _timeout: sock,
+        )
+        by_mac = {routeros_api.norm_mac(item["mac"]): item for item in gadgets}
+        phone = by_mac["883FD339196D"]
+        self.assertEqual(phone["name"], "Amina-Phone")
+        self.assertEqual(phone["bytesIn"], 2000)
+        self.assertEqual(phone["bytesOut"], 90000)
+        self.assertEqual(phone["upBps"], 8000)
+        self.assertEqual(phone["downBps"], 1200000)
+        ap = by_mac["D0EA11E82C7E"]
+        self.assertEqual(ap["name"], "ap.upstairs")
+        self.assertEqual(ap["bytesOut"], 400)
+        self.assertEqual(ap["bytesIn"], 16)
+        self.assertTrue(ap["online"])
+
+    def test_lan_gadgets_skips_connection_read_without_gadget_ips(self):
+        done = sentence("!done")
+        sock = ScriptedSocket(
+            [
+                done,  # login
+                done,  # arp — nothing learned
+                done,  # leases
+                sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=on-interface=ether2") + done,
+                done,  # hotspot hosts
+                done,  # hotspot active
+            ]
+        )
+        gadgets = routeros_api.lan_gadgets(
+            "10.88.0.2",
+            "secret-password",
+            "ether2",
+            opener=lambda _address, _timeout: sock,
+        )
+        self.assertEqual(len(gadgets), 1)
+        sent = b"".join(sock.sent)
+        self.assertNotIn(b"/ip/dns/static/print", sent)
+        self.assertNotIn(b"/ip/firewall/connection/print", sent)
 
     def test_lan_gadgets_refuses_unresolved_bridge_scope(self):
         done = sentence("!done")

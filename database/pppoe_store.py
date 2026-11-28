@@ -10,6 +10,7 @@ import uuid
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
+import oui
 import pppoe_service
 import remote_access
 import routeros_api
@@ -1365,7 +1366,7 @@ def subscriber_detail(cursor, client_id, subscriber_id):
         "lastSeen": (current or {}).get("lastSeen"),
         "rates": live_rates(cursor, row) if body["connection"] == "online" else None,
     }
-    body["devices"] = device_rows(cursor, row)
+    body["devices"] = device_rows(cursor, row, body["live"]["rates"])
     body["remoteAccess"] = remote_access_status(cursor, client_id, subscriber_id)
     return body
 
@@ -1485,7 +1486,23 @@ def purchase_gadgets(cursor, client_id, device_id, phone):
     return gadgets
 
 
-def device_rows(cursor, row):
+def rates_for(gadget, session_rates):
+    """Device-facing rates: down = toward the device, up = from it.
+
+    A live PPPoE session's interface rates win; LAN gadgets carry the
+    connection-tracked rates learned by lan_gadgets. None when there is
+    nothing to report.
+    """
+    if session_rates:
+        return {"downBps": int(session_rates.get("txBps") or 0), "upBps": int(session_rates.get("rxBps") or 0)}
+    down = int((gadget or {}).get("downBps") or 0)
+    up = int((gadget or {}).get("upBps") or 0)
+    if not down and not up:
+        return None
+    return {"downBps": down, "upBps": up}
+
+
+def device_rows(cursor, row, session_rates=None):
     """Per-device view of a subscriber's sessions, keyed by the dialing MAC.
 
     Live sessions come straight from the NAS (real uptime + byte counters);
@@ -1602,12 +1619,14 @@ def device_rows(cursor, row):
             "mac": mac,
             "ip": ip or gadget.get("ip") or "",
             "name": gadget.get("name") or "",
+            "vendor": oui.vendor_for(mac),
             "kind": "router" if key and key == router_key else "gadget",
             "via": "pppoe",
             "sessions": int(item.get("sessions") or 0),
             "seconds": seconds,
             "bytesIn": bytes_in,
             "bytesOut": bytes_out,
+            "rates": rates_for(gadget, session_rates if key in live else None),
             "online": online or bool(gadget.get("online")),
             "onlineFor": online_for or gadget.get("uptime") or "",
             "lastSeen": stamp(last_seen),
@@ -1622,12 +1641,14 @@ def device_rows(cursor, row):
             "mac": current.get("mac") or "",
             "ip": current.get("ip") or "",
             "name": (lan.get(key) or {}).get("name") or "",
+            "vendor": oui.vendor_for(current.get("mac")),
             "kind": "router" if key and key == router_key else "gadget",
             "via": "pppoe",
             "sessions": 1,
             "seconds": int(current.get("seconds") or 0),
             "bytesIn": int(current.get("bytesIn") or 0),
             "bytesOut": int(current.get("bytesOut") or 0),
+            "rates": rates_for(lan.get(key) or {}, session_rates),
             "online": True,
             "onlineFor": current.get("uptime") or "",
             "lastSeen": stamp(now),
@@ -1644,12 +1665,14 @@ def device_rows(cursor, row):
             "mac": gadget["mac"],
             "ip": sighting.get("ip") or gadget["ip"],
             "name": sighting.get("name") or "",
+            "vendor": oui.vendor_for(gadget["mac"]),
             "kind": "gadget",
             "via": gadget["via"],
             "sessions": 0,
             "seconds": int(sighting.get("seconds") or 0),
             "bytesIn": int(sighting.get("bytesIn") or 0),
             "bytesOut": int(sighting.get("bytesOut") or 0),
+            "rates": rates_for(sighting, None),
             "online": bool(sighting.get("online")),
             "onlineFor": sighting.get("uptime") or "",
             "lastSeen": stamp(now) if sighting.get("online") else gadget["lastSeen"],
@@ -1666,12 +1689,14 @@ def device_rows(cursor, row):
                     "mac": gadget["mac"],
                     "ip": gadget["ip"],
                     "name": gadget["name"],
+                    "vendor": oui.vendor_for(gadget["mac"]),
                     "kind": "router" if key and key == router_key else "gadget",
                     "via": gadget["via"],
                     "sessions": 0,
                     "seconds": int(gadget.get("seconds") or 0),
                     "bytesIn": int(gadget.get("bytesIn") or 0),
                     "bytesOut": int(gadget.get("bytesOut") or 0),
+                    "rates": rates_for(gadget, None),
                     "online": bool(gadget.get("online")),
                     "onlineFor": gadget.get("uptime") or "",
                     "lastSeen": gadget.get("lastSeen") or (stamp(now) if gadget.get("online") else None),
@@ -4710,7 +4735,7 @@ def dispatch(cursor, method, path, payload, token, query):
         live = current_session(cursor, row["pppoe_username"])
         label = pppoe_service.connection_label(int(row["open_sessions"] or 0), int(row["any_sessions"] or 0) > 0, row["tunnel_status"])
         rates = live_rates(cursor, row) if label == "online" else None
-        devices = device_rows(cursor, row)
+        devices = device_rows(cursor, row, rates)
         status = effective_subscriber_status(row["status"], row.get("start_date"), row.get("expiry_date"))
         billing = effective_billing_status(row.get("billing_status"), row.get("next_due_date"))
         return {"connection": label, "live": live, "status": status, "billingStatus": billing, "rates": rates, "devices": devices}, None

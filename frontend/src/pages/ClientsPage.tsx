@@ -17,6 +17,7 @@ type Subscriber = {
   routerName: string;
   routerTunnelStatus: "up" | "down" | "unknown";
   packageName: string;
+  linkKind?: string;
   status: string;
   connection: "online" | "connected" | "offline" | "unknown";
   routerStatus: "surfing" | "connected" | "not_surfing" | "expired" | "expired_online" | "suspended" | "suspended_online" | "disconnecting" | "disconnected" | "pending_activation";
@@ -87,6 +88,10 @@ function connectionDot(connection: Subscriber["connection"]) {
 
 function initials(client: Subscriber) {
   return `${client.firstName.trim().charAt(0)}${client.lastName.trim().charAt(0)}`.toUpperCase() || "?";
+}
+
+function isBusiness(client: Subscriber) {
+  return client.linkKind === "wholesale";
 }
 
 function UsedMeter({ percent, detail }: { percent: number | null; detail: string }) {
@@ -366,11 +371,20 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
             </li>
           ) : null}
           {clients.map((client) => (
-            <li key={client.id} className="transition-colors duration-fast ease-out hover:bg-surface-muted/50">
+            <li
+              key={client.id}
+              className={`transition-colors duration-fast ease-out ${
+                isBusiness(client) ? "bg-info-soft/30 hover:bg-info-soft/50" : "hover:bg-surface-muted/50"
+              }`}
+            >
               <article className="grid gap-3 px-3 py-3.5 sm:px-4 md:hidden">
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 items-center gap-2.5">
-                    <span className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary to-primary/60 text-xs font-bold text-primary-foreground">
+                    <span
+                      className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-primary-foreground ${
+                        isBusiness(client) ? "from-info to-info/60" : "from-primary to-primary/60"
+                      }`}
+                    >
                       {initials(client)}
                       <span
                         className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-surface ${connectionDot(client.connection)}`}
@@ -385,7 +399,10 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                       </p>
                     </div>
                   </div>
-                  <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
+                  <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+                    {isBusiness(client) ? <StatusBadge tone="pending">Business</StatusBadge> : null}
+                    <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
+                  </div>
                 </div>
 
                 <dl className="grid grid-cols-2 gap-2 rounded-xl bg-surface-muted/60 px-3 py-2.5 text-xs">
@@ -419,7 +436,11 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
 
               <div className={desktopRowClass}>
                 <div className="flex min-w-0 items-center gap-3">
-                  <span className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-primary to-primary/60 text-xs font-bold text-primary-foreground">
+                  <span
+                    className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-primary-foreground ${
+                      isBusiness(client) ? "from-info to-info/60" : "from-primary to-primary/60"
+                    }`}
+                  >
                     {initials(client)}
                     <span
                       className={`absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full border-2 border-surface ${connectionDot(client.connection)}`}
@@ -442,7 +463,10 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   <RouterCell client={client} />
                 </div>
                 <div className="min-w-0">
-                  <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
+                    {isBusiness(client) ? <StatusBadge tone="pending">Business</StatusBadge> : null}
+                  </div>
                 </div>
                 <div className="min-w-0">
                   <p className="truncate text-xs font-medium">{client.packageName || "—"}</p>

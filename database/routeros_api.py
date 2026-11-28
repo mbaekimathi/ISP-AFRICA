@@ -709,42 +709,38 @@ def subscriber_access_port(bridge_hosts, peer_mac="", hint=""):
     return ""
 
 
-def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_PORT, opener=None):
-    """End devices the router can see on its LAN.
-
-    Sources: ARP, DHCP leases, bridge hosts, and hotspot hosts/actives.
-    When interface is set (the subscriber's access VLAN or port) only
-    gadgets learned on that interface are kept — they sit behind that
-    subscriber's router. A router doing its own NAT hides its LAN, so
-    only bridged devices ever appear here.
-
-    peer_mac (the dialing CPE) narrows a bridge-wide PPPoE service interface
-    down to that CPE's bridge port so one session never absorbs the LAN.
-    """
-    connect = opener or socket.create_connection
+def rate_bps(value):
+    """'12.4Mbps' / '500kbps' / a raw number → bits per second."""
+    text = str(value if value is not None else "").strip().lower()
+    for tail in ("bps", "bit/s", "bit"):
+        if text.endswith(tail):
+            text = text[: -len(tail)]
+            break
+    for suffix, scale in (("g", 1_000_000_000), ("m", 1_000_000), ("k", 1_000)):
+        if text.endswith(suffix):
+            try:
+                return int(float(text[:-1]) * scale)
+            except (TypeError, ValueError):
+                return 0
     try:
-        sock = connect((host, port), timeout)
-    except OSError as error:
-        raise RouterError("The management tunnel did not answer.") from error
-    try:
-        sock.settimeout(timeout)
-        reader = ByteReader(sock)
-        login = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
-        if any(row.get("ret") for row in login):
-            raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
-        arp = optional_rows(sock, reader, "/ip/arp/print")
-        leases = optional_rows(sock, reader, "/ip/dhcp-server/lease/print")
-        bridge_hosts = optional_rows(sock, reader, "/interface/bridge/host/print")
-        hotspot_hosts = optional_rows(sock, reader, "/ip/hotspot/host/print")
-        hotspot_active = optional_rows(sock, reader, "/ip/hotspot/active/print")
-    finally:
-        sock.close()
+        return int(float(text or 0))
+    except (TypeError, ValueError):
+        return 0
 
+
+def connection_host(value):
+    """'10.10.0.5:4043' → '10.10.0.5'."""
+    text = str(value or "").strip()
+    return text.rsplit(":", 1)[0] if ":" in text else text
+
+
+def _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, interface, peer_mac):
+    """Merge the LAN tables into per-MAC gadget entries. None = scope refused."""
     interface = str(interface or "").strip()
     if peer_mac or is_bridge_interface(interface):
         interface = subscriber_access_port(bridge_hosts, peer_mac, interface)
         if not interface:
-            return []
+            return None
 
     scoped = set()
     if interface:
@@ -778,6 +774,8 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
                 "seconds": 0,
                 "bytesIn": 0,
                 "bytesOut": 0,
+                "downBps": 0,
+                "upBps": 0,
                 "lastSeen": "",
                 "via": "lan",
             },
@@ -839,7 +837,83 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
             item["bytesIn"] += byte_count(row.get("bytes-in"))
             item["bytesOut"] += byte_count(row.get("bytes-out"))
             item["via"] = "hotspot"
-    return sorted(gadgets.values(), key=lambda item: (not item["online"], item["name"] or item["mac"]))[:40]
+    return list(gadgets.values())
+
+
+def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_PORT, opener=None):
+    """End devices the router can see on its LAN.
+
+    Sources: ARP, DHCP leases, bridge hosts, and hotspot hosts/actives.
+    When interface is set (the subscriber's access VLAN or port) only
+    gadgets learned on that interface are kept — they sit behind that
+    subscriber's router. A router doing its own NAT hides its LAN, so
+    only bridged devices ever appear here.
+
+    peer_mac (the dialing CPE) narrows a bridge-wide PPPoE service interface
+    down to that CPE's bridge port so one session never absorbs the LAN.
+
+    Gadgets with an IP the NAS routes for get real traffic: tracked
+    connections are summed into per-device bytes and live down/up rates.
+    The connection table is only read when at least one gadget has an IP —
+    behind a NAT'd CPE no per-device traffic is knowable, so the read is
+    skipped. DNS static entries name gadgets without a DHCP host-name.
+    """
+    connect = opener or socket.create_connection
+    try:
+        sock = connect((host, port), timeout)
+    except OSError as error:
+        raise RouterError("The management tunnel did not answer.") from error
+    dns_static = []
+    connections = []
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        login = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
+        if any(row.get("ret") for row in login):
+            raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
+        arp = optional_rows(sock, reader, "/ip/arp/print")
+        leases = optional_rows(sock, reader, "/ip/dhcp-server/lease/print")
+        bridge_hosts = optional_rows(sock, reader, "/interface/bridge/host/print")
+        hotspot_hosts = optional_rows(sock, reader, "/ip/hotspot/host/print")
+        hotspot_active = optional_rows(sock, reader, "/ip/hotspot/active/print")
+        gadgets = _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, interface, peer_mac)
+        if gadgets is None:
+            return []
+        if any(item["ip"] for item in gadgets):
+            dns_static = optional_rows(sock, reader, "/ip/dns/static/print")
+            connections = optional_rows(sock, reader, "/ip/firewall/connection/print")
+    finally:
+        sock.close()
+
+    by_ip = {}
+    for item in gadgets:
+        if item["ip"]:
+            by_ip.setdefault(item["ip"], item)
+    for row in dns_static:
+        name = str(row.get("name") or "").strip()
+        item = by_ip.get(str(row.get("address") or "").strip())
+        if name and item is not None and not item["name"]:
+            item["name"] = name
+    for row in connections:
+        src = by_ip.get(connection_host(row.get("src-address")))
+        dst = by_ip.get(connection_host(row.get("dst-address")))
+        orig = byte_count(row.get("orig-bytes"))
+        repl = byte_count(row.get("repl-bytes"))
+        orig_rate = rate_bps(row.get("orig-rate"))
+        repl_rate = rate_bps(row.get("repl-rate"))
+        if src is not None:
+            src["bytesIn"] += orig
+            src["bytesOut"] += repl
+            src["upBps"] += orig_rate
+            src["downBps"] += repl_rate
+            src["online"] = True
+        if dst is not None:
+            dst["bytesOut"] += orig
+            dst["bytesIn"] += repl
+            dst["downBps"] += orig_rate
+            dst["upBps"] += repl_rate
+            dst["online"] = True
+    return sorted(gadgets, key=lambda item: (not item["online"], -(item["downBps"] + item["upBps"]), item["name"] or item["mac"]))[:40]
 
 
 def disabled_flag(row):

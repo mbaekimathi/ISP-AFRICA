@@ -91,7 +91,7 @@ export type Subscriber = {
   live: { connection: string; ip: string; mac: string; uptime: string; router: string; lastSeen: string | null; rates?: { rxBps: number; txBps: number } | null };
   usage: { days: { day: string; bytesIn: number; bytesOut: number }[]; monthBytesIn: number; monthBytesOut: number };
   sessions: { login: string | null; logout: string | null; duration: number; ip: string; bytesIn: number; bytesOut: number; cause: string }[];
-  devices: { mac: string; ip: string; name?: string; kind?: "router" | "gadget"; via?: string; sessions: number; seconds: number; bytesIn: number; bytesOut: number; online: boolean; onlineFor: string; lastSeen: string | null }[];
+  devices: { mac: string; ip: string; name?: string; vendor?: string; kind?: "router" | "gadget"; via?: string; sessions: number; seconds: number; bytesIn: number; bytesOut: number; rates?: { downBps: number; upBps: number } | null; online: boolean; onlineFor: string; lastSeen: string | null }[];
   remoteAccess?: RemoteAccessStatus;
   accessInterface?: string;
   billing: {
@@ -115,6 +115,10 @@ type RouterOption = { id: string; name: string };
 type DialogKind = "suspend" | "package" | "migrate" | "disconnect" | "terminate" | "password" | "edit" | "delete";
 type Tone = "active" | "due" | "paused" | "neutral";
 type TrendPoint = { label: string; date: string; minutes: number; drops: number };
+type LiveSample = { at: number; downBps: number; upBps: number; downBytes: number; upBytes: number };
+
+// ~20 minutes of history at the 8s status-poll cadence.
+const LIVE_SAMPLE_LIMIT = 150;
 
 function bytes(value: number) {
   if (value >= 1_000_000_000) return `${(value / 1_000_000_000).toFixed(1)} GB`;
@@ -144,6 +148,22 @@ function stampMs(value: string | null | undefined) {
   if (!value) return null;
   const ms = Date.parse(value.replace(" ", "T"));
   return Number.isNaN(ms) ? null : ms;
+}
+
+function niceCeil(value: number) {
+  if (!Number.isFinite(value) || value <= 0) return 1;
+  const magnitude = 10 ** Math.floor(Math.log10(value));
+  const normalized = value / magnitude;
+  const step = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+  return step * magnitude;
+}
+
+function clockLabel(ms: number, withSeconds = false) {
+  const date = new Date(ms);
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  if (!withSeconds) return `${hh}:${mm}`;
+  return `${hh}:${mm}:${String(date.getSeconds()).padStart(2, "0")}`;
 }
 
 function duration(seconds: number) {
@@ -298,6 +318,68 @@ function TrendChart({
   );
 }
 
+function LiveTrendChart({
+  data,
+  formatValue,
+  ariaLabel,
+}: {
+  data: { at: number; a: number; b: number }[];
+  formatValue: (value: number) => string;
+  ariaLabel: string;
+}) {
+  const width = 640;
+  const height = 132;
+  const padTop = 14;
+  const span = Math.max(1, data[data.length - 1].at - data[0].at);
+  const maxY = niceCeil(Math.max(1, ...data.map((point) => Math.max(point.a, point.b))));
+  const x = (at: number) => ((at - data[0].at) / span) * width;
+  const y = (value: number) => padTop + (1 - value / maxY) * (height - padTop);
+  const lineFor = (pick: (point: { a: number; b: number }) => number) =>
+    data.map((point) => `${x(point.at).toFixed(1)},${y(pick(point)).toFixed(1)}`).join(" ");
+  const areaFor = (pick: (point: { a: number; b: number }) => number) =>
+    `M ${x(data[0].at).toFixed(1)},${height} ` +
+    data.map((point) => `L ${x(point.at).toFixed(1)},${y(pick(point)).toFixed(1)}`).join(" ") +
+    ` L ${x(data[data.length - 1].at).toFixed(1)},${height} Z`;
+  const ticks = [0, 0.25, 0.5, 0.75, 1].map((ratio) => data[Math.min(data.length - 1, Math.round(ratio * (data.length - 1)))]);
+  const slot = width / data.length;
+  const last = data[data.length - 1];
+  return (
+    <svg viewBox={`0 0 ${width} ${height + 22}`} className="mt-3 h-36 w-full" role="img" aria-label={ariaLabel}>
+      {[0.5, 1].map((ratio) => (
+        <g key={ratio}>
+          <line x1={0} x2={width} y1={y(maxY * ratio)} y2={y(maxY * ratio)} stroke="rgb(var(--border-rgb) / 0.7)" strokeDasharray="3 4" />
+          <text x={4} y={y(maxY * ratio) - 4} fontSize="10" fill="rgb(var(--muted-foreground-rgb))">
+            {formatValue(maxY * ratio)}
+          </text>
+        </g>
+      ))}
+      <path d={areaFor((point) => point.a)} fill="rgb(var(--success-rgb) / 0.12)" stroke="none" />
+      <path d={areaFor((point) => point.b)} fill="rgb(var(--primary-rgb) / 0.1)" stroke="none" />
+      <polyline fill="none" stroke="rgb(var(--success-rgb))" strokeWidth="2" points={lineFor((point) => point.a)} />
+      <polyline fill="none" stroke="rgb(var(--primary-rgb))" strokeWidth="2" points={lineFor((point) => point.b)} />
+      {data.map((point, index) => (
+        <rect key={index} x={Math.max(0, x(point.at) - slot / 2)} y={0} width={Math.min(slot, width)} height={height} fill="transparent">
+          <title>{`${clockLabel(point.at, true)} · ↓ ${formatValue(point.a)} · ↑ ${formatValue(point.b)}`}</title>
+        </rect>
+      ))}
+      <circle cx={x(last.at)} cy={y(last.a)} r="3" fill="rgb(var(--success-rgb))" />
+      <circle cx={x(last.at)} cy={y(last.b)} r="3" fill="rgb(var(--primary-rgb))" />
+      {ticks.map((point, index) => (
+        <text
+          key={`${point.at}-${index}`}
+          x={Math.min(Math.max(x(point.at), 14), width - 14)}
+          y={height + 16}
+          textAnchor="middle"
+          fontSize="11"
+          fill="rgb(var(--muted-foreground-rgb))"
+        >
+          {clockLabel(point.at)}
+        </text>
+      ))}
+    </svg>
+  );
+}
+
 const cardActionClass =
   "rounded-lg bg-primary/10 px-3 py-1.5 text-xs font-semibold text-primary transition hover:bg-primary/20";
 
@@ -362,6 +444,7 @@ export function PppoeCustomerPage() {
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [healthTrend, setHealthTrend] = useState<TrendPoint[] | null>(null);
   const [usageTrend, setUsageTrend] = useState<TrendPoint[] | null>(null);
+  const [liveSamples, setLiveSamples] = useState<LiveSample[]>([]);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
   const menuListRef = useRef<HTMLDivElement>(null);
   const surfSinceRef = useRef<number | null>(null);
@@ -383,6 +466,7 @@ export function PppoeCustomerPage() {
   useEffect(() => {
     load();
     surfSinceRef.current = null;
+    setLiveSamples([]);
     const refresh = () => {
       apiRequest<{ connection: Subscriber["connection"]; live: Subscriber["live"] | null; status: string; billingStatus: string; rates?: { rxBps: number; txBps: number } | null; devices?: Subscriber["devices"] }>(
         `/api/pppoe/subscribers/${subscriberId}/status`,
@@ -394,6 +478,24 @@ export function PppoeCustomerPage() {
           } else {
             surfSinceRef.current = null;
           }
+          const downBps = body.connection === "online" ? body.rates?.txBps ?? 0 : 0;
+          const upBps = body.connection === "online" ? body.rates?.rxBps ?? 0 : 0;
+          setLiveSamples((current) => {
+            const prev = current[current.length - 1];
+            // Polling pauses in hidden tabs; cap the gap so usage is not over-counted.
+            const dt = prev ? Math.min(30, Math.max(0, (now - prev.at) / 1000)) : 0;
+            const next = [
+              ...current,
+              {
+                at: now,
+                downBps,
+                upBps,
+                downBytes: (prev?.downBytes ?? 0) + (downBps * dt) / 8,
+                upBytes: (prev?.upBytes ?? 0) + (upBps * dt) / 8,
+              },
+            ];
+            return next.length > LIVE_SAMPLE_LIMIT ? next.slice(next.length - LIVE_SAMPLE_LIMIT) : next;
+          });
           setSubscriber((current) => current ? { ...current, connection: body.connection, live: { ...current.live, ...body.live, connection: body.connection, rates: body.rates ?? null }, status: body.status, billingStatus: body.billingStatus, devices: body.devices ?? current.devices } : current);
         })
         .catch(() => undefined);
@@ -588,11 +690,19 @@ export function PppoeCustomerPage() {
 
   const totalOnline = (usageTrend ?? []).reduce((sum, point) => sum + point.minutes, 0);
   const totalDown = (healthTrend ?? []).reduce((sum, point) => sum + point.minutes, 0);
-  const devices = [...(subscriber.devices ?? [])].sort((a, b) => Number(b.online) - Number(a.online));
+  const latestSample = liveSamples[liveSamples.length - 1] ?? null;
+  const firstSampleAt = liveSamples[0]?.at ?? null;
+  const devices = [...(subscriber.devices ?? [])].sort(
+    (a, b) =>
+      Number(b.online) - Number(a.online) ||
+      (b.rates?.downBps ?? 0) + (b.rates?.upBps ?? 0) - ((a.rates?.downBps ?? 0) + (a.rates?.upBps ?? 0)) ||
+      b.bytesIn + b.bytesOut - (a.bytesIn + a.bytesOut),
+  );
   const home = (path: string) => (user ? clientPage(user, path) : path);
   const status = labelFor(subscriber.status);
   const billing = billingLabelFor(subscriber.billingStatus);
   const suspended = subscriber.status === "suspended";
+  const wholesale = subscriber.linkKind === "wholesale";
   const connectionDot = subscriber.connection === "online" ? (suspended ? "bg-warning" : "bg-success") : subscriber.connection === "offline" ? "bg-destructive" : "bg-warning";
   const pendingApproval = subscriber.status === "pending_activation";
   const ended = subscriber.status === "disconnected" || subscriber.status === "cancelled";
@@ -735,7 +845,12 @@ export function PppoeCustomerPage() {
         PPPoE clients
       </Link>
 
-      <section className="mt-4 overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary/90 to-primary/65 text-primary-foreground shadow-card sm:rounded-3xl">
+      <section
+        className={cn(
+          "mt-4 overflow-hidden rounded-2xl bg-gradient-to-br text-primary-foreground shadow-card sm:rounded-3xl",
+          wholesale ? "from-info via-info/90 to-info/65" : "from-primary via-primary/90 to-primary/65",
+        )}
+      >
         <div className="flex flex-col gap-4 px-4 py-5 sm:px-7 sm:py-6 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex min-w-0 items-center gap-3.5 sm:gap-4">
             <div
@@ -743,7 +858,9 @@ export function PppoeCustomerPage() {
               aria-hidden="true"
             >
               {initials}
-              <span className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 border-primary ${connectionDot}`} />
+              <span
+                className={`absolute -bottom-0.5 -right-0.5 h-3.5 w-3.5 rounded-full border-2 ${wholesale ? "border-info" : "border-primary"} ${connectionDot}`}
+              />
             </div>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
@@ -751,6 +868,7 @@ export function PppoeCustomerPage() {
                   {subscriber.firstName} {subscriber.lastName}
                 </h1>
                 <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                {wholesale ? <StatusBadge tone="pending">Business</StatusBadge> : null}
                 {subscriber.remoteAccess ? (
                   <StatusBadge
                     tone={
@@ -771,6 +889,12 @@ export function PppoeCustomerPage() {
                 <code className="font-medium text-primary-foreground">{subscriber.username}</code>
                 <span className="mx-1.5 opacity-50">·</span>
                 {subscriber.packageName || "No package"}
+                {wholesale && subscriber.linkLabel ? (
+                  <>
+                    <span className="mx-1.5 opacity-50">·</span>
+                    {subscriber.linkLabel}
+                  </>
+                ) : null}
               </p>
             </div>
           </div>
@@ -881,32 +1005,50 @@ export function PppoeCustomerPage() {
                 <p className="py-8 text-center text-sm text-muted-foreground">No devices have connected yet.</p>
               ) : (
                 <ul className="divide-y divide-border">
-                  {devices.map((device) => (
-                    <li key={device.mac} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3">
-                      <div className="min-w-0">
-                        <p className="flex items-center gap-2 text-sm font-medium">
-                          <span className={cn("h-2 w-2 shrink-0 rounded-full", device.online ? "bg-success" : "bg-border")} aria-hidden="true" />
-                          {device.name || (device.kind === "router" ? "Customer router" : "Unknown device")}
-                          {device.kind === "router" ? (
-                            <span className="rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">Router</span>
-                          ) : null}
-                        </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          <code>{device.mac}</code>
-                          {viaLabel(device.via) ? ` · ${viaLabel(device.via)}` : ""}
-                          {device.online && device.ip ? ` · ${device.ip}` : ""}
-                        </p>
-                      </div>
-                      <div className="text-left text-xs tabular-nums text-muted-foreground sm:text-right">
-                        <p className={device.online ? "font-medium text-success" : ""}>
-                          {device.online ? `Online ${device.onlineFor || ""}`.trim() : `Last seen ${device.lastSeen ?? "never"}`}
-                        </p>
-                        <p>
-                          {bytes(device.bytesIn)}↓ {bytes(device.bytesOut)}↑ · {device.sessions} session{device.sessions === 1 ? "" : "s"}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
+                  {devices.map((device) => {
+                    const meta: string[] = [];
+                    if (device.online && device.rates && (device.rates.downBps > 0 || device.rates.upBps > 0)) {
+                      meta.push(`${rateLabel(device.rates.upBps)}↓ ${rateLabel(device.rates.downBps)}↑`);
+                    }
+                    if (device.bytesIn > 0 || device.bytesOut > 0) {
+                      meta.push(`${bytes(device.bytesIn)}↓ ${bytes(device.bytesOut)}↑`);
+                    }
+                    if (device.sessions > 0) {
+                      meta.push(`${device.sessions} session${device.sessions === 1 ? "" : "s"}`);
+                    }
+                    if (meta.length === 0) {
+                      meta.push(device.online ? "Idle" : "No traffic yet");
+                    }
+                    return (
+                      <li key={device.mac} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 py-3">
+                        <div className="min-w-0">
+                          <p className="flex items-center gap-2 text-sm font-medium">
+                            <span className={cn("h-2 w-2 shrink-0 rounded-full", device.online ? "bg-success" : "bg-border")} aria-hidden="true" />
+                            {device.name ||
+                              (device.kind === "router"
+                                ? device.vendor
+                                  ? `${device.vendor} router`
+                                  : "Customer router"
+                                : device.vendor || "Unknown device")}
+                            {device.kind === "router" ? (
+                              <span className="rounded-full bg-primary/10 px-1.5 py-px text-[10px] font-semibold text-primary">Router</span>
+                            ) : null}
+                          </p>
+                          <p className="truncate text-xs text-muted-foreground">
+                            <code>{device.mac}</code>
+                            {viaLabel(device.via) ? ` · ${viaLabel(device.via)}` : ""}
+                            {device.ip ? ` · ${device.ip}` : ""}
+                          </p>
+                        </div>
+                        <div className="text-left text-xs tabular-nums text-muted-foreground sm:text-right">
+                          <p className={device.online ? "font-medium text-success" : ""}>
+                            {device.online ? `Online ${device.onlineFor || ""}`.trim() : `Last seen ${device.lastSeen ?? "never"}`}
+                          </p>
+                          <p>{meta.join(" · ")}</p>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
               {!subscriber.accessInterface ? (
@@ -930,6 +1072,52 @@ export function PppoeCustomerPage() {
             </header>
             <div className="grid gap-5 p-4 sm:p-5">
               <div>
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <p className="flex items-center gap-2 text-sm font-medium">
+                    Live speed
+                    <span className="live-dot" aria-hidden="true" />
+                  </p>
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    {latestSample ? (
+                      <>
+                        <span className="text-success">↓</span> {rateLabel(latestSample.downBps)}{" "}
+                        <span className="text-primary">↑</span> {rateLabel(latestSample.upBps)}
+                      </>
+                    ) : (
+                      "Collecting…"
+                    )}
+                  </p>
+                </div>
+                {liveSamples.length < 2 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">Collecting live samples…</p>
+                ) : (
+                  <LiveTrendChart
+                    ariaLabel="Live throughput trend"
+                    formatValue={rateLabel}
+                    data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBps, b: sample.upBps }))}
+                  />
+                )}
+              </div>
+              <div className="border-t border-border pt-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-3">
+                  <p className="text-sm font-medium">Live usage</p>
+                  <p className="text-xs tabular-nums text-muted-foreground">
+                    {latestSample && firstSampleAt
+                      ? `↓ ${bytes(latestSample.downBytes)} ↑ ${bytes(latestSample.upBytes)} since ${clockLabel(firstSampleAt)}`
+                      : "Accumulates while this page is open."}
+                  </p>
+                </div>
+                {liveSamples.length < 2 ? (
+                  <p className="mt-3 text-sm text-muted-foreground">Usage builds up here as live samples arrive.</p>
+                ) : (
+                  <LiveTrendChart
+                    ariaLabel="Live usage trend"
+                    formatValue={bytes}
+                    data={liveSamples.map((sample) => ({ at: sample.at, a: sample.downBytes, b: sample.upBytes }))}
+                  />
+                )}
+              </div>
+              <div className="border-t border-border pt-5">
                 <div className="flex flex-wrap items-baseline justify-between gap-x-3">
                   <p className="text-sm font-medium">Online activity</p>
                   <p className="text-xs tabular-nums text-muted-foreground">Last 3 hours · {totalOnline} min online</p>
