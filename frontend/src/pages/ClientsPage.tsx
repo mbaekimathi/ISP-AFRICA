@@ -27,6 +27,7 @@ type Subscriber = {
   usedDetail: string;
   payments?: number;
   totalPaid?: string;
+  parentId?: string | null;
 };
 
 type ListPage = {
@@ -92,6 +93,20 @@ function initials(client: Subscriber) {
 
 function isBusiness(client: Subscriber) {
   return client.linkKind === "wholesale";
+}
+
+// A linked family is a parent account plus the sub-accounts that share its
+// phone — the backend already lists them under the parent, so the page only
+// needs to know which rows belong to a family to tint them gold.
+function familyFlags(clients: Subscriber[]) {
+  const parentIds = new Set<string>();
+  for (const client of clients) {
+    if (client.parentId) parentIds.add(client.parentId);
+  }
+  return {
+    isLinked: (client: Subscriber) => Boolean(client.parentId) || parentIds.has(client.id),
+    isChild: (client: Subscriber) => Boolean(client.parentId),
+  };
 }
 
 function UsedMeter({ percent, detail }: { percent: number | null; detail: string }) {
@@ -238,6 +253,7 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
   const viewPath = (client: Subscriber) => home(kind === "hotspot" ? `/hotspot/${client.id}` : `/pppoe/${client.id}`);
 
   const clients = page?.subscribers ?? [];
+  const family = familyFlags(clients);
   const surfing = clients.filter((client) => client.routerStatus === "surfing").length;
   const idle = clients.filter((client) => client.routerStatus === "connected" || client.routerStatus === "not_surfing").length;
   const lapsed = clients.filter((client) =>
@@ -374,7 +390,11 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
             <li
               key={client.id}
               className={`transition-colors duration-fast ease-out ${
-                isBusiness(client) ? "bg-info-soft/30 hover:bg-info-soft/50" : "hover:bg-surface-muted/50"
+                isBusiness(client)
+                  ? "bg-info-soft/30 hover:bg-info-soft/50"
+                  : family.isLinked(client)
+                    ? "bg-warning-soft/40 hover:bg-warning-soft/70"
+                    : "hover:bg-surface-muted/50"
               }`}
             >
               <article className="grid gap-3 px-3 py-3.5 sm:px-4 md:hidden">
@@ -382,7 +402,11 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span
                       className={`relative flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-primary-foreground ${
-                        isBusiness(client) ? "from-info to-info/60" : "from-primary to-primary/60"
+                        isBusiness(client)
+                          ? "from-info to-info/60"
+                          : family.isLinked(client)
+                            ? "from-warning to-warning/60"
+                            : "from-primary to-primary/60"
                       }`}
                     >
                       {initials(client)}
@@ -392,6 +416,9 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                     </span>
                     <div className="min-w-0">
                       <p className="truncate text-sm font-semibold tracking-tight">
+                        {family.isChild(client) ? (
+                          <span className="mr-1 text-warning" title="Sub-account" aria-label="Sub-account">↳</span>
+                        ) : null}
                         {client.firstName} {client.lastName}
                       </p>
                       <p className="mt-0.5 truncate text-xs text-muted-foreground">
@@ -401,6 +428,9 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   </div>
                   <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
                     {isBusiness(client) ? <StatusBadge tone="pending">Business</StatusBadge> : null}
+                    {family.isLinked(client) ? (
+                      <StatusBadge tone="due">{family.isChild(client) ? "Sub-account" : "Gold"}</StatusBadge>
+                    ) : null}
                     <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
                   </div>
                 </div>
@@ -438,7 +468,11 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                 <div className="flex min-w-0 items-center gap-3">
                   <span
                     className={`relative flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-gradient-to-br text-xs font-bold text-primary-foreground ${
-                      isBusiness(client) ? "from-info to-info/60" : "from-primary to-primary/60"
+                      isBusiness(client)
+                        ? "from-info to-info/60"
+                        : family.isLinked(client)
+                          ? "from-warning to-warning/60"
+                          : "from-primary to-primary/60"
                     }`}
                   >
                     {initials(client)}
@@ -448,6 +482,9 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   </span>
                   <div className="min-w-0">
                     <p className="truncate text-sm font-medium">
+                      {family.isChild(client) ? (
+                        <span className="mr-1 text-warning" title="Sub-account" aria-label="Sub-account">↳</span>
+                      ) : null}
                       {client.firstName} {client.lastName}
                     </p>
                     <p className="mt-0.5 truncate text-[11px] text-muted-foreground lg:hidden">
@@ -466,6 +503,9 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   <div className="flex flex-wrap items-center gap-1.5">
                     <StatusBadge tone={routerStatusTone[client.routerStatus]}>{routerStatusLabel[client.routerStatus]}</StatusBadge>
                     {isBusiness(client) ? <StatusBadge tone="pending">Business</StatusBadge> : null}
+                    {family.isLinked(client) ? (
+                      <StatusBadge tone="due">{family.isChild(client) ? "Sub-account" : "Gold"}</StatusBadge>
+                    ) : null}
                   </div>
                 </div>
                 <div className="min-w-0">

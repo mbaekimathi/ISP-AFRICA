@@ -1224,7 +1224,18 @@ def list_subscribers(cursor, client_id, query, service="pppoe"):
         public["usedPercent"] = percent
         public["usedDetail"] = detail
         rows.append(public)
-    rows.sort(key=lambda row: (-1 if row["usedPercent"] is None else -row["usedPercent"], row["firstName"], row["lastName"]))
+    # Keep each family together: a sub-account sorts under its parent's usage
+    # position, listed right after the parent row.
+    by_id = {row["id"]: row for row in rows}
+
+    def sort_key(row):
+        return (-1 if row["usedPercent"] is None else -row["usedPercent"], row["firstName"], row["lastName"])
+
+    def family_key(row):
+        anchor = by_id.get(row["parentId"] or "") or row
+        return (*sort_key(anchor), 0 if anchor is row else 1, row["firstName"], row["lastName"])
+
+    rows.sort(key=family_key)
     if status in router_states:
         # Match dashboard cards: expired covers online/offline expiry, and
         # disconnected covers suspended or offline (same as analysis_bucket).

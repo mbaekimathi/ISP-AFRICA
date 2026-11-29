@@ -873,6 +873,9 @@ export function PppoeCustomerPage() {
                 </h1>
                 <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
                 {wholesale ? <StatusBadge tone="pending">Business</StatusBadge> : null}
+                {subscriber.parent || subscriber.subAccounts?.length ? (
+                  <StatusBadge tone="due">{subscriber.parent ? "Sub-account" : "Gold"}</StatusBadge>
+                ) : null}
                 {subscriber.remoteAccess ? (
                   <StatusBadge
                     tone={
