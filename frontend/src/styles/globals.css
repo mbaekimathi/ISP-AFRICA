@@ -2093,6 +2093,387 @@
   }
 }
 
+/* STK push: live payment watch — tilted 3D platform, hovering phone, radar sweep */
+.stk-watch {
+  --stk-a: var(--primary-rgb);
+  --stk-b: var(--accent-rgb);
+  display: grid;
+  justify-items: center;
+  gap: 0.35rem;
+  text-align: center;
+}
+
+.stk-watch[data-state="paid"] {
+  --stk-a: var(--success-rgb);
+  --stk-b: var(--success-rgb);
+}
+
+.stk-watch[data-state="failed"] {
+  --stk-a: var(--destructive-rgb);
+  --stk-b: var(--warning-rgb);
+}
+
+.stk-stage {
+  position: relative;
+  display: grid;
+  width: min(15rem, 66vw);
+  height: 11.5rem;
+  justify-items: center;
+  perspective: 900px;
+}
+
+.stk-scene {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform: rotateX(58deg) rotateZ(-14deg);
+  transform-style: preserve-3d;
+  animation: stk-tilt 7s ease-in-out infinite alternate;
+}
+
+.stk-ring,
+.stk-sweep,
+.stk-orbit,
+.stk-pulse,
+.stk-shock {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.stk-ring {
+  border: 1.5px solid rgb(var(--stk-a) / 0.4);
+  box-shadow:
+    0 0 14px rgb(var(--stk-a) / 0.22),
+    inset 0 0 12px rgb(var(--stk-b) / 0.12);
+  transition: border-color 300ms ease, box-shadow 300ms ease;
+}
+
+.stk-ring-outer {
+  inset: 6% 12%;
+  border-color: rgb(var(--stk-b) / 0.7);
+}
+
+.stk-ring-mid {
+  inset: 20% 26%;
+  border-color: rgb(var(--stk-a) / 0.75);
+}
+
+.stk-ring-inner {
+  inset: 33% 38%;
+  border-color: rgb(var(--stk-a) / 0.9);
+  box-shadow: 0 0 12px rgb(var(--stk-a) / 0.3);
+}
+
+.stk-sweep {
+  inset: 6% 12%;
+  background: conic-gradient(
+    from 0deg,
+    transparent 0 62%,
+    rgb(var(--stk-a) / 0.12) 76%,
+    rgb(var(--stk-b) / 0.7) 92%,
+    rgb(var(--highlight-rgb) / 0.9) 97.5%,
+    transparent 100%
+  );
+  filter: drop-shadow(0 0 8px rgb(var(--stk-b) / 0.8));
+  animation: live-sweep 1.7s linear infinite;
+  transition: opacity 300ms ease;
+}
+
+.stk-watch[data-state="paid"] .stk-sweep,
+.stk-watch[data-state="failed"] .stk-sweep {
+  opacity: 0;
+}
+
+.stk-orbit {
+  inset: 6% 12%;
+  animation: live-orbit 2.8s linear infinite;
+}
+
+.stk-orbit i {
+  position: absolute;
+  top: -0.35rem;
+  left: calc(50% - 0.35rem);
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 28%, rgb(var(--highlight-rgb)), rgb(var(--stk-b)) 45%, rgb(var(--stk-a)));
+  box-shadow: 0 0 12px rgb(var(--stk-b) / 0.9);
+}
+
+.stk-orbit-b {
+  inset: 20% 26%;
+  animation-duration: 2s;
+  animation-direction: reverse;
+}
+
+.stk-orbit-c {
+  inset: 33% 38%;
+  animation-duration: 1.4s;
+}
+
+.stk-orbit-c i {
+  width: 0.55rem;
+  height: 0.55rem;
+  top: -0.275rem;
+  left: calc(50% - 0.275rem);
+}
+
+/* Ripple rings lifting off the platform while the customer decides */
+.stk-pulse {
+  inset: 33% 38%;
+  border: 1.5px solid rgb(var(--stk-b) / 0.8);
+  opacity: 0;
+  transform: translateZ(6px) scale(0.55);
+  animation: stk-pulse 2.4s ease-out infinite;
+}
+
+.stk-pulse-b {
+  animation-delay: 1.2s;
+}
+
+.stk-watch[data-state="paid"] .stk-pulse,
+.stk-watch[data-state="failed"] .stk-pulse {
+  animation-play-state: paused;
+  opacity: 0;
+}
+
+/* One-shot burst the moment payment lands */
+.stk-shock {
+  inset: 6% 12%;
+  border: 2.5px solid rgb(var(--success-rgb) / 0.9);
+  opacity: 0;
+  transform: scale(0.4);
+}
+
+.stk-watch[data-state="paid"] .stk-shock {
+  animation: stk-shock 1s ease-out 80ms both;
+}
+
+.stk-phone {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: grid;
+  width: 3rem;
+  height: 4.6rem;
+  grid-template-rows: auto 1fr;
+  gap: 0.28rem;
+  padding: 0.4rem 0.42rem 0.45rem;
+  border: 1px solid rgb(var(--stk-a) / 0.55);
+  border-radius: 0.72rem;
+  background:
+    linear-gradient(150deg, rgb(var(--highlight-rgb) / 0.16), transparent 42%),
+    linear-gradient(160deg, rgb(var(--stk-a) / 0.85), var(--navy));
+  box-shadow:
+    0 0 0 1px rgb(var(--highlight-rgb) / 0.08) inset,
+    0 18px 30px rgb(var(--stk-a) / 0.35),
+    0 0 26px rgb(var(--stk-b) / 0.35);
+  transform: translate(-50%, -50%) translateZ(56px) rotateZ(14deg) rotateX(-58deg);
+  transform-style: preserve-3d;
+  animation: stk-bob 3.2s ease-in-out infinite;
+}
+
+.stk-watch[data-state="failed"] .stk-phone {
+  animation:
+    stk-bob 3.2s ease-in-out infinite,
+    stk-shake 0.5s ease-in-out 120ms;
+}
+
+.stk-phone-notch {
+  justify-self: center;
+  width: 1.1rem;
+  height: 0.22rem;
+  border-radius: 999px;
+  background: rgb(var(--highlight-rgb) / 0.35);
+}
+
+.stk-phone-screen {
+  display: grid;
+  place-items: center;
+  border-radius: 0.45rem;
+  background:
+    radial-gradient(circle at 50% 30%, rgb(var(--stk-b) / 0.35), transparent 72%),
+    color-mix(in srgb, var(--navy) 55%, transparent);
+  color: rgb(var(--highlight-rgb));
+}
+
+.stk-watch[data-state="waiting"] .stk-phone-screen {
+  animation: stk-screen-glow 1.6s ease-in-out infinite;
+}
+
+.stk-shadow {
+  width: min(9rem, 46vw);
+  height: 1.2rem;
+  margin-top: -1.6rem;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, rgb(var(--stk-a) / 0.4), rgb(var(--stk-b) / 0.12) 55%, transparent 72%);
+  filter: blur(5px);
+  transition: background 300ms ease;
+}
+
+.stk-headline {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  color: var(--foreground);
+}
+
+.stk-detail {
+  margin: 0;
+  max-width: 22rem;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--subtle);
+}
+
+.stk-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.4rem 0.9rem;
+  margin: 0.5rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--subtle);
+}
+
+.stk-steps li {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+}
+
+.stk-steps i {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  border: 1.5px solid rgb(var(--subtle-rgb) / 0.5);
+  background: transparent;
+}
+
+.stk-steps li[data-done="true"] {
+  color: rgb(var(--success-rgb));
+}
+
+.stk-steps li[data-done="true"] i {
+  border-color: rgb(var(--success-rgb));
+  background: rgb(var(--success-rgb));
+  box-shadow: 0 0 8px rgb(var(--success-rgb) / 0.6);
+}
+
+.stk-steps li[data-active="true"] {
+  color: var(--foreground);
+}
+
+.stk-steps li[data-active="true"] i {
+  border-color: rgb(var(--accent-rgb));
+  background: rgb(var(--accent-rgb) / 0.25);
+  animation: stk-step 1.1s ease-in-out infinite;
+}
+
+.stk-timer {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.55rem;
+  padding: 0.28rem 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface-muted);
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  color: var(--foreground);
+}
+
+.stk-timer-dot {
+  width: 0.45rem;
+  height: 0.45rem;
+  border-radius: 999px;
+  background: rgb(var(--accent-rgb));
+  box-shadow: 0 0 8px rgb(var(--accent-rgb) / 0.7);
+  animation: network-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes stk-tilt {
+  from {
+    transform: rotateX(55deg) rotateZ(-20deg);
+  }
+  to {
+    transform: rotateX(63deg) rotateZ(-7deg);
+  }
+}
+
+@keyframes stk-bob {
+  0%,
+  100% {
+    transform: translate(-50%, -50%) translateZ(56px) rotateZ(14deg) rotateX(-58deg);
+  }
+  50% {
+    transform: translate(-50%, -50%) translateZ(72px) rotateZ(14deg) rotateX(-58deg);
+  }
+}
+
+@keyframes stk-pulse {
+  0% {
+    opacity: 0.9;
+    transform: translateZ(6px) scale(0.55);
+  }
+  100% {
+    opacity: 0;
+    transform: translateZ(6px) scale(1.9);
+  }
+}
+
+@keyframes stk-shock {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.4);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.8);
+  }
+}
+
+@keyframes stk-shake {
+  0%,
+  100% {
+    margin-left: 0;
+  }
+  25% {
+    margin-left: -0.4rem;
+  }
+  75% {
+    margin-left: 0.4rem;
+  }
+}
+
+@keyframes stk-screen-glow {
+  0%,
+  100% {
+    box-shadow: inset 0 0 10px rgb(var(--stk-b) / 0.25);
+  }
+  50% {
+    box-shadow: inset 0 0 22px rgb(var(--stk-b) / 0.65);
+  }
+}
+
+@keyframes stk-step {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgb(var(--accent-rgb) / 0.5);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgb(var(--accent-rgb) / 0);
+  }
+}
+
 @keyframes drawer-in-left {
   from {
     transform: translateX(-100%);

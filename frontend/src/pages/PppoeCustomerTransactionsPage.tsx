@@ -6,6 +6,7 @@ import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { FormField } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
+import { StkPaymentStatus, type StkPhase } from "@/components/ui/StkPaymentStatus";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
 import { clientPage } from "@/lib/accounts";
@@ -30,6 +31,12 @@ export function PppoeCustomerTransactionsPage() {
   const [reference, setReference] = useState("");
   const [startDate, setStartDate] = useState("");
   const [payOpen, setPayOpen] = useState(search.get("pay") === "1");
+  const [payError, setPayError] = useState("");
+  const [stkPhase, setStkPhase] = useState<StkPhase | "idle">("idle");
+  const [stkInfo, setStkInfo] = useState<{ checkoutId: string; phone: string; amount: string } | null>(null);
+  const [stkReason, setStkReason] = useState("");
+  const [stkReceipt, setStkReceipt] = useState("");
+  const [stkElapsed, setStkElapsed] = useState(0);
   const amountRef = useRef<HTMLInputElement>(null);
 
   usePageMeta("Customer transactions — ISP CENTRIC", "Payments and invoices for one PPPoE client.");
@@ -67,6 +74,88 @@ export function PppoeCustomerTransactionsPage() {
       else load();
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "That action could not be completed.");
+    }
+  }
+
+  async function sendStk(target: Subscriber) {
+    setPayError("");
+    setStkReason("");
+    setStkReceipt("");
+    setStkPhase("sending");
+    setStkElapsed(0);
+    try {
+      const response = await apiRequest<{
+        subscriber?: Subscriber & { stk?: { checkoutId?: string; phone?: string; amount?: string } };
+      }>(`/api/pppoe/subscribers/${subscriberId}/payment`, {
+        method: "POST",
+        body: JSON.stringify({ amount, method: "stk" }),
+      });
+      const started = response.subscriber?.stk;
+      if (response.subscriber) setSubscriber(response.subscriber);
+      if (!started?.checkoutId) throw new Error("M-Pesa did not return a payment reference.");
+      setStkInfo({
+        checkoutId: started.checkoutId,
+        phone: started.phone || target.phone,
+        amount: started.amount || amount,
+      });
+      setStkPhase("waiting");
+    } catch (error) {
+      setStkPhase("idle");
+      setPayError(error instanceof Error ? error.message : "The M-Pesa prompt could not be sent.");
+    }
+  }
+
+  useEffect(() => {
+    if (stkPhase !== "waiting" || !stkInfo) return;
+    let stopped = false;
+    let timer = 0;
+    const tick = async () => {
+      try {
+        const body = await apiRequest<{ state?: string; reason?: string; receipt?: string }>(
+          `/api/pppoe/subscribers/${subscriberId}/payment-status?id=${encodeURIComponent(stkInfo.checkoutId)}`,
+        );
+        if (stopped) return;
+        if (body.state === "paid") {
+          setStkReceipt(body.receipt || "");
+          setStkPhase("paid");
+          load();
+          return;
+        }
+        if (body.state === "failed") {
+          setStkReason(body.reason || "The payment was not completed.");
+          setStkPhase("failed");
+          return;
+        }
+      } catch {
+        // Transient errors keep waiting — the next tick retries.
+      }
+      timer = window.setTimeout(tick, 2500);
+    };
+    timer = window.setTimeout(tick, 2000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [stkPhase, stkInfo, subscriberId]);
+
+  useEffect(() => {
+    if (stkPhase !== "sending" && stkPhase !== "waiting") return;
+    const startedAt = Date.now() - stkElapsed * 1000;
+    const interval = window.setInterval(() => {
+      setStkElapsed(Math.floor((Date.now() - startedAt) / 1000));
+    }, 1000);
+    return () => window.clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stkPhase]);
+
+  function changePayOpen(open: boolean) {
+    setPayOpen(open);
+    if (!open) {
+      setStkPhase("idle");
+      setStkInfo(null);
+      setStkReason("");
+      setStkReceipt("");
+      setPayError("");
     }
   }
 
@@ -188,45 +277,76 @@ export function PppoeCustomerTransactionsPage() {
 
       {message ? <p className="mt-4 notice" role="alert">{message}</p> : null}
 
-      <Dialog.Root open={payOpen} onOpenChange={setPayOpen}>
+      <Dialog.Root open={payOpen} onOpenChange={changePayOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
           <Dialog.Content className="dialog-content">
             <div>
-              <Dialog.Title className="text-base font-semibold text-foreground">Record payment</Dialog.Title>
+              <Dialog.Title className="text-base font-semibold text-foreground">
+                {stkPhase === "idle" ? "Record payment" : "M-Pesa payment"}
+              </Dialog.Title>
               <Dialog.Description className="mt-2 text-sm text-muted-foreground">
-                Extend access for {subscriber.firstName} {subscriber.lastName} or send an M-Pesa prompt to their phone.
+                {stkPhase === "idle"
+                  ? `Extend access for ${subscriber.firstName} ${subscriber.lastName} or send an M-Pesa prompt to their phone.`
+                  : `Live status for ${subscriber.firstName} ${subscriber.lastName} — keep this window open.`}
               </Dialog.Description>
             </div>
-            <form
-              className="grid gap-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void post("renew", { amount, mpesaReference: reference, ...(!paidUp && startDate ? { startDate } : {}) }).then(() => setPayOpen(false));
-              }}
-            >
-              {paidUp ? null : (
-                <FormField id="payment-start" label="Start date">
-                  <input id="payment-start" type="date" className="field" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+            {stkPhase === "idle" ? (
+              <form
+                className="grid gap-3"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void post("renew", { amount, mpesaReference: reference, ...(!paidUp && startDate ? { startDate } : {}) }).then(() => changePayOpen(false));
+                }}
+              >
+                {paidUp ? null : (
+                  <FormField id="payment-start" label="Start date">
+                    <input id="payment-start" type="date" className="field" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
+                  </FormField>
+                )}
+                <FormField id="payment-amount" label="Amount (KSh)">
+                  <input id="payment-amount" ref={amountRef} className="field" value={amount} onChange={(event) => setAmount(event.target.value)} />
                 </FormField>
-              )}
-              <FormField id="payment-amount" label="Amount (KSh)">
-                <input id="payment-amount" ref={amountRef} className="field" value={amount} onChange={(event) => setAmount(event.target.value)} />
-              </FormField>
-              {paidAmount > 0 && packagePrice > 0 && newExpiry ? (
-                <p className="text-xs text-muted-foreground">
-                  ≈ {purchasedDays} {purchasedDays === 1 ? "day" : "days"} of internet from {anchorDay} · access until {newExpiry}
-                </p>
-              ) : null}
-              <FormField id="payment-reference" label="M-Pesa reference (optional)">
-                <input id="payment-reference" className="field" value={reference} onChange={(event) => setReference(event.target.value)} />
-              </FormField>
-              <div className="flex flex-wrap justify-end gap-2">
-                <SecondaryButton type="button" onClick={() => setPayOpen(false)}>Cancel</SecondaryButton>
-                <SecondaryButton type="button" onClick={() => void post("payment", { amount, method: "stk" })}>Send STK push</SecondaryButton>
-                <PrimaryButton type="submit">Record payment</PrimaryButton>
-              </div>
-            </form>
+                {paidAmount > 0 && packagePrice > 0 && newExpiry ? (
+                  <p className="text-xs text-muted-foreground">
+                    ≈ {purchasedDays} {purchasedDays === 1 ? "day" : "days"} of internet from {anchorDay} · access until {newExpiry}
+                  </p>
+                ) : null}
+                <FormField id="payment-reference" label="M-Pesa reference (optional)">
+                  <input id="payment-reference" className="field" value={reference} onChange={(event) => setReference(event.target.value)} />
+                </FormField>
+                {payError ? <p className="notice" role="alert">{payError}</p> : null}
+                <div className="flex flex-wrap justify-end gap-2">
+                  <SecondaryButton type="button" onClick={() => changePayOpen(false)}>Cancel</SecondaryButton>
+                  <SecondaryButton type="button" onClick={() => void sendStk(subscriber)}>Send STK push</SecondaryButton>
+                  <PrimaryButton type="submit">Record payment</PrimaryButton>
+                </div>
+              </form>
+            ) : (
+              <>
+                <StkPaymentStatus
+                  phase={stkPhase}
+                  phone={stkInfo?.phone || subscriber.phone}
+                  amount={stkInfo?.amount || amount}
+                  elapsed={stkElapsed}
+                  reason={stkReason}
+                  receipt={stkReceipt}
+                  name={subscriber.firstName}
+                />
+                <div className="flex flex-wrap justify-end gap-2">
+                  {stkPhase === "paid" ? (
+                    <PrimaryButton type="button" onClick={() => changePayOpen(false)}>Done</PrimaryButton>
+                  ) : stkPhase === "failed" ? (
+                    <>
+                      <SecondaryButton type="button" onClick={() => changePayOpen(false)}>Close</SecondaryButton>
+                      <PrimaryButton type="button" onClick={() => setStkPhase("idle")}>Try again</PrimaryButton>
+                    </>
+                  ) : (
+                    <SecondaryButton type="button" onClick={() => changePayOpen(false)}>Cancel</SecondaryButton>
+                  )}
+                </div>
+              </>
+            )}
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

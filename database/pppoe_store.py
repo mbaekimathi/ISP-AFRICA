@@ -3149,6 +3149,122 @@ def record_payment(cursor, client_id, subscriber_id, payload):
     return subscriber_detail(cursor, client_id, subscriber_id)
 
 
+def stk_payment_status(cursor, client_id, subscriber_id, checkout_id):
+    """Drive a staff-sent M-Pesa prompt toward its outcome — the same claim
+    the portal poll, the callback and the sweep take, so whoever answers
+    first credits and the rest see the row already settled."""
+    import portal_server
+    import gateway_callbacks
+    import gateway_store
+
+    require_owned(cursor, client_id, subscriber_id)
+    checkout_id = str(checkout_id or "")[:64]
+    if not checkout_id:
+        raise PppoeError(400, "Missing payment id.")
+    cursor.execute(
+        """
+        SELECT status, last_error, mpesa_code, created_at
+        FROM pppoe_stk_requests
+        WHERE checkout_id = %s AND subscriber_id = %s AND client_id = %s
+        LIMIT 1
+        """,
+        (checkout_id, subscriber_id, client_id),
+    )
+    request = cursor.fetchone()
+    if not request:
+        raise PppoeError(404, "That payment was not found.")
+    status = str(request.get("status") or "")
+    if status == "paid":
+        return {"state": "paid", "receipt": request.get("mpesa_code") or ""}
+    if status == "processing":
+        return {"state": "pending"}
+    confirmed = bool(str(request.get("mpesa_code") or "").strip())
+    # A callback-failed row with no receipt is not answered blind: the
+    # stkpushquery below gets the deciding vote, and 'paid' revives it.
+    failed = status == "failed" and not confirmed
+    settings = portal_server.daraja_settings(cursor, client_id)
+    result = None
+    queried = False
+    if settings:
+        result, queried = portal_server.stk_query_shared(settings, checkout_id)
+    stale = (datetime.now() - request["created_at"]).total_seconds() > 180
+    if result is None:
+        # Another poll owns the live query — keep waiting on it.
+        if not queried:
+            return {"state": "pending"}
+        if failed:
+            return {"state": "failed", "reason": request.get("last_error") or "Payment was declined."}
+        if stale:
+            reason = "The prompt expired. Try again."
+            cursor.execute(
+                "UPDATE pppoe_stk_requests SET status = 'failed', last_error = %s WHERE checkout_id = %s AND status = 'pending'",
+                (reason, checkout_id),
+            )
+            return {"state": "failed", "reason": reason}
+        return {"state": "pending"}
+    state, reason = portal_server.stk_state(result)
+    if state != "paid":
+        # stkpushquery reports interim codes while the prompt is still open —
+        # only the callback (or the expiry window) may fail the request.
+        if failed and state == "failed":
+            return {"state": "failed", "reason": reason or request.get("last_error") or "Payment was declined."}
+        if stale:
+            reason = reason or "The prompt expired. Try again."
+            cursor.execute(
+                "UPDATE pppoe_stk_requests SET status = 'failed', last_error = %s WHERE checkout_id = %s AND status = 'pending'",
+                (reason[:255], checkout_id),
+            )
+            return {"state": "failed", "reason": reason}
+        return {"state": "pending"}
+    begin(cursor)
+    try:
+        outcome = gateway_store.confirm_collection(
+            cursor, checkout_id, receipt=request.get("mpesa_code")
+        )
+        gateway_store.record_collection_receipt(cursor, checkout_id, request.get("mpesa_code"))
+        if outcome == "unmatched":
+            finish(cursor)
+            return {
+                "state": "failed",
+                "reason": "The amount received did not match this request — the payment is held for review.",
+            }
+        gateway_callbacks.fulfil_stk_credit(cursor, checkout_id)
+        finish(cursor)
+    except PppoeError as error:
+        abort(cursor)
+        # A validation failure never succeeds on retry — end the request
+        # instead of bouncing it back to pending forever.
+        reason = str(error)
+        if confirmed:
+            reason += " The payment was received — contact the provider to apply it."
+        try:
+            cursor.execute(
+                "UPDATE pppoe_stk_requests SET status = 'failed', last_error = %s WHERE checkout_id = %s",
+                (reason[:255], checkout_id),
+            )
+            finish(cursor)
+        except Exception:
+            abort(cursor)
+        return {"state": "failed", "reason": reason}
+    except Exception as error:
+        abort(cursor)
+        try:
+            cursor.execute(
+                "UPDATE pppoe_stk_requests SET status = 'pending', last_error = %s WHERE checkout_id = %s",
+                (str(error)[:255], checkout_id),
+            )
+            finish(cursor)
+        except Exception:
+            abort(cursor)
+        return {"state": "pending"}
+    cursor.execute(
+        "SELECT mpesa_code FROM pppoe_stk_requests WHERE checkout_id = %s",
+        (checkout_id,),
+    )
+    receipt = (cursor.fetchone() or {}).get("mpesa_code") or ""
+    return {"state": "paid", "receipt": receipt}
+
+
 def edit_subscriber(cursor, client_id, subscriber_id, payload):
     row = require_owned(cursor, client_id, subscriber_id)
     first = str(payload.get("firstName", "")).strip()
@@ -4851,6 +4967,9 @@ def dispatch(cursor, method, path, payload, token, query):
         return {"connection": label, "live": live, "status": status, "billingStatus": billing, "rates": rates, "devices": devices}, None
     if method == "GET" and action == "remote-access":
         return {"remoteAccess": remote_access_status(cursor, client_id, subscriber_id)}, None
+    if method == "GET" and action == "payment-status":
+        checkout_id = str((query.get("id") or [""])[0] or "").strip()
+        return stk_payment_status(cursor, client_id, subscriber_id, checkout_id), None
     if method != "POST":
         return None
     if action == "remote-access":
