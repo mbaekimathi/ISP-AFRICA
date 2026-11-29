@@ -36,6 +36,7 @@ export function PppoeCustomerTransactionsPage() {
   const [stkInfo, setStkInfo] = useState<{ checkoutId: string; phone: string; amount: string } | null>(null);
   const [stkReason, setStkReason] = useState("");
   const [stkReceipt, setStkReceipt] = useState("");
+  const [stkNote, setStkNote] = useState("");
   const [stkElapsed, setStkElapsed] = useState(0);
   const amountRef = useRef<HTMLInputElement>(null);
 
@@ -81,6 +82,7 @@ export function PppoeCustomerTransactionsPage() {
     setPayError("");
     setStkReason("");
     setStkReceipt("");
+    setStkNote("");
     setStkPhase("sending");
     setStkElapsed(0);
     try {
@@ -109,12 +111,15 @@ export function PppoeCustomerTransactionsPage() {
     if (stkPhase !== "waiting" || !stkInfo) return;
     let stopped = false;
     let timer = 0;
+    let misses = 0;
     const tick = async () => {
       try {
         const body = await apiRequest<{ state?: string; reason?: string; receipt?: string }>(
           `/api/pppoe/subscribers/${subscriberId}/payment-status?id=${encodeURIComponent(stkInfo.checkoutId)}`,
         );
         if (stopped) return;
+        misses = 0;
+        setStkNote("");
         if (body.state === "paid") {
           setStkReceipt(body.receipt || "");
           setStkPhase("paid");
@@ -127,7 +132,12 @@ export function PppoeCustomerTransactionsPage() {
           return;
         }
       } catch {
-        // Transient errors keep waiting — the next tick retries.
+        // Transient errors keep waiting — the next tick retries — but don't
+        // leave the watcher blind if the status service is unreachable.
+        misses += 1;
+        if (misses >= 4) {
+          setStkNote("The status check is not responding — still watching. Check M-Pesa messages if this keeps up.");
+        }
       }
       timer = window.setTimeout(tick, 2500);
     };
@@ -155,6 +165,7 @@ export function PppoeCustomerTransactionsPage() {
       setStkInfo(null);
       setStkReason("");
       setStkReceipt("");
+      setStkNote("");
       setPayError("");
     }
   }
@@ -332,6 +343,7 @@ export function PppoeCustomerTransactionsPage() {
                   reason={stkReason}
                   receipt={stkReceipt}
                   name={subscriber.firstName}
+                  note={stkNote}
                 />
                 <div className="flex flex-wrap justify-end gap-2">
                   {stkPhase === "paid" ? (

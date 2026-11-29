@@ -2327,6 +2327,18 @@
   color: var(--subtle);
 }
 
+.stk-note {
+  margin: 0.2rem 0 0;
+  max-width: 22rem;
+  padding: 0.45rem 0.8rem;
+  border: 1px solid var(--warning-border);
+  border-radius: var(--radius-md, 0.6rem);
+  background: rgb(var(--warning-soft-rgb) / 0.55);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  color: rgb(var(--warning-rgb));
+}
+
 .stk-steps {
   display: flex;
   flex-wrap: wrap;

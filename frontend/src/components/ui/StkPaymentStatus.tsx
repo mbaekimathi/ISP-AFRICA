@@ -16,6 +16,7 @@ export function StkPaymentStatus({
   reason,
   receipt,
   name,
+  note,
 }: {
   phase: StkPhase;
   phone: string;
@@ -24,6 +25,7 @@ export function StkPaymentStatus({
   reason?: string;
   receipt?: string;
   name: string;
+  note?: string;
 }) {
   const headline =
     phase === "paid"
@@ -80,6 +82,7 @@ export function StkPaymentStatus({
       </div>
       <p className="stk-headline">{headline}</p>
       <p className="stk-detail">{detail}</p>
+      {note ? <p className="stk-note">{note}</p> : null}
       {phase === "waiting" ? (
         <ol className="stk-steps">
           <li data-done="true">
