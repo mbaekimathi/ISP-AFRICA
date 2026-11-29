@@ -1,9 +1,10 @@
 import * as Dialog from "@radix-ui/react-dialog";
+import { Eye } from "lucide-react";
 import type { FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
-import { PageHeader } from "@/components/ui/DetailGrid";
+import { DetailGrid, PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { CustomerCareMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
@@ -65,6 +66,7 @@ type ServiceDraft = {
   pppoePassword: string;
   wifiName: string;
   wifiPassword: string;
+  initialPayment: string;
 };
 
 const emptyTicket: TicketDraft = {
@@ -86,6 +88,7 @@ const emptyService: ServiceDraft = {
   pppoePassword: "",
   wifiName: "",
   wifiPassword: "",
+  initialPayment: "",
 };
 
 const tabs = [
@@ -202,6 +205,7 @@ export function ClientTicketsPage() {
       .catch(() => setTechnicians([]));
   }, [overview]);
 
+  const [detailsTarget, setDetailsTarget] = useState<Ticket | null>(null);
   const [returnTarget, setReturnTarget] = useState<Ticket | null>(null);
   const [returnReason, setReturnReason] = useState("");
 
@@ -386,6 +390,10 @@ export function ClientTicketsPage() {
     }
     if (service.pppoeUsername.trim().length < 3 || service.pppoePassword.trim().length < 4) {
       setFormError("Enter the PPPoE username and password.");
+      return;
+    }
+    if (service.initialPayment.trim() && !/^\d+(\.\d{1,2})?$/.test(service.initialPayment.trim())) {
+      setFormError("Enter the amount paid, or leave it empty.");
       return;
     }
     setSaving(true);
@@ -613,7 +621,6 @@ export function ClientTicketsPage() {
           <thead>
             <tr>
               <th className="px-5 py-3 font-medium">Client</th>
-              <th className="px-5 py-3 font-medium">Contact</th>
               <th className="px-5 py-3 font-medium">Details</th>
               <th className="px-5 py-3 font-medium">Status</th>
               {overview ? <th className="px-5 py-3 font-medium">Assigned to</th> : null}
@@ -624,7 +631,7 @@ export function ClientTicketsPage() {
           <tbody>
             {visible === null ? (
               <tr>
-                <td colSpan={overview ? 7 : 6} className="px-5 py-6">
+                <td colSpan={overview ? 6 : 5} className="px-5 py-6">
                   <div className="grid gap-2.5" aria-hidden="true">
                     <div className="skeleton h-4 w-1/3" />
                     <div className="skeleton h-4 w-3/5" />
@@ -634,7 +641,7 @@ export function ClientTicketsPage() {
               </tr>
             ) : visible.length === 0 ? (
               <tr>
-                <td colSpan={overview ? 7 : 6} className="px-5 py-10 text-center text-muted-foreground">
+                <td colSpan={overview ? 6 : 5} className="px-5 py-10 text-center text-muted-foreground">
                   No {tabs.find((item) => item.id === tab)?.label.toLowerCase()} right now.
                 </td>
               </tr>
@@ -650,35 +657,37 @@ export function ClientTicketsPage() {
                         <p className="truncate font-semibold">
                           {row.kind === "fault" ? row.faultClient : `${row.firstName} ${row.lastName}`}
                         </p>
-                        <StatusBadge tone={row.kind === "fault" ? "error" : "neutral"}>
-                          {row.kind === "fault" ? "Fault" : "Onboarding"}
-                        </StatusBadge>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1">
+                          <StatusBadge tone={row.kind === "fault" ? "error" : "neutral"}>
+                            {row.kind === "fault" ? "Fault" : "Onboarding"}
+                          </StatusBadge>
+                          {row.phone ? (
+                            <a
+                              href={`tel:${row.phone.replace(/[^+\d]/g, "")}`}
+                              className="text-xs font-medium text-primary hover:underline"
+                            >
+                              {row.phone}
+                            </a>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   </td>
-                  <td className="max-w-[16rem] px-5 py-3">
-                    {row.kind === "fault" ? (
-                      <span className="text-muted-foreground">{row.faultDetails || "—"}</span>
-                    ) : (
-                      <>
-                        <p className="truncate">{row.phone || "—"}</p>
-                        <p className="truncate text-xs text-muted-foreground">{row.email || "—"}</p>
-                      </>
-                    )}
-                  </td>
-                  <td className="max-w-[18rem] px-5 py-3">
-                    {row.kind === "fault" ? (
-                      <span className="text-muted-foreground">Fault ticket</span>
-                    ) : (
-                      <>
-                        <p className="truncate">{[row.buildingName, row.houseNumber].filter(Boolean).join(" · ") || "No address"}</p>
-                        {row.packageName ? <p className="truncate text-xs text-muted-foreground">{row.packageName}</p> : null}
-                        {row.wifiName ? <p className="truncate text-xs text-muted-foreground">WiFi: {row.wifiName}</p> : null}
-                      </>
-                    )}
-                    {row.returnReason && row.status === "onboarding" ? (
-                      <p className="text-xs font-medium text-warning">Returned: {row.returnReason}</p>
-                    ) : null}
+                  <td className="px-5 py-3">
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        aria-label="View ticket details"
+                        title="View ticket details"
+                        className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border bg-surface text-muted-foreground transition duration-fast ease-out hover:border-input hover:bg-surface-muted hover:text-foreground"
+                        onClick={() => setDetailsTarget(row)}
+                      >
+                        <Eye className="h-4 w-4" aria-hidden="true" />
+                      </button>
+                      {row.returnReason && row.status === "onboarding" ? (
+                        <span className="text-xs font-medium text-warning">Returned</span>
+                      ) : null}
+                    </div>
                   </td>
                   <td className="whitespace-nowrap px-5 py-3">
                     <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
@@ -760,6 +769,67 @@ export function ClientTicketsPage() {
           </tbody>
         </table>
       </div>
+      <Dialog.Root open={detailsTarget !== null} onOpenChange={(next) => (next ? undefined : setDetailsTarget(null))}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content max-w-2xl">
+            {detailsTarget ? (
+              <>
+                <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
+                  {detailsTarget.kind === "fault"
+                    ? `Fault — ${detailsTarget.faultClient || "client"}`
+                    : `${detailsTarget.firstName} ${detailsTarget.lastName}`.trim() || "Ticket details"}
+                </Dialog.Title>
+                <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
+                  {detailsTarget.kind === "fault"
+                    ? "Fault ticket reported by customer care."
+                    : "Client and service details for this ticket."}
+                </Dialog.Description>
+                {detailsTarget.kind === "fault" ? (
+                  <div className="mt-4 grid gap-4">
+                    <DetailGrid
+                      items={[
+                        { label: "Client", value: detailsTarget.faultClient || "—" },
+                        { label: "Phone", value: detailsTarget.phone || "—" },
+                        { label: "Status", value: badgeLabel(detailsTarget.status) },
+                      ]}
+                    />
+                    <div>
+                      <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Fault details</p>
+                      <p className="mt-1 text-sm leading-6 text-foreground">{detailsTarget.faultDetails || "—"}</p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="mt-4">
+                    <DetailGrid
+                      items={[
+                        { label: "Phone", value: detailsTarget.phone || "—" },
+                        { label: "Email", value: detailsTarget.email || "—" },
+                        {
+                          label: "Address",
+                          value: [detailsTarget.buildingName, detailsTarget.houseNumber].filter(Boolean).join(" · ") || "—",
+                        },
+                        { label: "Package", value: detailsTarget.packageName || "—" },
+                        { label: "PPPoE user", value: detailsTarget.pppoeUsername || "—" },
+                        { label: "Serial", value: detailsTarget.serial || "—" },
+                        { label: "WiFi name", value: detailsTarget.wifiName || "—" },
+                      ]}
+                    />
+                  </div>
+                )}
+                {detailsTarget.returnReason && detailsTarget.status === "onboarding" ? (
+                  <p className="mt-3 text-sm font-medium text-warning">Returned: {detailsTarget.returnReason}</p>
+                ) : null}
+                <div className="mt-5 flex justify-end">
+                  <SecondaryButton type="button" onClick={() => setDetailsTarget(null)}>
+                    Close
+                  </SecondaryButton>
+                </div>
+              </>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <Dialog.Root open={target !== null} onOpenChange={(next) => (next ? undefined : setTarget(null))}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
@@ -768,7 +838,7 @@ export function ClientTicketsPage() {
               Onboard {target?.firstName} {target?.lastName}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
-              Assign the service — the account goes pending activation once saved.
+              Assign the service — a fully paid client is welcomed and goes live; anyone short gets the pay link by SMS.
             </Dialog.Description>
             <form className="grid gap-5" onSubmit={submitService} noValidate>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -805,6 +875,13 @@ export function ClientTicketsPage() {
                 </FormField>
                 <FormField id="svc-serial" label="Router / ONU serial" hint="Optional — scan or type the serial number.">
                   <input id="svc-serial" className="field" value={service.serial} onChange={(e) => setService((c) => ({ ...c, serial: e.target.value }))} />
+                </FormField>
+                <FormField
+                  id="svc-paid"
+                  label="Amount paid (KSh)"
+                  hint={selectedPackage ? `Package is KSh ${selectedPackage.price} — paid in full, the client is welcomed and live.` : "Leave empty if unpaid — the client gets the pay link by SMS."}
+                >
+                  <input id="svc-paid" className="field" inputMode="decimal" value={service.initialPayment} onChange={(e) => setService((c) => ({ ...c, initialPayment: e.target.value }))} />
                 </FormField>
               </div>
               <div className="border-t border-border/80 pt-4">

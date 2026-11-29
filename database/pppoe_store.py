@@ -2407,6 +2407,54 @@ def sync_router_access(cursor, client_id, router_id):
             print(f"event=pppoe-sync result=unreadable-password subscriber={row['id']}", flush=True)
 
 
+def provision_pending_onboardings(cursor):
+    """Create the missing subscriber for submitted onboarding tickets.
+
+    Tickets filed before submit-time provisioning (or where it failed) sit at
+    pending_activation/completed with no pppoe_subscribers row, so the client
+    never shows on the clients list and never gets the pay link. Provisioning
+    here matches the technician-submit path — restricted until paid."""
+    cursor.execute(
+        """
+        SELECT o.id, o.client_id, o.first_name, o.last_name, o.phone, o.email,
+               o.building_name, o.house_number, o.router_id, o.package_id, o.serial,
+               o.pppoe_username, o.pppoe_password, o.wifi_ssid, o.wifi_password
+        FROM isp_onboardings o
+        LEFT JOIN pppoe_subscribers s
+          ON s.client_id = o.client_id AND s.pppoe_username = o.pppoe_username AND s.deleted = 0
+        WHERE o.kind = 'onboarding' AND o.status IN ('pending_activation', 'completed')
+          AND o.router_id IS NOT NULL AND o.package_id IS NOT NULL AND o.pppoe_username <> ''
+          AND s.id IS NULL
+        """
+    )
+    created = []
+    for row in cursor.fetchall():
+        try:
+            register_subscriber(
+                cursor,
+                row["client_id"],
+                {
+                    "firstName": row["first_name"],
+                    "lastName": row["last_name"],
+                    "phone": row["phone"],
+                    "email": row["email"] or "",
+                    "buildingName": row["building_name"] or "",
+                    "houseNumber": row["house_number"] or "",
+                    "username": row["pppoe_username"],
+                    "password": row["pppoe_password"],
+                    "routerId": row["router_id"],
+                    "packageId": row["package_id"],
+                    "serial": row["serial"] or "",
+                    "wifiName": row["wifi_ssid"] or "",
+                    "wifiPassword": row["wifi_password"] or "",
+                },
+            )
+            created.append(row["id"])
+        except Exception as error:
+            print(f"event=onboarding-provision ticket={row['id']} error={error}", flush=True)
+    return created
+
+
 def repair_plain_passwords(cursor):
     """Re-seal passwords that ticket activation once stored as plain text.
 

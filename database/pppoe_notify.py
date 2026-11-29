@@ -283,6 +283,23 @@ def notify_ticket_done(cursor, subscriber_id):
     return notify_subscriber(cursor, row, "accountActivated" if can_surf else "subscriptionExpired")
 
 
+def notify_onboarded(cursor, subscriber_id):
+    """Onboarding ticket submitted for an account that already exists — the
+    activation welcome when the client is paid/live, otherwise the pay link
+    that activates them once the full amount lands."""
+    import pppoe_store
+
+    try:
+        row = _subscriber_billing_row(cursor, subscriber_id)
+    except Exception as error:
+        _lookup_failure(cursor, subscriber_id, "Account created", error)
+        return False
+    if not row:
+        return False
+    paid = str(row.get("billing_status") or "") == "paid" or pppoe_store.subscription_can_surf(row, date.today())
+    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated")
+
+
 def notify_payment_credited(cursor, subscriber_id, amount, was_surfing):
     """Post-payment SMS — the activation welcome when the line could not surf
     before the payment, a receipt with the new expiry otherwise."""

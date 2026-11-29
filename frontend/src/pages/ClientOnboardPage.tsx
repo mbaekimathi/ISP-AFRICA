@@ -52,6 +52,7 @@ type Draft = {
   serial: string;
   pppoeUsername: string;
   pppoePassword: string;
+  initialPayment: string;
 };
 
 type DraftErrors = Partial<Record<keyof Draft | "form", string>>;
@@ -68,6 +69,7 @@ const emptyDraft: Draft = {
   serial: "",
   pppoeUsername: "",
   pppoePassword: "",
+  initialPayment: "",
 };
 
 function validate(draft: Draft): DraftErrors {
@@ -81,6 +83,8 @@ function validate(draft: Draft): DraftErrors {
   if (!draft.packageId) errors.packageId = "Choose the client's package.";
   if (draft.pppoeUsername.trim().length < 3) errors.pppoeUsername = "Enter the PPPoE username (at least 3 characters).";
   if (draft.pppoePassword.trim().length < 4) errors.pppoePassword = "Enter the PPPoE password.";
+  const paid = draft.initialPayment.trim();
+  if (paid && !/^\d+(\.\d{1,2})?$/.test(paid)) errors.initialPayment = "Enter the amount paid, or leave it empty.";
   return errors;
 }
 
@@ -182,6 +186,7 @@ export function ClientOnboardPage() {
           serial: draft.serial.trim(),
           pppoeUsername: draft.pppoeUsername.trim(),
           pppoePassword: draft.pppoePassword,
+          initialPayment: draft.initialPayment.trim() || "0",
         }),
       });
       setAllRows((current) => [body.onboarding, ...(current ?? [])]);
@@ -224,7 +229,8 @@ export function ClientOnboardPage() {
                       Register a client
                     </Dialog.Title>
                     <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
-                      The account is created as pending activation — service starts once it is activated.
+                      A fully paid account goes live with a welcome message; anything less gets an SMS with the
+                      link to pay and activate.
                     </Dialog.Description>
                   </div>
                 </div>
@@ -395,6 +401,25 @@ export function ClientOnboardPage() {
                           autoComplete="off"
                           value={draft.serial}
                           onChange={(event) => update("serial", event.target.value)}
+                        />
+                      </FormField>
+                      <FormField
+                        id="onb-paid"
+                        label="Amount paid (KSh)"
+                        error={errors.initialPayment}
+                        hint={
+                          selectedPackage
+                            ? `Package is KSh ${selectedPackage.price} — paid in full, the client is welcomed and live.`
+                            : "Leave empty if the client has not paid — they get the pay link by SMS."
+                        }
+                      >
+                        <input
+                          id="onb-paid"
+                          className="field"
+                          inputMode="decimal"
+                          autoComplete="off"
+                          value={draft.initialPayment}
+                          onChange={(event) => update("initialPayment", event.target.value)}
                         />
                       </FormField>
                     </div>

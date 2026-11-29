@@ -3253,6 +3253,9 @@ def ensure_schema():
             repaired = pppoe_store.repair_plain_passwords(cursor)
             if repaired:
                 print(f"event=pppoe-repair result=resealed count={len(repaired)}", flush=True)
+            provisioned = pppoe_store.provision_pending_onboardings(cursor)
+            if provisioned:
+                print(f"event=pppoe-repair result=provisioned count={len(provisioned)}", flush=True)
             gateway_store.ensure_schema(cursor)
             gateway_store.backfill_gateway_modes(cursor)
             gateway_store.reconcile_company_status(cursor)
@@ -5827,7 +5830,48 @@ document.getElementById('pay').onclick=async function(){{
             raise ApiError(400, "That router is not part of this account.")
         if not package_id:
             raise ApiError(400, "Choose the client's package.")
+        initial = pppoe_service.money(payload.get("initialPayment") or "0", "initial")
+        if initial is None:
+            raise ApiError(400, "Enter an initial payment with up to two decimal places, or leave it empty.")
+        paid_upfront = self.onboarding_paid_upfront(cursor, session["account_id"], package_id, initial)
         row_id = str(uuid.uuid4())
+        # Provision the account at submit, same as a ticket onboard: a client
+        # short of the full amount stays restricted and gets the pay link by
+        # SMS; a fully paid one goes live with the activation welcome. The
+        # dispatcher's Activate then only closes the ticket.
+        cursor.execute(
+            "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+            (pppoe_username, session["account_id"]),
+        )
+        existing = cursor.fetchone()
+        if existing:
+            import pppoe_notify
+
+            try:
+                pppoe_notify.notify_onboarded(cursor, existing["id"])
+            except Exception as error:
+                print(f"event=ticket-done-sms ticket={row_id} error={error}", flush=True)
+        else:
+            pppoe_store.register_subscriber(
+                cursor,
+                session["account_id"],
+                {
+                    "firstName": first,
+                    "lastName": last,
+                    "phone": phone,
+                    "email": email,
+                    "buildingName": building,
+                    "houseNumber": house,
+                    "username": pppoe_username,
+                    "password": pppoe_password,
+                    "routerId": router_id,
+                    "packageId": package_id,
+                    "serial": serial or "",
+                    "initialPayment": format(initial, ".2f"),
+                    "mpesaReference": str(payload.get("mpesaReference", "")).strip()[:40],
+                    "startDate": date.today().isoformat() if paid_upfront else None,
+                },
+            )
         cursor.execute(
             """INSERT INTO isp_onboardings
                (id, client_id, staff_id, first_name, last_name, phone, email, building_name, house_number, package_name, router_id, package_id, serial, pppoe_username, pppoe_password, status, submitted_at)
@@ -5836,6 +5880,22 @@ document.getElementById('pay').onclick=async function(){{
         )
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row_id,))
         return {"onboarding": public_onboarding(cursor.fetchone())}
+
+    def onboarding_paid_upfront(self, cursor, client_id, package_id, initial):
+        """True when the amount collected at install covers the package price —
+        the account then starts active instead of waiting on the pay link."""
+        cursor.execute(
+            "SELECT price FROM isp_packages WHERE id = %s AND client_id = %s",
+            (package_id, client_id),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return False
+        try:
+            net = Decimal(str(row["price"] or 0))
+        except (InvalidOperation, TypeError, ValueError):
+            net = Decimal(0)
+        return net <= 0 or initial >= net
 
     def clean_ticket_details(self, payload):
         first = str(payload.get("firstName", "")).strip()[:60]
@@ -6005,6 +6065,9 @@ document.getElementById('pay').onclick=async function(){{
             pppoe_password = str(payload.get("pppoePassword", ""))[:64]
             wifi_ssid = str(payload.get("wifiName", "")).strip()[:64]
             wifi_password = str(payload.get("wifiPassword", ""))[:64]
+            initial = pppoe_service.money(payload.get("initialPayment") or "0", "initial")
+            if initial is None:
+                raise ApiError(400, "Enter an initial payment with up to two decimal places, or leave it empty.")
             if not router_id:
                 raise ApiError(400, "Choose the MikroTik router for this client.")
             cursor.execute(
@@ -6015,6 +6078,7 @@ document.getElementById('pay').onclick=async function(){{
                 raise ApiError(400, "That router is not part of this account.")
             if not package_id:
                 raise ApiError(400, "Choose the client's package.")
+            paid_upfront = self.onboarding_paid_upfront(cursor, session["account_id"], package_id, initial)
             if not pppoe_service.USERNAME_PATTERN.fullmatch(pppoe_username):
                 raise ApiError(400, "Use 3 to 64 letters, numbers, hyphens, or underscores for the PPPoE username.")
             if not pppoe_service.password_ok(pppoe_password):
@@ -6029,9 +6093,10 @@ document.getElementById('pay').onclick=async function(){{
                  serial, pppoe_username, pppoe_password, wifi_ssid, wifi_password,
                  session["opened_by"], row["id"]),
             )
-            # Provision the account now (restricted, unpaid): the client gets the
-            # payment link immediately and paying activates them on its own —
-            # the dispatcher's Activate just closes the ticket afterwards.
+            # Provision the account now: a client short of the full amount stays
+            # restricted and the pay link in their SMS activates them on payment;
+            # a fully paid one starts live. The dispatcher's Activate just closes
+            # the ticket afterwards.
             cursor.execute(
                 "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
                 (pppoe_username, session["account_id"]),
@@ -6039,12 +6104,12 @@ document.getElementById('pay').onclick=async function(){{
             existing = cursor.fetchone()
             if existing:
                 # The account already exists (earlier submit or a manual
-                # registration) — still send the done SMS: pay-link when the
-                # line cannot surf yet, activation confirm when it can.
+                # registration) — still send the done SMS: the welcome when it
+                # is paid/live, the pay-to-activate link when it is not.
                 import pppoe_notify
 
                 try:
-                    pppoe_notify.notify_ticket_done(cursor, existing["id"])
+                    pppoe_notify.notify_onboarded(cursor, existing["id"])
                 except Exception as error:
                     print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
             else:
@@ -6066,6 +6131,11 @@ document.getElementById('pay').onclick=async function(){{
                             "serial": serial or "",
                             "wifiName": wifi_ssid,
                             "wifiPassword": wifi_password,
+                            "initialPayment": format(initial, ".2f"),
+                            "mpesaReference": str(payload.get("mpesaReference", "")).strip()[:40],
+                            # A fully paid account goes live at once; anything
+                            # short stays pending_activation and gets the pay link.
+                            "startDate": date.today().isoformat() if paid_upfront else None,
                         },
                     )
                 except Exception:

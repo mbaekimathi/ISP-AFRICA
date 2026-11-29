@@ -31,6 +31,20 @@ owner) and `validate_pppoe_provisioning` emits a warning + `parentId` instead
 of a 409; `edit_subscriber` re-links `parent_id` when the phone changes.
 `usernames`, `serials`, static IPs, and routed prefixes stay globally unique.
 
+## Onboarding
+
+Technician submits provision the PPPoE account immediately — `create_onboarding`
+(`POST /api/client/onboardings`) and the ticket `onboard` action both call
+`pppoe_store.register_subscriber` and the dispatcher's `activate` only closes
+the ticket. `initialPayment` below the package price keeps the account
+`pending_activation` (restricted group) and sends the `accountCreated` SMS with
+the `{link}` pay-to-activate URL; covering the price passes `startDate: today`
+so the account starts `active` and gets the `accountActivated` welcome.
+`notify_onboarded` applies the same rule when the subscriber already exists.
+Startup (`ensure_schema`) runs `provision_pending_onboardings` to create the
+missing `pppoe_subscribers` row for submitted tickets filed before
+provisioning-at-submit — without it those clients never reach `/clients`.
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API
