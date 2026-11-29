@@ -24,6 +24,7 @@ const sectionLinks = [
   { label: "Tickets", to: "/tickets" },
   { label: "Billings", to: "/billings" },
   { label: "HR", to: "/hr" },
+  { label: "Communications", to: "/account/settings/isp-communications" },
 ];
 
 const mikrotikLinks = [
