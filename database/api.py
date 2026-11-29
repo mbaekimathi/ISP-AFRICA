@@ -4950,6 +4950,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.save_company_communication(cursor, payload, token.get("isp_employee_session")), None
         if method == "POST" and path == "/api/employee/company/communications/test":
             return {"test": self.test_company_communication(cursor, payload, token.get("isp_employee_session"))}, None
+        if method == "POST" and path == "/api/employee/company/communications/resend":
+            return self.resend_company_communication(cursor, payload, token.get("isp_employee_session")), None
         if method == "GET" and path == "/api/employee/company/profile":
             return self.read_company_profile(cursor, token.get("isp_employee_session")), None
         if method == "POST" and path == "/api/employee/company/profile":
@@ -5190,6 +5192,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.save_communication(cursor, payload, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/communications/test":
             return {"test": self.test_communication(cursor, payload, token.get("isp_client_session"))}, None
+        if method == "POST" and path == "/api/communications/resend":
+            return self.resend_communication(cursor, payload, token.get("isp_client_session")), None
         if method == "GET" and path == "/api/adverts":
             return self.read_adverts(cursor, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/adverts":
@@ -9058,6 +9062,53 @@ document.getElementById('pay').onclick=async function(){{
         ]
         return {"channels": channels, "dispatches": dispatches}
 
+    def failed_dispatch_row(self, cursor, dispatch_id, client_id=None, source=None):
+        dispatch_id = str(dispatch_id or "").strip()
+        if not dispatch_id:
+            raise ApiError(400, "Choose the failed notification to resend.")
+        clauses = ["id = %s"]
+        params = [dispatch_id]
+        if client_id:
+            clauses.append("client_id = %s")
+            params.append(client_id)
+        if source:
+            clauses.append("source = %s")
+            params.append(source)
+        cursor.execute(
+            f"""
+            SELECT id, client_id, channel, recipient, subject, detail, ok
+            FROM isp_communication_dispatches
+            WHERE {" AND ".join(clauses)}
+            """,
+            params,
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise ApiError(404, "That notification was not found.")
+        if row["ok"]:
+            raise ApiError(400, "Only failed notifications can be resent.")
+        if row["channel"] not in {"sms", "email"}:
+            raise ApiError(400, "Only SMS and email notifications can be resent.")
+        return row
+
+    @staticmethod
+    def deliver_dispatch(channel, row, dispatch):
+        if channel == "sms":
+            return send_sms(row, dispatch["recipient"], dispatch["detail"])
+        return send_email(row, dispatch["recipient"], dispatch["subject"], dispatch["detail"])
+
+    def resend_communication(self, cursor, payload, token):
+        client_id = self.require_communication_client(cursor, token)
+        dispatch = self.failed_dispatch_row(cursor, payload.get("id"), client_id=client_id)
+        channel = dispatch["channel"]
+        mode, row = load_active_channel(cursor, client_id, channel)
+        outcome = self.deliver_dispatch(channel, row, dispatch)
+        log_communication_dispatch(
+            cursor, client_id, channel, mode, dispatch["recipient"],
+            f"Resend · {dispatch['subject']}", dispatch["detail"], outcome,
+        )
+        return {"resend": {"ok": bool(outcome.get("ok")), "reason": str(outcome.get("reason") or "")}}
+
     def require_advert_client(self, cursor, token):
         client_id = session_account_id(cursor, token, "client")
         if not client_id:
@@ -10520,6 +10571,18 @@ document.getElementById('pay').onclick=async function(){{
             for row in cursor.fetchall()
         ]
         return {"channels": channels, "dispatches": dispatches}
+
+    def resend_company_communication(self, cursor, payload, token):
+        self.require_company_employee(cursor, token, "company communications", write=True)
+        dispatch = self.failed_dispatch_row(cursor, payload.get("id"), source="company")
+        channel = dispatch["channel"]
+        row = self.company_communication_rows(cursor).get(channel)
+        outcome = self.deliver_dispatch(channel, row, dispatch)
+        log_communication_dispatch(
+            cursor, dispatch["client_id"], channel, "company", dispatch["recipient"],
+            f"Resend · {dispatch['subject']}", dispatch["detail"], outcome,
+        )
+        return {"resend": {"ok": bool(outcome.get("ok")), "reason": str(outcome.get("reason") or "")}}
 
     def company_profile_row(self, cursor):
         cursor.execute(

@@ -75,6 +75,8 @@ export function CompanyCommunicationStatusPage() {
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState<Filter>("all");
+  const [resending, setResending] = useState<Record<string, boolean>>({});
+  const [resendNotes, setResendNotes] = useState<Record<string, string>>({});
 
   const testConnection = useCallback((channel: Channel) => {
     setChecks((current) => ({ ...current, [channel]: { state: "checking", reason: "" } }));
@@ -126,6 +128,35 @@ export function CompanyCommunicationStatusPage() {
       })
       .finally(() => setRefreshing(false));
   }, [testConnection]);
+
+  const resend = useCallback(
+    (item: Dispatch) => {
+      setResending((current) => ({ ...current, [item.id]: true }));
+      setResendNotes((current) => ({ ...current, [item.id]: "" }));
+      apiRequest<{ resend: { ok: boolean; reason: string } }>(
+        "/api/employee/company/communications/resend",
+        { method: "POST", body: JSON.stringify({ id: item.id }) },
+      )
+        .then((body) => {
+          setResendNotes((current) => ({
+            ...current,
+            [item.id]: body.resend.reason || (body.resend.ok ? "Resent." : "Resend failed."),
+          }));
+          load();
+        })
+        .catch((cause: unknown) => {
+          setResendNotes((current) => ({
+            ...current,
+            [item.id]:
+              cause instanceof ApiRequestError
+                ? cause.message
+                : "The resend could not be completed.",
+          }));
+        })
+        .finally(() => setResending((current) => ({ ...current, [item.id]: false })));
+    },
+    [load],
+  );
 
   useEffect(() => {
     if (!employee || employee.status !== "approved") return;
@@ -331,12 +362,25 @@ export function CompanyCommunicationStatusPage() {
                         {item.client}
                       </span>
                     ) : null}
+                    {!item.ok ? (
+                      <button
+                        type="button"
+                        disabled={resending[item.id]}
+                        onClick={() => resend(item)}
+                        className="text-sm font-medium text-primary hover:underline disabled:opacity-60"
+                      >
+                        {resending[item.id] ? "Resending…" : "Resend"}
+                      </button>
+                    ) : null}
                     <span className="ml-auto text-xs tabular text-muted-foreground">{item.at ?? ""}</span>
                   </div>
                   {item.reason ? (
                     <p className={cn("mt-1.5 text-sm", item.ok ? "text-muted-foreground" : "text-destructive")}>
                       {item.reason}
                     </p>
+                  ) : null}
+                  {resendNotes[item.id] ? (
+                    <p className="mt-1 text-sm text-muted-foreground">{resendNotes[item.id]}</p>
                   ) : null}
                 </li>
               );
