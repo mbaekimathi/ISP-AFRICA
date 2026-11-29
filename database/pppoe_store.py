@@ -3572,6 +3572,116 @@ def list_transactions(cursor, client_id, query):
     }
 
 
+TRANSACTION_ID_KINDS = {"pay", "inv", "stk", "hot", "gw"}
+
+
+def parse_transaction_ids(raw_ids, limit=2000):
+    """Validate `kind-rowid` handles the billings ledger emits."""
+    if not isinstance(raw_ids, list):
+        raise PppoeError(400, "Choose at least one transaction to clear.")
+    parsed = []
+    seen = set()
+    for raw in raw_ids:
+        handle = str(raw or "").strip()
+        prefix, sep, row_id = handle.partition("-")
+        if not sep or prefix not in TRANSACTION_ID_KINDS or not row_id:
+            raise PppoeError(400, "One of the selected transactions is not a valid ledger row.")
+        if handle not in seen:
+            seen.add(handle)
+            parsed.append((prefix, row_id.strip()))
+    if not parsed:
+        raise PppoeError(400, "Choose at least one transaction to clear.")
+    if len(parsed) > limit:
+        raise PppoeError(400, f"Clear up to {limit} transactions at a time.")
+    return parsed
+
+
+def reset_transactions(cursor, client_id, mode, parsed_ids=None):
+    """Erase billing ledger rows for one client.
+
+    Only the records the Billings statement lists go: payments,
+    invoices, STK requests, hotspot sales, and gateway collections,
+    plus the gateway ledger entries those collections produced.
+    Deleting a payment also removes the invoice it settled so the
+    invoice does not resurface as an unpaid row. Vouchers and access
+    state are untouched — this clears billing history, never service.
+    """
+    counts = {"payments": 0, "invoices": 0, "stk": 0, "purchases": 0, "gateway": 0, "ledger": 0}
+    if mode == "all":
+        for table, key in (
+            ("pppoe_payments", "payments"),
+            ("pppoe_invoices", "invoices"),
+            ("pppoe_stk_requests", "stk"),
+            ("hotspot_purchases", "purchases"),
+            ("gateway_payments", "gateway"),
+        ):
+            cursor.execute(f"DELETE FROM {table} WHERE client_id = %s", (client_id,))
+            counts[key] = cursor.rowcount
+        cursor.execute(
+            "DELETE FROM gateway_ledger_entries WHERE client_id = %s AND payment_id IS NOT NULL",
+            (client_id,),
+        )
+        counts["ledger"] = cursor.rowcount
+        return counts
+
+    grouped = {}
+    for prefix, row_id in parsed_ids or []:
+        grouped.setdefault(prefix, []).append(row_id)
+
+    invoice_ids = set(grouped.get("inv", []))
+    pay_ids = grouped.get("pay", [])
+    if pay_ids:
+        marks = ", ".join(["%s"] * len(pay_ids))
+        cursor.execute(
+            f"SELECT id, invoice_id FROM pppoe_payments WHERE client_id = %s AND id IN ({marks})",
+            (client_id, *pay_ids),
+        )
+        found = cursor.fetchall()
+        for row in found:
+            if row.get("invoice_id"):
+                invoice_ids.add(row["invoice_id"])
+        owned = [row["id"] for row in found]
+        if owned:
+            marks = ", ".join(["%s"] * len(owned))
+            cursor.execute(
+                f"DELETE FROM pppoe_payments WHERE client_id = %s AND id IN ({marks})",
+                (client_id, *owned),
+            )
+            counts["payments"] = cursor.rowcount
+
+    if invoice_ids:
+        owned = sorted(invoice_ids)
+        marks = ", ".join(["%s"] * len(owned))
+        cursor.execute(
+            f"DELETE FROM pppoe_invoices WHERE client_id = %s AND id IN ({marks})",
+            (client_id, *owned),
+        )
+        counts["invoices"] = cursor.rowcount
+
+    for prefix, table, key in (
+        ("stk", "pppoe_stk_requests", "stk"),
+        ("hot", "hotspot_purchases", "purchases"),
+        ("gw", "gateway_payments", "gateway"),
+    ):
+        ids = grouped.get(prefix) or []
+        if not ids:
+            continue
+        marks = ", ".join(["%s"] * len(ids))
+        cursor.execute(
+            f"DELETE FROM {table} WHERE client_id = %s AND id IN ({marks})",
+            (client_id, *ids),
+        )
+        counts[key] = cursor.rowcount
+        if prefix == "gw" and counts[key]:
+            cursor.execute(
+                f"DELETE FROM gateway_ledger_entries WHERE client_id = %s AND payment_id IN ({marks})",
+                (client_id, *ids),
+            )
+            counts["ledger"] += cursor.rowcount
+
+    return counts
+
+
 def hotspot_guest_key(phone, mac, fallback=""):
     """Local owner key — the same shape hotspot_mac_owners emits."""
     phone = str(phone or "").strip()

@@ -2282,6 +2282,28 @@ def ensure_schema():
             )
             cursor.execute(
                 """
+                CREATE TABLE IF NOT EXISTS isp_billing_reset_confirms (
+                  id CHAR(36) NOT NULL PRIMARY KEY,
+                  client_id CHAR(36) NOT NULL,
+                  mode ENUM('all', 'selected') NOT NULL,
+                  token_hash CHAR(64) NOT NULL,
+                  status ENUM('pending', 'confirmed', 'cancelled', 'expired') NOT NULL DEFAULT 'pending',
+                  requested_by CHAR(36) NULL,
+                  requester_label VARCHAR(120) NOT NULL DEFAULT '',
+                  selection MEDIUMTEXT NULL,
+                  selection_count INT NOT NULL DEFAULT 0,
+                  notify_email VARCHAR(120) NOT NULL,
+                  expires_at DATETIME NOT NULL,
+                  confirmed_at DATETIME NULL,
+                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  UNIQUE KEY uq_billing_reset_token (token_hash),
+                  KEY idx_billing_reset_client (client_id, status),
+                  KEY idx_billing_reset_expires (status, expires_at)
+                )
+                """
+            )
+            cursor.execute(
+                """
                 CREATE TABLE IF NOT EXISTS isp_system_health_events (
                   id CHAR(36) NOT NULL PRIMARY KEY,
                   subject VARCHAR(80) NOT NULL,
@@ -4731,6 +4753,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.public_pay(cursor, method, path, payload, query), None
         if path.startswith("/api/public/mikrotik-action/"):
             return self.public_mikrotik_action(cursor, method, path, payload), None
+        if path.startswith("/api/public/billing-reset/"):
+            return self.public_billing_reset(cursor, method, path, payload), None
         handled = pppoe_store.dispatch(cursor, method, path, payload, token, query)
         if handled is not None:
             return handled
@@ -5031,6 +5055,19 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and path.startswith("/api/mikrotiks/") and path.endswith("/reboot"):
             device_id = path.removeprefix("/api/mikrotiks/").removesuffix("/reboot").strip("/")
             return self.reboot_mikrotik(cursor, device_id, token.get("isp_client_session")), None
+        if method == "GET" and path == "/api/billings/reset":
+            client_id = session_account_id(cursor, token.get("isp_client_session"), "client")
+            if not client_id:
+                raise ApiError(401, "Sign in to the ISP client account before reviewing billing records.")
+            if not approved_account(cursor, "isp_clients", client_id):
+                raise ApiError(403, "That account is still waiting for approval.")
+            return {"reset": self.pending_billing_reset(cursor, client_id)}, None
+        if method == "POST" and path == "/api/billings/reset":
+            return self.request_billing_reset(
+                cursor, token.get("isp_client_session"), payload, self.request_public_base(cursor)
+            ), None
+        if method == "POST" and path == "/api/billings/reset/cancel":
+            return self.cancel_billing_reset(cursor, token.get("isp_client_session")), None
         if method == "GET" and path == "/api/packages":
             client_token = token.get("isp_client_session")
             return {
@@ -7579,6 +7616,245 @@ document.getElementById('pay').onclick=async function(){{
         )
         publish_tunnel_peers(cursor)
         return {"ok": True}
+
+    def pending_billing_reset(self, cursor, client_id):
+        cursor.execute(
+            """
+            SELECT mode, selection_count, notify_email, requester_label, expires_at, created_at
+            FROM isp_billing_reset_confirms
+            WHERE client_id = %s AND status = 'pending' AND expires_at > NOW()
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (client_id,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            return None
+        return {
+            "mode": row["mode"],
+            "count": row["selection_count"],
+            "email": row["notify_email"],
+            "requester": row["requester_label"] or "",
+            "expiresAt": row["expires_at"].isoformat(sep=" ") if row["expires_at"] else None,
+            "requestedAt": row["created_at"].isoformat(sep=" ") if row["created_at"] else None,
+        }
+
+    def request_billing_reset(self, cursor, token, payload, public_base):
+        client_id = require_owner_client(cursor, token, "billing records")
+        payload = payload or {}
+        mode = str(payload.get("mode") or "").strip().lower()
+        if mode not in {"all", "selected"}:
+            raise ApiError(400, "Choose all transactions or a selection.")
+        parsed = []
+        selection_json = None
+        if mode == "selected":
+            try:
+                parsed = pppoe_store.parse_transaction_ids(payload.get("ids"))
+            except pppoe_store.PppoeError as error:
+                raise ApiError(error.status, str(error))
+            selection_json = json.dumps([[prefix, row_id] for prefix, row_id in parsed])
+        count = len(parsed)
+        cursor.execute(
+            "SELECT id, first_name, last_name, email FROM isp_clients WHERE id = %s",
+            (client_id,),
+        )
+        owner = cursor.fetchone()
+        if not owner or not str(owner.get("email") or "").strip():
+            raise ApiError(400, "Add an email address on the ISP account before resetting billing records.")
+        _, mail = load_active_email(cursor, client_id)
+        if not mail:
+            raise ApiError(
+                400,
+                "Save SMTP settings under Account → Communications → Email before resetting billing records.",
+            )
+        requester_label = f"{owner['first_name']} {owner['last_name']}".strip() or "Account owner"
+
+        cursor.execute(
+            """
+            UPDATE isp_billing_reset_confirms
+            SET status = 'cancelled'
+            WHERE client_id = %s AND status = 'pending'
+            """,
+            (client_id,),
+        )
+
+        raw_token = secrets.token_urlsafe(32)
+        confirm_id = str(uuid.uuid4())
+        expires_at = datetime.now().replace(microsecond=0) + timedelta(minutes=30)
+        notify_email = str(owner["email"]).strip()
+        cursor.execute(
+            """
+            INSERT INTO isp_billing_reset_confirms
+              (id, client_id, mode, token_hash, status, requester_label, selection,
+               selection_count, notify_email, expires_at)
+            VALUES (%s, %s, %s, %s, 'pending', %s, %s, %s, %s, %s)
+            """,
+            (
+                confirm_id,
+                client_id,
+                mode,
+                mikrotik_action_token_hash(raw_token),
+                requester_label[:120],
+                selection_json,
+                count,
+                notify_email[:120],
+                expires_at,
+            ),
+        )
+
+        base = (public_base or "").rstrip("/")
+        if not base:
+            cursor.execute(
+                "UPDATE isp_billing_reset_confirms SET status = 'cancelled' WHERE id = %s",
+                (confirm_id,),
+            )
+            raise ApiError(
+                400,
+                "Open the dashboard over the public HTTPS domain once so confirmation links can be emailed.",
+            )
+        confirm_url = f"{base}/confirm/billing-reset/{raw_token}"
+        scope_line = (
+            "every transaction on the billing ledger"
+            if mode == "all"
+            else f"{count} selected transaction{'s' if count != 1 else ''} on the billing ledger"
+        )
+        subject = "Confirm billing reset: erase all transactions" if mode == "all" else f"Confirm billing reset: {count} transaction{'s' if count != 1 else ''}"
+        text_body = (
+            f"{requester_label} asked to erase {scope_line}.\n\n"
+            f"Open this link within 30 minutes to confirm. The records are deleted as soon as you confirm:\n"
+            f"{confirm_url}\n\n"
+            f"If you did not request this, ignore the email — nothing is deleted until you confirm."
+        )
+        import html as html_lib
+
+        safe_requester = html_lib.escape(requester_label)
+        safe_scope = html_lib.escape(scope_line)
+        safe_url = html_lib.escape(confirm_url, quote=True)
+        html_body = f"""<!doctype html>
+<html><body style="font-family:Segoe UI,Arial,sans-serif;line-height:1.5;color:#0f172a">
+  <p><strong>{safe_requester}</strong> asked to erase <strong>{safe_scope}</strong>.</p>
+  <p>Confirm within 30 minutes. The records are deleted as soon as you confirm — this cannot be undone.</p>
+  <p><a href="{safe_url}" style="display:inline-block;padding:12px 18px;background:#b91c1c;color:#fff;border-radius:10px;text-decoration:none;font-weight:600">
+    Confirm reset
+  </a></p>
+  <p style="font-size:13px;color:#64748b">Or open:<br>{safe_url}</p>
+  <p style="font-size:13px;color:#64748b">If you did not request this, ignore the email — nothing is deleted until you confirm.</p>
+</body></html>"""
+        delivered = send_email(mail, notify_email, subject, text_body, html_body)
+        if not delivered.get("ok"):
+            cursor.execute(
+                "UPDATE isp_billing_reset_confirms SET status = 'cancelled' WHERE id = %s",
+                (confirm_id,),
+            )
+            raise ApiError(400, delivered.get("reason") or "The confirmation email could not be sent.")
+        return {
+            "pending": True,
+            "mode": mode,
+            "count": count,
+            "email": notify_email,
+            "expiresAt": expires_at.isoformat(sep=" "),
+            "message": f"A confirmation email was sent to {notify_email}. Confirm there to erase {scope_line}.",
+        }
+
+    def cancel_billing_reset(self, cursor, token):
+        client_id = session_account_id(cursor, token, "client")
+        if not client_id:
+            raise ApiError(401, "Sign in to the ISP client account before reviewing billing records.")
+        if not approved_account(cursor, "isp_clients", client_id):
+            raise ApiError(403, "That account is still waiting for approval.")
+        cursor.execute(
+            """
+            UPDATE isp_billing_reset_confirms
+            SET status = 'cancelled'
+            WHERE client_id = %s AND status = 'pending'
+            """,
+            (client_id,),
+        )
+        return {"ok": True, "cancelled": cursor.rowcount > 0}
+
+    def billing_reset_by_token(self, cursor, raw_token):
+        token_hash = mikrotik_action_token_hash(raw_token)
+        if not raw_token or len(token_hash) != 64:
+            raise ApiError(404, "That confirmation link was not found.")
+        cursor.execute(
+            """
+            SELECT *
+            FROM isp_billing_reset_confirms
+            WHERE token_hash = %s
+            LIMIT 1
+            """,
+            (token_hash,),
+        )
+        row = cursor.fetchone()
+        if not row:
+            raise ApiError(404, "That confirmation link was not found.")
+        if row["status"] == "pending" and row["expires_at"] and row["expires_at"] < datetime.now():
+            cursor.execute(
+                "UPDATE isp_billing_reset_confirms SET status = 'expired' WHERE id = %s AND status = 'pending'",
+                (row["id"],),
+            )
+            row["status"] = "expired"
+        return row
+
+    def public_billing_reset(self, cursor, method, path, payload):
+        parts = [part for part in path.strip("/").split("/") if part]
+        # /api/public/billing-reset/{token}[/confirm]
+        if len(parts) < 4 or parts[0] != "api" or parts[1] != "public" or parts[2] != "billing-reset":
+            raise ApiError(404, "That confirmation link was not found.")
+        raw_token = parts[3]
+        action_leaf = parts[4] if len(parts) > 4 else ""
+        row = self.billing_reset_by_token(cursor, raw_token)
+        summary = {
+            "mode": row["mode"],
+            "count": row["selection_count"],
+            "status": row["status"],
+            "requester": row["requester_label"] or "",
+            "email": row["notify_email"],
+            "expiresAt": row["expires_at"].isoformat(sep=" ") if row["expires_at"] else None,
+            "confirmedAt": row["confirmed_at"].isoformat(sep=" ") if row.get("confirmed_at") else None,
+        }
+        if method == "GET" and not action_leaf:
+            return summary
+        if method == "POST" and action_leaf == "confirm":
+            return self.confirm_billing_reset(cursor, row)
+        raise ApiError(404, "That confirmation link was not found.")
+
+    def confirm_billing_reset(self, cursor, row):
+        if row["status"] == "confirmed":
+            return {
+                "ok": True,
+                "already": True,
+                "mode": row["mode"],
+                "message": "That billing reset was already confirmed.",
+            }
+        if row["status"] != "pending":
+            raise ApiError(400, f"That confirmation is {row['status']}. Request a new one from Billings.")
+        parsed = None
+        if row["mode"] == "selected":
+            try:
+                parsed = [tuple(item) for item in json.loads(row["selection"] or "[]")]
+            except (ValueError, TypeError):
+                parsed = []
+            if not parsed:
+                raise ApiError(400, "That confirmation no longer lists any transactions. Request a new one from Billings.")
+        cursor.execute(
+            """
+            UPDATE isp_billing_reset_confirms
+            SET status = 'confirmed', confirmed_at = CURRENT_TIMESTAMP
+            WHERE id = %s AND status = 'pending'
+            """,
+            (row["id"],),
+        )
+        if cursor.rowcount != 1:
+            raise ApiError(409, "That confirmation was already used.")
+        counts = pppoe_store.reset_transactions(cursor, row["client_id"], row["mode"], parsed)
+        removed = counts["payments"] + counts["invoices"] + counts["stk"] + counts["purchases"] + counts["gateway"]
+        if row["mode"] == "all":
+            message = f"The billing ledger was cleared — {removed} record{'s' if removed != 1 else ''} deleted."
+        else:
+            message = f"{removed} record{'s' if removed != 1 else ''} deleted from the billing ledger."
+        return {"ok": True, "mode": row["mode"], "removed": removed, "counts": counts, "message": message}
 
     def delete_mikrotik(self, cursor, device_id, token):
         client_id = self.require_client(cursor, token)

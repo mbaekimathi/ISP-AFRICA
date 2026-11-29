@@ -782,7 +782,7 @@ def _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, i
         )
 
     for row in bridge_hosts:
-        if not allowed(row.get("mac-address")):
+        if not allowed(row.get("mac-address")) or row.get("local") == "true":
             continue
         item = entry(row.get("mac-address"))
         if item:
@@ -805,8 +805,6 @@ def _collect_gadgets(arp, leases, bridge_hosts, hotspot_hosts, hotspot_active, i
             item["ip"] = row.get("address") or item["ip"]
             item["name"] = row.get("host-name") or item["name"]
             item["lastSeen"] = row.get("last-seen") or item["lastSeen"]
-            if row.get("status") == "bound" and row.get("disabled") != "true":
-                item["online"] = True
             item["via"] = "dhcp"
     for row in hotspot_hosts:
         if not allowed(row.get("mac-address")):
@@ -868,6 +866,26 @@ def _merge_registrations(gadgets, rows):
             item["via"] = "wifi"
 
 
+def _proven_gadget(item):
+    """Keep only LAN entries an actual endpoint sighting backs.
+
+    A bare bridge-host MAC is not a gadget — a CPE's own secondary
+    interfaces (LAN ports, radios, relay MACs) and other on-port network
+    equipment show up exactly the same way and are indistinguishable from
+    end devices at L2. An IP, a DHCP lease, a hotspot or wireless
+    registration, or tracked traffic proves an endpoint; MAC-only entries
+    are infrastructure and drop out of the list.
+    """
+    return bool(
+        item["ip"]
+        or item["via"] != "lan"
+        or item["seconds"]
+        or item["bytesIn"]
+        or item["bytesOut"]
+        or item["authorized"]
+    )
+
+
 def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_PORT, opener=None):
     """End devices the router can see on its LAN.
 
@@ -876,6 +894,11 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
     gadgets learned on that interface are kept — they sit behind that
     subscriber's router. A router doing its own NAT hides its LAN, so
     only bridged devices ever appear here.
+
+    Entries seen only as a MAC in the bridge host table are dropped —
+    the CPE's own secondary interfaces and other on-port equipment look
+    identical at L2. A gadget needs an IP or a DHCP / hotspot / wireless
+    / connection sighting to be listed.
 
     peer_mac (the dialing CPE) narrows a bridge-wide PPPoE service interface
     down to that CPE's bridge port so one session never absorbs the LAN.
@@ -917,6 +940,7 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
             optional_rows(sock, reader, "/caps-man/registration-table/print")
             + optional_rows(sock, reader, "/interface/wireless/registration-table/print"),
         )
+        gadgets = [item for item in gadgets if _proven_gadget(item)]
         if any(item["ip"] for item in gadgets):
             dns_static = optional_rows(sock, reader, "/ip/dns/static/print")
             connections = optional_rows(sock, reader, "/ip/firewall/connection/print")

@@ -539,6 +539,13 @@ class RouterOsApiTests(unittest.TestCase):
                     "=interface=bridge",
                     "=complete=true",
                 )
+                + sentence(
+                    "!re",
+                    "=mac-address=50:0F:F5:F8:7C:A8",
+                    "=address=10.10.0.250",
+                    "=interface=bridge",
+                    "=complete=true",
+                )
                 + done,
                 done,  # dhcp leases
                 # Bridge hosts: CPE on ether2, hotspot guest on ether3
@@ -659,7 +666,7 @@ class RouterOsApiTests(unittest.TestCase):
                 done,  # arp — nothing learned
                 done,  # leases
                 sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=on-interface=ether2") + done,
-                done,  # hotspot hosts
+                sentence("!re", "=mac-address=D0:EA:11:E8:2C:7E", "=uptime=2m") + done,  # hotspot hosts
                 done,  # hotspot active
                 done,  # caps-man registrations
                 done,  # wireless registrations
@@ -672,9 +679,52 @@ class RouterOsApiTests(unittest.TestCase):
             opener=lambda _address, _timeout: sock,
         )
         self.assertEqual(len(gadgets), 1)
+        self.assertEqual(gadgets[0]["via"], "hotspot")
+        self.assertEqual(gadgets[0]["ip"], "")
         sent = b"".join(sock.sent)
         self.assertNotIn(b"/ip/dns/static/print", sent)
         self.assertNotIn(b"/ip/firewall/connection/print", sent)
+
+    def test_lan_gadgets_drops_mac_only_cpe_interfaces(self):
+        # A NAT'd CPE's secondary radio/LAN MACs show in the bridge host
+        # table on its port — with no IP or endpoint sighting they are
+        # infrastructure, not customer gadgets.
+        done = sentence("!done")
+        sock = ScriptedSocket(
+            [
+                done,  # login
+                sentence(
+                    "!re",
+                    "=mac-address=11:22:33:44:55:66",
+                    "=address=10.10.0.51",
+                    "=interface=ether2",
+                    "=complete=true",
+                )
+                + done,  # arp
+                done,  # leases
+                sentence("!re", "=mac-address=88:3F:D3:39:19:AE", "=on-interface=ether2")
+                + sentence("!re", "=mac-address=88:3F:D3:39:19:6D", "=on-interface=ether2")
+                + sentence("!re", "=mac-address=88:3F:D3:39:19:EF", "=on-interface=ether2")
+                + sentence("!re", "=mac-address=10:AF:1B:25:28:E2", "=on-interface=ether2")
+                + sentence("!re", "=mac-address=11:22:33:44:55:66", "=on-interface=ether2")
+                + sentence("!re", "=mac-address=CC:2D:21:B9:A2:BF", "=on-interface=ether2", "=local=true")
+                + done,  # bridge hosts
+                done,  # hotspot hosts
+                done,  # hotspot active
+                done,  # caps-man registrations
+                done,  # wireless registrations
+                done,  # dns static
+                done,  # firewall connections
+            ]
+        )
+        gadgets = routeros_api.lan_gadgets(
+            "10.88.0.2",
+            "secret-password",
+            "ether2",
+            opener=lambda _address, _timeout: sock,
+        )
+        self.assertEqual([item["mac"] for item in gadgets], ["11:22:33:44:55:66"])
+        self.assertTrue(gadgets[0]["online"])
 
     def test_lan_gadgets_refuses_unresolved_bridge_scope(self):
         done = sentence("!done")

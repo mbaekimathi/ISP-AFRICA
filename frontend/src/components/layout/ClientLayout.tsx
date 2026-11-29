@@ -196,10 +196,11 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
   if (/(?:^|\/)hr\/performance\/[^/]+$/.test(pathname) && !pathname.endsWith("/settings")) {
     return staffPerformanceLinks;
   }
-  if (pathname === "/billings" || pathname.endsWith("/billings") || pathname.endsWith("/billings/gateway")) {
+  if (pathname === "/billings" || pathname.endsWith("/billings") || pathname.startsWith("/billings/")) {
     return [
       { label: "Transactions", to: "/billings" },
       { label: "Gateway billings", to: "/billings/gateway" },
+      { label: "Gateway settings", to: "/billings/gateway/settings" },
       { label: "Packages", to: "/account/settings/isp-package" },
     ];
   }

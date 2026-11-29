@@ -21,7 +21,9 @@ import { EmployeeSignUpPage } from "@/pages/employee/EmployeeSignUpPage";
 import { SystemPerformancePage } from "@/pages/employee/SystemPerformancePage";
 import { AccountPage } from "@/pages/AccountPage";
 import { BillingsPage } from "@/pages/BillingsPage";
+import { BillingResetConfirmPage } from "@/pages/BillingResetConfirmPage";
 import { GatewayLedgerPage } from "@/pages/GatewayLedgerPage";
+import { GatewaySettingsPage } from "@/pages/GatewaySettingsPage";
 import { ClientsPage } from "@/pages/ClientsPage";
 import { ClientOnboardPage } from "@/pages/ClientOnboardPage";
 import { ClientStaffDashboardPage } from "@/pages/ClientStaffDashboardPage";
@@ -102,6 +104,7 @@ const clientPages = (
     <Route path="hr/performance/:staffId" element={<ClientStaffPerformanceDetailPage />} />
     <Route path="billings" element={<BillingsPage />} />
     <Route path="billings/gateway" element={<GatewayLedgerPage />} />
+    <Route path="billings/gateway/settings" element={<GatewaySettingsPage />} />
     <Route path="account" element={<AccountPage />} />
     <Route path="account/settings" element={<SectionPage title="Account settings" />} />
     <Route path="account/settings/isp-company" element={<IspCompanyPage />} />
@@ -140,6 +143,7 @@ export function App() {
             <Route path="/terms" element={<TermsPage />} />
           </Route>
           <Route path="/confirm/mikrotik/:token" element={<MikrotikActionConfirmPage />} />
+          <Route path="/confirm/billing-reset/:token" element={<BillingResetConfirmPage />} />
           <Route element={<ClientLayout />}>
             <Route path="/dashboard/:code" element={<LegacyDashboardRedirect />} />
             {clientPages}

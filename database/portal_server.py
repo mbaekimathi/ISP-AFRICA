@@ -167,6 +167,16 @@ button:disabled{background:#c7d2e0;box-shadow:none;cursor:default;transform:none
 .adv:hover{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
 .adv img{display:block;width:100%;height:100%;object-fit:cover}
 .adv span{display:block;padding:6px;font-size:9.5px;font-weight:700;line-height:1.25;text-align:center;word-break:break-word}
+.advcta{text-align:center;font-size:11.5px;color:#94a3b8;margin-top:9px;transition:color .3s}
+@keyframes advping{0%,100%{transform:translateY(0);box-shadow:0 0 0 0 rgba(37,99,235,.32)}50%{transform:translateY(-4px);box-shadow:0 0 0 7px rgba(37,99,235,.13)}}
+#partners.call .adv{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12);animation:advping 1.1s ease-in-out 5}
+#partners.call .adv:nth-child(2){animation-delay:.15s}
+#partners.call .adv:nth-child(3){animation-delay:.3s}
+#partners.call .adv:nth-child(4){animation-delay:.45s}
+#partners.call .adv:nth-child(5){animation-delay:.6s}
+#partners.call .adv:nth-child(n+6){animation-delay:.75s}
+#partners.call .advcta{color:#1d4ed8;font-weight:700}
+#partners.call .sect{color:#1d4ed8}
 @media(max-width:420px){body{padding:14px}.card{padding:22px 18px;border-radius:20px}h1{font-size:19px}}
 """
 
@@ -893,7 +903,7 @@ def adverts_html(adverts):
     if not adverts:
         return ""
     cards = "".join(
-        f'<a class=adv href="{esc(advert["website"])}" title="{esc(advert["partner_name"])}">'
+        f'<a class=adv href="{esc(advert["website"])}" target="_blank" rel="noopener" title="{esc(advert["partner_name"])}">'
         + (
             f'<img src="{esc(advert["image_data_url"])}" alt="{esc(advert["partner_name"])}">'
             if advert.get("image_data_url")
@@ -902,7 +912,26 @@ def adverts_html(adverts):
         + "</a>"
         for advert in adverts
     )
-    return f'<p class=sect style="text-align:center;margin-top:22px">Our partners</p><div class=advs>{cards}</div>'
+    return (
+        '<div id=partners>'
+        '<p class=sect style="text-align:center;margin-top:22px">Our partners</p>'
+        f'<div class=advs>{cards}</div>'
+        '<p class=advcta>Tap a partner to visit — your internet stays on.</p>'
+        '</div>'
+        '<script>'
+        'function advnudge(){var p=document.getElementById("partners");if(!p)return;'
+        'try{p.scrollIntoView({behavior:"smooth",block:"center"});}catch(e){p.scrollIntoView();}'
+        'setTimeout(function(){p.classList.add("call");},700);}'
+        '</script>'
+    )
+
+
+def partners_nudge():
+    """Scroll the partner strip into view and pulse it — for thank-you pages
+    where the guest is already online when the page renders. Pages still
+    waiting on the router grant fire advnudge() from the connect callback
+    instead."""
+    return '<script>setTimeout(function(){if(window.advnudge)advnudge();},1500);</script>'
 
 
 def thankyou_page(voucher, adverts=None):
@@ -913,7 +942,7 @@ def thankyou_page(voucher, adverts=None):
 <span class="badge ok">Paid</span>
 <h1>Thank you for your payment</h1>
 <p class=sub>Your payment was received and your internet is reconnecting now.</p>
-<p class=hint>You can close this window and start browsing.</p></div>{adverts_html(adverts)}""",
+<p class=hint>You can close this window and start browsing.</p></div>{adverts_html(adverts)}{partners_nudge()}""",
         )
     name = esc(f"{voucher['first_name']} {voucher['last_name']}".strip()) or "Customer"
     used = voucher["status"] == "used"
@@ -953,6 +982,7 @@ def thankyou_page(voucher, adverts=None):
 {days_row}{until_row}<div class=row><span>Account</span><span>{esc(voucher['pppoe_username'])}</span></div>
 <p class=note>{state} Keep it as your receipt.</p>
 {adverts_html(adverts)}
+{partners_nudge()}
 <p class=hint style="text-align:center">You can close this window and start browsing.</p>""",
     )
 
@@ -973,11 +1003,15 @@ def connect_script(connect):
 <script>
 const LINK={body};
 const cs=document.getElementById('cstate');
+function online(){{
+ cs.textContent='You are online — keep this window open or start browsing.';
+ if(window.advnudge)advnudge();
+}}
 async function link(){{
  try{{
   const r=await fetch('{endpoint}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(LINK)}});
   const b=await r.json();
-  if(b.state==='connected'){{cs.textContent='You are online — you can close this window and start browsing.';return;}}
+  if(b.state==='connected'){{online();return;}}
   cs.innerHTML=(b.error||'Could not connect yet.')+' <a href="#" onclick="link();return false">Try again</a>';
  }}catch(e){{cs.innerHTML='Could not reach the router — <a href="#" onclick="link();return false">Try again</a>';}}
 }}
@@ -986,7 +1020,9 @@ setTimeout(link,{delay});
 
 
 def thankyou_hotspot_page(receipt, adverts=None, connect=None):
-    link = connect_script(connect)
+    # A pending grant fires the partner nudge from its connect callback; an
+    # already-online receipt view pulses the partners a beat after load.
+    link = connect_script(connect) if connect else partners_nudge()
     if not receipt:
         return page(
             "Thank you",

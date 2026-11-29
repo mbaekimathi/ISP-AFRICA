@@ -1,23 +1,23 @@
 import {
   ArrowDownLeft,
-  ArrowRight,
   ArrowUpRight,
   CircleAlert,
+  Eraser,
   Filter,
   Inbox,
-  Package,
-  PackagePlus,
-  Pencil,
+  ListChecks,
+  MailCheck,
   ReceiptText,
+  TriangleAlert,
   Wallet,
+  X,
 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { DestructiveButton, GhostButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
-import { clientPage } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
 
@@ -43,6 +43,24 @@ type TransactionReport = {
   total: number;
   collected: string;
   outstanding: string;
+};
+
+type PendingReset = {
+  mode: "all" | "selected";
+  count: number;
+  email: string;
+  requester: string;
+  expiresAt: string | null;
+  requestedAt: string | null;
+};
+
+type ResetResponse = {
+  pending: boolean;
+  mode: "all" | "selected";
+  count: number;
+  email: string;
+  expiresAt: string;
+  message: string;
 };
 
 const serviceFilters: Array<{ value: ServiceFilter; label: string }> = [
@@ -128,37 +146,6 @@ function dayHeading(key: string) {
   return parsed.toLocaleDateString("en-KE", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 }
 
-function PackageAction({
-  to,
-  icon,
-  title,
-  description,
-}: {
-  to: string;
-  icon: ReactNode;
-  title: string;
-  description: string;
-}) {
-  return (
-    <Link
-      to={to}
-      className="group flex items-start gap-4 px-5 py-4 transition hover:bg-surface-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
-    >
-      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary transition duration-brand ease-brand group-hover:scale-105">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-semibold tracking-tight">{title}</span>
-        <span className="mt-0.5 block text-xs leading-5 text-muted-foreground">{description}</span>
-      </span>
-      <ArrowRight
-        className="mt-1 h-4 w-4 shrink-0 text-muted-foreground transition duration-brand ease-brand group-hover:translate-x-0.5 group-hover:text-primary"
-        aria-hidden="true"
-      />
-    </Link>
-  );
-}
-
 function MetricChip({
   label,
   value,
@@ -225,12 +212,37 @@ function SegmentedControl<T extends string>({
   );
 }
 
-function TransactionRow({ item }: { item: Transaction }) {
+function TransactionRow({
+  item,
+  selecting,
+  checked,
+  onToggle,
+}: {
+  item: Transaction;
+  selecting: boolean;
+  checked: boolean;
+  onToggle: (id: string, next: boolean) => void;
+}) {
   const credit = isCredit(item);
   const Icon = credit ? ArrowDownLeft : ArrowUpRight;
 
   return (
-    <li className="group grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3.5 transition hover:bg-surface-muted/70 sm:gap-4 sm:px-5">
+    <li
+      className={cn(
+        "group grid items-center gap-3 px-4 py-3.5 transition hover:bg-surface-muted/70 sm:gap-4 sm:px-5",
+        selecting ? "grid-cols-[auto_auto_minmax(0,1fr)_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]",
+        checked && "bg-primary/[0.06] hover:bg-primary/[0.08]",
+      )}
+    >
+      {selecting ? (
+        <input
+          type="checkbox"
+          className="h-4 w-4 shrink-0 accent-[rgb(var(--primary-rgb))]"
+          checked={checked}
+          onChange={(event) => onToggle(item.id, event.target.checked)}
+          aria-label={`Select ${item.customer || paymentMode(item)} ${item.createdAt}`}
+        />
+      ) : null}
       <span
         className={cn(
           "flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition duration-fast ease-out group-hover:scale-105",
@@ -305,11 +317,11 @@ function TransactionSkeletonRows() {
 export function BillingsPage() {
   const { user } = useAuth();
   usePageMeta("Billings — ISP CENTRIC", "Every transaction on this account, filtered by service and date.");
-  const packagesTo = user ? clientPage(user, "/account/settings/isp-package") : "/account/settings/isp-package";
   const accountNumber = user?.clientCode ?? "";
 
   const [report, setReport] = useState<TransactionReport | null>(null);
   const [message, setMessage] = useState("");
+  const [notice, setNotice] = useState("");
   const [service, setService] = useState<ServiceFilter>("all");
   const [mode, setMode] = useState<PeriodMode>("all");
   const [day, setDay] = useState(localDay());
@@ -317,6 +329,11 @@ export function BillingsPage() {
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [selecting, setSelecting] = useState(false);
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [resetPanel, setResetPanel] = useState<"all" | "selected" | null>(null);
+  const [pendingReset, setPendingReset] = useState<PendingReset | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
 
   const range = useMemo(() => {
     if (mode === "day") return day ? { from: day, to: day } : { from: "", to: "" };
@@ -341,9 +358,84 @@ export function BillingsPage() {
       });
   }
 
+  function loadPendingReset() {
+    apiRequest<{ reset: PendingReset | null }>("/api/billings/reset")
+      .then((body) => setPendingReset(body.reset))
+      .catch(() => {});
+  }
+
+  useEffect(() => {
+    loadPendingReset();
+  }, []);
+
   useEffect(() => {
     load();
+    setSelected(new Set());
   }, [service, range]);
+
+  function toggleSelected(id: string, next: boolean) {
+    setSelected((current) => {
+      const copy = new Set(current);
+      if (next) copy.add(id);
+      else copy.delete(id);
+      return copy;
+    });
+  }
+
+  function setAllFiltered(next: boolean) {
+    setSelected(next ? new Set(transactions.map((item) => item.id)) : new Set());
+  }
+
+  function stopSelecting() {
+    setSelecting(false);
+    setSelected(new Set());
+  }
+
+  async function requestReset(scope: "all" | "selected") {
+    if (resetBusy) return;
+    setResetBusy(true);
+    setMessage("");
+    setNotice("");
+    try {
+      const body = await apiRequest<ResetResponse>("/api/billings/reset", {
+        method: "POST",
+        body: JSON.stringify(
+          scope === "all" ? { mode: "all" } : { mode: "selected", ids: Array.from(selected) },
+        ),
+      });
+      setPendingReset({
+        mode: body.mode,
+        count: body.count,
+        email: body.email,
+        requester: "",
+        expiresAt: body.expiresAt,
+        requestedAt: null,
+      });
+      setResetPanel(null);
+      setNotice(body.message);
+      stopSelecting();
+      load();
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "The reset request could not be sent.");
+    } finally {
+      setResetBusy(false);
+    }
+  }
+
+  async function cancelReset() {
+    if (resetBusy) return;
+    setResetBusy(true);
+    setMessage("");
+    try {
+      await apiRequest("/api/billings/reset/cancel", { method: "POST", body: "{}" });
+      setPendingReset(null);
+      setNotice("The pending reset was cancelled — no transactions were deleted.");
+    } catch (cause) {
+      setMessage(cause instanceof Error ? cause.message : "The reset could not be cancelled.");
+    } finally {
+      setResetBusy(false);
+    }
+  }
 
   const transactions = report?.transactions ?? [];
   const outstandingDue = report ? Number(report.outstanding) > 0 : false;
@@ -375,6 +467,34 @@ export function BillingsPage() {
         <p className="notice mt-4" role="alert">
           {message}
         </p>
+      ) : null}
+
+      {notice ? (
+        <p className="notice notice-info mt-4" role="status">
+          {notice}
+        </p>
+      ) : null}
+
+      {pendingReset ? (
+        <div className="notice mt-4 flex flex-wrap items-center gap-3" role="status">
+          <MailCheck className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+          <p className="min-w-0 flex-1 text-sm leading-6">
+            Reset pending — a confirmation email was sent to <strong>{pendingReset.email}</strong>
+            {pendingReset.mode === "all"
+              ? " to erase every transaction"
+              : ` to erase ${pendingReset.count} selected transaction${pendingReset.count === 1 ? "" : "s"}`}
+            {pendingReset.expiresAt ? `, expiring ${pendingReset.expiresAt}` : ""}. Nothing is deleted until the
+            link in that email is confirmed.
+          </p>
+          <GhostButton
+            className="min-h-9 px-3 text-xs"
+            disabled={resetBusy}
+            aria-busy={resetBusy}
+            onClick={() => void cancelReset()}
+          >
+            Cancel request
+          </GhostButton>
+        </div>
       ) : null}
 
       <section
@@ -544,6 +664,92 @@ export function BillingsPage() {
           ) : null}
         </div>
 
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {!selecting ? (
+            <>
+              <GhostButton
+                className="min-h-9 px-3 text-xs"
+                disabled={!transactions.length}
+                onClick={() => setSelecting(true)}
+              >
+                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                Select
+              </GhostButton>
+              <DestructiveButton
+                className="min-h-9 px-3 text-xs"
+                disabled={!transactions.length || Boolean(pendingReset)}
+                onClick={() => setResetPanel("all")}
+              >
+                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset all…
+              </DestructiveButton>
+            </>
+          ) : (
+            <>
+              <span className="text-xs font-semibold tabular-nums text-muted-foreground">
+                {selected.size} selected
+              </span>
+              <GhostButton className="min-h-9 px-3 text-xs" onClick={() => setAllFiltered(true)}>
+                All
+              </GhostButton>
+              <GhostButton className="min-h-9 px-3 text-xs" onClick={() => setAllFiltered(false)}>
+                None
+              </GhostButton>
+              <DestructiveButton
+                className="min-h-9 px-3 text-xs"
+                disabled={!selected.size || Boolean(pendingReset)}
+                onClick={() => setResetPanel("selected")}
+              >
+                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                Reset selected…
+              </DestructiveButton>
+              <SecondaryButton className="min-h-9 px-3 text-xs" onClick={stopSelecting}>
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                Done
+              </SecondaryButton>
+            </>
+          )}
+        </div>
+
+        {resetPanel ? (
+          <div className="panel mt-3 border-destructive-border/60 p-4 sm:p-5" role="alertdialog" aria-label="Reset transactions">
+            <div className="flex items-start gap-3">
+              <span
+                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive"
+                aria-hidden="true"
+              >
+                <TriangleAlert className="h-5 w-5" />
+              </span>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-semibold">
+                  {resetPanel === "all"
+                    ? "Reset every transaction"
+                    : `Reset ${selected.size} selected transaction${selected.size === 1 ? "" : "s"}`}
+                </h3>
+                <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                  {resetPanel === "all"
+                    ? "Every payment, invoice, M-Pesa request, hotspot sale, and gateway collection on this account is permanently deleted."
+                    : "The selected records are permanently deleted — a payment linked to an invoice removes both."}{" "}
+                  A confirmation link is emailed to the ISP account email. Nothing is deleted until that link is
+                  confirmed.
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <DestructiveButton
+                    disabled={resetBusy}
+                    aria-busy={resetBusy}
+                    onClick={() => void requestReset(resetPanel)}
+                  >
+                    {resetBusy ? "Sending…" : "Send confirmation email"}
+                  </DestructiveButton>
+                  <SecondaryButton disabled={resetBusy} onClick={() => setResetPanel(null)}>
+                    Keep records
+                  </SecondaryButton>
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {report && transactions.length === 0 ? (
           <div className="mt-3">
             <EmptyState
@@ -570,7 +776,13 @@ export function BillingsPage() {
                     </div>
                     <ul className="divide-y divide-border/80">
                       {rows.map((item) => (
-                        <TransactionRow key={item.id} item={item} />
+                        <TransactionRow
+                          key={item.id}
+                          item={item}
+                          selecting={selecting}
+                          checked={selected.has(item.id)}
+                          onToggle={toggleSelected}
+                        />
                       ))}
                     </ul>
                   </div>
@@ -579,32 +791,6 @@ export function BillingsPage() {
             )}
           </div>
         )}
-      </section>
-
-      <section className="card mt-4 overflow-hidden" style={{ animation: "port-rise 520ms var(--ease-out) 100ms both" }}>
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
-            <Package className="h-4 w-4" />
-          </span>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold">Packages</h2>
-            <p className="text-xs text-muted-foreground">Choose how this account is billed</p>
-          </div>
-        </div>
-        <div className="grid divide-y divide-border md:grid-cols-2 md:divide-x md:divide-y-0">
-          <PackageAction
-            to={`${packagesTo}#registered-packages`}
-            icon={<Pencil className="h-5 w-5" aria-hidden="true" />}
-            title="Edit default packages"
-            description="Company packages start here as defaults. Change the name, price, speed, or routers for this account."
-          />
-          <PackageAction
-            to={`${packagesTo}#register-package`}
-            icon={<PackagePlus className="h-5 w-5" aria-hidden="true" />}
-            title="Register a new package"
-            description="Add a package with its own price and speed, then attach it to the routers on this account."
-          />
-        </div>
       </section>
 
       {outstandingDue ? (
