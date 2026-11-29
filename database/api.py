@@ -19,7 +19,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, unquote, urlparse, urlunparse
 
 import envfile
 
@@ -777,12 +777,19 @@ def gateway_precheck(cursor):
     return {"ok": all(check["ok"] for check in checks), "checks": checks}
 
 
+# Cloudflare fronts several SMS gateways and bans script clients outright
+# (Error 1010) — every outbound call needs a real browser signature.
+HTTP_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
 SMS_PROVIDERS = ("africastalking", "twilio", "blessedtexts", "custom")
 
 SMS_PROVIDER_ENDPOINTS = {
     "africastalking": "https://api.africastalking.com/version1/messaging",
     "twilio": "https://api.twilio.com",
-    "blessedtexts": "https://sms.blessedtexts.com/api/sms/v1",
+    "blessedtexts": "https://api.blessedtexts.com/api/sms/v1/sendsms",
 }
 
 SMS_PROVIDER_LABELS = {
@@ -986,7 +993,7 @@ def probe_endpoint(endpoint, headers=None, reject_codes=()):
         return {"connected": False, "reason": "The API endpoint must be a public or LAN host."}
     request = urllib.request.Request(
         text,
-        headers={"User-Agent": "isp-centric-connectivity-check/1.0", **(headers or {})},
+        headers={"User-Agent": HTTP_USER_AGENT, **(headers or {})},
     )
     try:
         with urllib.request.urlopen(request, timeout=8) as response:
@@ -1072,9 +1079,9 @@ def probe_communication(channel, row):
                 reject_codes=(400, 401, 403),
             )
         return probe_endpoint(endpoint)
-    result = probe_endpoint(row.get("endpoint"))
+    provider = clean_sms_provider(details.get("provider"), row.get("endpoint"))
+    result = probe_endpoint(sms_send_target(provider, row.get("endpoint")))
     if channel == "sms" and result.get("connected"):
-        provider = clean_sms_provider(details.get("provider"), row.get("endpoint"))
         label = SMS_PROVIDER_LABELS.get(provider, "SMS")
         sender = str(row.get("sender") or "").strip()
         result["reason"] = f"{label} — sender ID {sender}." if sender else f"{label} endpoint answered."
@@ -1200,6 +1207,19 @@ def mikrotik_action_token_hash(raw_token):
     return hashlib.sha256(str(raw_token or "").encode("utf-8")).hexdigest()
 
 
+def sms_send_target(provider, endpoint):
+    """BlessedTexts only accepts the /sendsms route — rows saved against the
+    old preset keep the bare /api/sms/v1 base URL, which the API 404s."""
+    target = str(endpoint or "").strip()
+    if provider != "blessedtexts" or not target:
+        return target
+    parsed = urlparse(target)
+    path = parsed.path.rstrip("/")
+    if not path.endswith("/sendsms"):
+        target = urlunparse(parsed._replace(path=f"{path}/sendsms" if path else "/api/sms/v1/sendsms"))
+    return target
+
+
 def send_sms(row, phone, message):
     """Deliver one SMS through the saved company/ISP SMS gateway settings."""
     import urllib.error
@@ -1249,6 +1269,7 @@ def send_sms(row, phone, message):
                 headers={
                     "Accept": "application/json",
                     "Content-Type": "application/x-www-form-urlencoded",
+                    "User-Agent": HTTP_USER_AGENT,
                     "apiKey": at_key,
                 },
                 method="POST",
@@ -1273,6 +1294,7 @@ def send_sms(row, phone, message):
                     "Authorization": "Basic "
                     + base64.b64encode(f"{account}:{auth}".encode()).decode(),
                     "Content-Type": "application/x-www-form-urlencoded",
+                    "User-Agent": HTTP_USER_AGENT,
                 },
                 method="POST",
             )
@@ -1293,18 +1315,36 @@ def send_sms(row, phone, message):
                 }
             ).encode()
             request = urllib.request.Request(
-                endpoint,
+                sms_send_target(provider, endpoint),
                 data=body,
                 headers={
                     "Accept": "application/json",
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {api_key}",
+                    "User-Agent": HTTP_USER_AGENT,
                 },
                 method="POST",
             )
         with urllib.request.urlopen(request, timeout=20) as response:
             code = response.status
-            response.read(500)
+            payload = response.read(4000)
+        if provider == "blessedtexts":
+            try:
+                report = json.loads(payload.decode("utf-8", errors="replace"))
+            except ValueError:
+                report = None
+            if isinstance(report, list):
+                report = report[0] if report else None
+            if isinstance(report, dict) and str(report.get("status_code") or ""):
+                if str(report.get("status_code")) == "1000":
+                    return {"ok": True, "reason": f"Sent (HTTP {code})."}
+                return {
+                    "ok": False,
+                    "reason": str(
+                        report.get("status_desc")
+                        or f"BlessedTexts error {report.get('status_code')}."
+                    ),
+                }
         if code >= 400:
             return {"ok": False, "reason": f"The SMS API returned HTTP {code}."}
         return {"ok": True, "reason": f"Sent (HTTP {code})."}

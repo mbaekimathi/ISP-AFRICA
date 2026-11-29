@@ -57,7 +57,7 @@ export const SMS_PROVIDERS: {
   {
     id: "blessedtexts",
     label: "BlessedTexts",
-    endpoint: "https://sms.blessedtexts.com/api/sms/v1",
+    endpoint: "https://api.blessedtexts.com/api/sms/v1/sendsms",
   },
   {
     id: "custom",
