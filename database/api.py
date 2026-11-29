@@ -1449,6 +1449,8 @@ UPLINK_RENEWAL_NOTICE_DAYS = 3
 
 
 ISP_CLIENT_NOTIFICATION_TOGGLES = {
+    "accountCreated": "account_created",
+    "technicianAssigned": "technician_assigned",
     "subscriptionEnding": "subscription_ending",
     "subscriptionExpired": "subscription_expired",
     "paymentReceived": "payment_received",
@@ -1494,6 +1496,14 @@ ISP_NOTIFICATION_DEFAULT_MESSAGES = {
 
 
 ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES = {
+    "accountCreated": (
+        "Hi {name}, your {package} account has been created. "
+        "Pay KSh {amount} to activate it: {link}"
+    ),
+    "technicianAssigned": (
+        "Hi {name}, a technician ({technician}) has been assigned to your "
+        "service request and will contact you shortly."
+    ),
     "subscriptionEnding": (
         "Hi {name}, your {package} subscription ends on {expiry}. "
         "Pay now to renew before service stops: {link}"
@@ -2974,6 +2984,8 @@ def ensure_schema():
                 """
                 CREATE TABLE IF NOT EXISTS isp_client_notification_settings (
                   client_id CHAR(36) NOT NULL PRIMARY KEY,
+                  account_created TINYINT NOT NULL DEFAULT 1,
+                  technician_assigned TINYINT NOT NULL DEFAULT 1,
                   subscription_ending TINYINT NOT NULL DEFAULT 1,
                   subscription_expired TINYINT NOT NULL DEFAULT 1,
                   payment_received TINYINT NOT NULL DEFAULT 1,
@@ -2984,11 +2996,12 @@ def ensure_schema():
                 )
                 """
             )
-            cursor.execute("SHOW COLUMNS FROM isp_client_notification_settings LIKE 'maintenance'")
-            if cursor.fetchone() is None:
-                cursor.execute(
-                    "ALTER TABLE isp_client_notification_settings ADD COLUMN maintenance TINYINT NOT NULL DEFAULT 1"
-                )
+            for column in ("account_created", "technician_assigned", "maintenance"):
+                cursor.execute(f"SHOW COLUMNS FROM isp_client_notification_settings LIKE '{column}'")
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE isp_client_notification_settings ADD COLUMN {column} TINYINT NOT NULL DEFAULT 1"
+                    )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS isp_hotspot_notification_settings (
@@ -3057,10 +3070,19 @@ def ensure_schema():
                   website VARCHAR(160) NOT NULL DEFAULT '',
                   address VARCHAR(200) NOT NULL DEFAULT '',
                   logo_data_url MEDIUMTEXT NULL,
+                  cpe_user VARCHAR(64) NOT NULL DEFAULT 'telecomadmin',
+                  cpe_secret VARCHAR(255) NOT NULL DEFAULT '',
                   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
                 )
                 """
             )
+            for column, definition in (
+                ("cpe_user", "cpe_user VARCHAR(64) NOT NULL DEFAULT 'telecomadmin'"),
+                ("cpe_secret", "cpe_secret VARCHAR(255) NOT NULL DEFAULT ''"),
+            ):
+                cursor.execute("SHOW COLUMNS FROM isp_company_settings LIKE %s", (column,))
+                if cursor.fetchone() is None:
+                    cursor.execute(f"ALTER TABLE isp_company_settings ADD COLUMN {definition}")
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS company_adverts (
@@ -3173,6 +3195,8 @@ def ensure_schema():
                 ("claimed_at", "claimed_at TIMESTAMP NULL"),
                 ("submitted_at", "submitted_at TIMESTAMP NULL"),
                 ("completed_at", "completed_at TIMESTAMP NULL"),
+                ("wifi_ssid", "wifi_ssid VARCHAR(64) NOT NULL DEFAULT ''"),
+                ("wifi_password", "wifi_password VARCHAR(64) NOT NULL DEFAULT ''"),
             ):
                 cursor.execute("SHOW COLUMNS FROM isp_onboardings LIKE %s", (column,))
                 if cursor.fetchone() is None:
@@ -3604,6 +3628,8 @@ def public_onboarding(row):
         "serial": row["serial"],
         "pppoeUsername": row["pppoe_username"],
         "pppoePassword": row["pppoe_password"],
+        "wifiName": row["wifi_ssid"],
+        "wifiPassword": row["wifi_password"],
         "status": row["status"],
         "createdAt": str(row["created_at"]),
         "onboardedBy": row["staff_id"],
@@ -3613,6 +3639,60 @@ def public_onboarding(row):
         "faultDetails": row["fault_details"] or "",
         "returnReason": row["return_reason"] or "",
     }
+
+
+def _ticket_notify_recipient(cursor, row):
+    """Who a ticket SMS goes to — fault tickets reach the affected subscriber,
+    onboarding tickets use the captured client details."""
+    if str(row.get("kind") or "") == "fault":
+        cursor.execute(
+            "SELECT first_name, last_name, phone FROM pppoe_subscribers WHERE id = %s AND deleted = 0",
+            (row.get("fault_client_id"),),
+        )
+        sub = cursor.fetchone()
+        if not sub:
+            return None
+        return {
+            "name": f"{sub['first_name'] or ''} {sub['last_name'] or ''}".strip(),
+            "phone": str(sub["phone"] or ""),
+        }
+    return {
+        "name": f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip(),
+        "phone": str(row.get("phone") or ""),
+    }
+
+
+def _notify_ticket_assigned(cursor, row, client_id, technician_id):
+    """Tell the ticket's client a technician picked up or was allocated their job."""
+    import pppoe_notify
+
+    try:
+        cursor.execute(
+            "SELECT first_name, last_name FROM isp_client_employees WHERE id = %s",
+            (technician_id,),
+        )
+        staff = cursor.fetchone()
+        technician = (
+            f"{staff['first_name'] or ''} {staff['last_name'] or ''}".strip() if staff else ""
+        ) or "our technician"
+        recipient = _ticket_notify_recipient(cursor, row)
+        if recipient:
+            pppoe_notify.notify_ticket_client(
+                cursor, client_id, recipient, "technicianAssigned", {"technician": technician}
+            )
+    except Exception as error:
+        print(f"event=ticket-assigned-sms ticket={row.get('id')} error={error}", flush=True)
+
+
+def _notify_ticket_done(cursor, row):
+    """Fault ticket resolved — pay-to-reconnect when the line is still unpaid,
+    otherwise confirm the account is active."""
+    import pppoe_notify
+
+    try:
+        pppoe_notify.notify_ticket_done(cursor, row.get("fault_client_id"))
+    except Exception as error:
+        print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
 
 
 def assert_staff_unique(cursor, client_id, fields, exclude_id=None):
@@ -5830,6 +5910,7 @@ document.getElementById('pay').onclick=async function(){{
                 "UPDATE isp_onboardings SET assigned_to = %s, status = 'onboarding', claimed_at = COALESCE(claimed_at, NOW()) WHERE id = %s",
                 (target_id, row["id"]),
             )
+            _notify_ticket_assigned(cursor, row, session["account_id"], target_id)
         elif action == "activate":
             if session["opened_by"]:
                 cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
@@ -5840,31 +5921,36 @@ document.getElementById('pay').onclick=async function(){{
                 raise ApiError(409, "That ticket is not waiting for activation.")
             if row["kind"] == "onboarding":
                 cursor.execute(
-                    "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s OR phone = %s LIMIT 1",
+                    "SELECT id, pppoe_username FROM pppoe_subscribers WHERE (pppoe_username = %s OR phone = %s) AND deleted = 0 LIMIT 1",
                     (row["pppoe_username"], row["phone"]),
                 )
-                if cursor.fetchone():
+                existing = cursor.fetchone()
+                if existing and str(existing["pppoe_username"]) != str(row["pppoe_username"]):
                     raise ApiError(409, "That PPPoE username or phone number is already registered.")
-                # Same path as the Register form: seals the password, writes the
-                # RADIUS login, and opens the subscription from today.
-                pppoe_store.register_subscriber(
-                    cursor,
-                    row["client_id"],
-                    {
-                        "firstName": row["first_name"],
-                        "lastName": row["last_name"],
-                        "phone": row["phone"],
-                        "email": row["email"],
-                        "buildingName": row["building_name"],
-                        "houseNumber": row["house_number"],
-                        "username": row["pppoe_username"],
-                        "password": row["pppoe_password"],
-                        "routerId": row["router_id"],
-                        "packageId": row["package_id"],
-                        "serial": row["serial"] or "",
-                        "startDate": datetime.now().date().isoformat(),
-                    },
-                )
+                if not existing:
+                    # The technician's submit already provisions the account
+                    # (restricted until paid); this fallback covers tickets
+                    # filed before that step or where it failed.
+                    pppoe_store.register_subscriber(
+                        cursor,
+                        row["client_id"],
+                        {
+                            "firstName": row["first_name"],
+                            "lastName": row["last_name"],
+                            "phone": row["phone"],
+                            "email": row["email"],
+                            "buildingName": row["building_name"],
+                            "houseNumber": row["house_number"],
+                            "username": row["pppoe_username"],
+                            "password": row["pppoe_password"],
+                            "routerId": row["router_id"],
+                            "packageId": row["package_id"],
+                            "serial": row["serial"] or "",
+                            "wifiName": row["wifi_ssid"],
+                            "wifiPassword": row["wifi_password"],
+                            "startDate": datetime.now().date().isoformat(),
+                        },
+                    )
             cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
         elif action == "return":
             if session["opened_by"]:
@@ -5890,11 +5976,13 @@ document.getElementById('pay').onclick=async function(){{
                 "UPDATE isp_onboardings SET status = 'onboarding', assigned_to = %s, claimed_at = NOW() WHERE id = %s",
                 (session["opened_by"], row["id"]),
             )
+            _notify_ticket_assigned(cursor, row, session["account_id"], session["opened_by"])
         else:
             if row["status"] != "onboarding" or row["assigned_to"] != session["opened_by"]:
                 raise ApiError(409, "Pick up the ticket before onboarding it.")
             if row["kind"] == "fault":
                 cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
+                _notify_ticket_done(cursor, row)
                 cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row["id"],))
                 return {"onboarding": public_onboarding(cursor.fetchone())}
             router_id = str(payload.get("routerId", "")).strip()[:36] or None
@@ -5902,6 +5990,8 @@ document.getElementById('pay').onclick=async function(){{
             serial = str(payload.get("serial", "")).strip()[:64]
             pppoe_username = pppoe_service.clean_username(payload.get("pppoeUsername"))[:64]
             pppoe_password = str(payload.get("pppoePassword", ""))[:64]
+            wifi_ssid = str(payload.get("wifiName", "")).strip()[:64]
+            wifi_password = str(payload.get("wifiPassword", ""))[:64]
             if not router_id:
                 raise ApiError(400, "Choose the MikroTik router for this client.")
             cursor.execute(
@@ -5919,12 +6009,47 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """UPDATE isp_onboardings
                    SET router_id = %s, package_id = %s, package_name = %s, serial = %s,
-                       pppoe_username = %s, pppoe_password = %s,
+                       pppoe_username = %s, pppoe_password = %s, wifi_ssid = %s, wifi_password = %s,
                        status = 'pending_activation', submitted_at = NOW(), staff_id = %s
                    WHERE id = %s""",
                 (router_id, package_id, str(payload.get("packageName", "")).strip()[:120],
-                 serial, pppoe_username, pppoe_password, session["opened_by"], row["id"]),
+                 serial, pppoe_username, pppoe_password, wifi_ssid, wifi_password,
+                 session["opened_by"], row["id"]),
             )
+            # Provision the account now (restricted, unpaid): the client gets the
+            # payment link immediately and paying activates them on its own —
+            # the dispatcher's Activate just closes the ticket afterwards.
+            cursor.execute(
+                "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+                (pppoe_username, session["account_id"]),
+            )
+            if not cursor.fetchone():
+                try:
+                    pppoe_store.register_subscriber(
+                        cursor,
+                        session["account_id"],
+                        {
+                            "firstName": row["first_name"],
+                            "lastName": row["last_name"],
+                            "phone": row["phone"],
+                            "email": row["email"],
+                            "buildingName": row["building_name"],
+                            "houseNumber": row["house_number"],
+                            "username": pppoe_username,
+                            "password": pppoe_password,
+                            "routerId": router_id,
+                            "packageId": package_id,
+                            "serial": serial or "",
+                            "wifiName": wifi_ssid,
+                            "wifiPassword": wifi_password,
+                        },
+                    )
+                except Exception:
+                    cursor.execute(
+                        "UPDATE isp_onboardings SET status = 'onboarding', submitted_at = NULL WHERE id = %s",
+                        (row["id"],),
+                    )
+                    raise
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row["id"],))
         return {"onboarding": public_onboarding(cursor.fetchone())}
 
@@ -9336,10 +9461,12 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 INSERT INTO isp_client_notification_settings (
-                  client_id, subscription_ending, subscription_expired, payment_received,
-                  account_activated, account_paused, maintenance
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                  client_id, account_created, technician_assigned, subscription_ending, subscription_expired,
+                  payment_received, account_activated, account_paused, maintenance
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
+                  account_created = VALUES(account_created),
+                  technician_assigned = VALUES(technician_assigned),
                   subscription_ending = VALUES(subscription_ending),
                   subscription_expired = VALUES(subscription_expired),
                   payment_received = VALUES(payment_received),
@@ -9349,6 +9476,8 @@ document.getElementById('pay').onclick=async function(){{
                 """,
                 (
                     client_id,
+                    client_fields["accountCreated"],
+                    client_fields["technicianAssigned"],
                     client_fields["subscriptionEnding"],
                     client_fields["subscriptionExpired"],
                     client_fields["paymentReceived"],

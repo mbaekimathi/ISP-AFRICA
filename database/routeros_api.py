@@ -3399,3 +3399,119 @@ def install_remote_access(
         "cpePort": cpe_port,
         "comment": comment,
     }
+
+
+# Client CPE WiFi reads. Same management path as remote access, but the login
+# is the CPE's own admin user — client routers are MikroTik-only here.
+
+
+def _api_login(sock, reader, username, password):
+    """Log in with the router's own credentials.
+
+    RouterOS >= 6.43 answers a plain =name/=password login directly; older
+    releases return a =ret challenge that needs the MD5 response round.
+    """
+    reply = talk(sock, reader, ["/login", f"=name={username}", f"=password={password}"])
+    for row in reply:
+        challenge = row.get("ret")
+        if challenge:
+            digest = hashlib.md5(b"\x00" + password.encode() + bytes.fromhex(challenge)).hexdigest()
+            talk(sock, reader, ["/login", f"=name={username}", f"=response=00{digest}"])
+            return
+    return
+
+
+def _wifi_legacy(sock, reader):
+    """RouterOS wireless package: /interface wireless + security-profiles."""
+    try:
+        rows = talk(sock, reader, ["/interface wireless print"])
+    except RouterError:
+        return None
+    pick = next((row for row in rows if row.get("disabled") != "true"), None) or (rows[0] if rows else None)
+    if not pick:
+        return None
+    ssid = (pick.get("ssid") or "").strip()
+    if not ssid:
+        return None
+    password = ""
+    profile = (pick.get("security-profile") or "").strip()
+    if profile:
+        try:
+            for row in talk(sock, reader, ["/interface wireless security-profiles print"]):
+                if (row.get("name") or "") != profile:
+                    continue
+                password = (
+                    row.get("wpa2-pre-shared-key")
+                    or row.get("wpa-pre-shared-key")
+                    or row.get("static-key-0")
+                    or ""
+                )
+                break
+        except RouterError:
+            pass
+    return {"ssid": ssid, "password": password}
+
+
+def _wifi_wave2(sock, reader):
+    """wifiwave2 (RouterOS 7.13+): /interface wifi + configuration + security."""
+    try:
+        rows = talk(sock, reader, ["/interface wifi print"])
+    except RouterError:
+        return None
+    pick = next((row for row in rows if row.get("disabled") != "true"), None) or (rows[0] if rows else None)
+    if not pick:
+        return None
+    ssid = (pick.get("configuration.ssid") or pick.get("ssid") or "").strip()
+    config = (pick.get("configuration") or "").strip()
+    security = (pick.get("configuration.security") or pick.get("security") or "").strip()
+    password = (pick.get("configuration.security.passphrase") or pick.get("security.passphrase") or "").strip()
+    try:
+        for row in talk(sock, reader, ["/interface wifi configuration print"]):
+            if config and (row.get("name") or "") != config:
+                continue
+            ssid = ssid or (row.get("ssid") or "").strip()
+            security = security or (row.get("security") or "").strip()
+            break
+    except RouterError:
+        pass
+    if not ssid:
+        return None
+    if not password:
+        try:
+            for row in talk(sock, reader, ["/interface wifi security print"]):
+                if security and (row.get("name") or "") != security:
+                    continue
+                password = (row.get("passphrase") or "").strip()
+                break
+        except RouterError:
+            pass
+    return {"ssid": ssid, "password": password}
+
+
+def read_cpe_wifi(host, username, password, timeout=8, port=API_PORT, opener=None):
+    """Read a client router's WiFi name and passphrase over the RouterOS API.
+
+    MikroTik CPEs only — the router's api service must be enabled and the
+    supplied admin login must work. Read-only: no configuration is changed.
+    """
+    connect = opener or socket.create_connection
+    try:
+        sock = connect((host, port), timeout)
+    except OSError as error:
+        raise RouterError("The management path did not reach the client router.") from error
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        try:
+            _api_login(sock, reader, str(username or "admin"), str(password or ""))
+        except RouterError as error:
+            raise RouterError("The client router refused those admin credentials.") from error
+        found = _wifi_legacy(sock, reader) or _wifi_wave2(sock, reader)
+    finally:
+        sock.close()
+    if not found:
+        raise RouterError(
+            "No WiFi details were found on that router — it may not be a MikroTik, "
+            "have no wireless interface, or be managed by CAPsMAN."
+        )
+    return found

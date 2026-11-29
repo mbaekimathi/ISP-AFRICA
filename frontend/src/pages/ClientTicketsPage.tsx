@@ -35,6 +35,7 @@ type Ticket = {
   packageId: string | null;
   serial: string;
   pppoeUsername: string;
+  wifiName: string;
   status: string;
   assignedTo: string | null;
   kind: string;
@@ -56,7 +57,15 @@ type TicketDraft = {
   pppoePassword: string;
 };
 
-type ServiceDraft = { routerId: string; packageId: string; serial: string; pppoeUsername: string; pppoePassword: string };
+type ServiceDraft = {
+  routerId: string;
+  packageId: string;
+  serial: string;
+  pppoeUsername: string;
+  pppoePassword: string;
+  wifiName: string;
+  wifiPassword: string;
+};
 
 const emptyTicket: TicketDraft = {
   firstName: "",
@@ -69,7 +78,15 @@ const emptyTicket: TicketDraft = {
   pppoeUsername: "",
   pppoePassword: "",
 };
-const emptyService: ServiceDraft = { routerId: "", packageId: "", serial: "", pppoeUsername: "", pppoePassword: "" };
+const emptyService: ServiceDraft = {
+  routerId: "",
+  packageId: "",
+  serial: "",
+  pppoeUsername: "",
+  pppoePassword: "",
+  wifiName: "",
+  wifiPassword: "",
+};
 
 const tabs = [
   { id: "new", label: "New tickets", status: "new" },
@@ -117,6 +134,7 @@ export function ClientTicketsPage() {
   const [usernameEdited, setUsernameEdited] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showServicePassword, setShowServicePassword] = useState(false);
+  const [showWifiPassword, setShowWifiPassword] = useState(false);
 
   useEffect(() => {
     const digits = ticket.phone.replace(/\D/g, "");
@@ -609,6 +627,9 @@ export function ClientTicketsPage() {
                     Assigned to {technicians.find((tech) => tech.id === row.assignedTo)?.name ?? "a technician"}
                   </p>
                 ) : null}
+                {row.kind !== "fault" && row.wifiName ? (
+                  <p className="truncate text-caption text-muted-foreground">WiFi: {row.wifiName}</p>
+                ) : null}
                 {row.returnReason && row.status === "onboarding" ? (
                   <p className="truncate text-caption font-medium text-warning">Returned: {row.returnReason}</p>
                 ) : null}
@@ -733,6 +754,22 @@ export function ClientTicketsPage() {
                       <input id="svc-pass" className="field min-w-0 flex-1" type={showServicePassword ? "text" : "password"} value={service.pppoePassword} onChange={(e) => setService((c) => ({ ...c, pppoePassword: e.target.value }))} />
                       <SecondaryButton type="button" onClick={() => setShowServicePassword((c) => !c)}>{showServicePassword ? "Hide" : "Show"}</SecondaryButton>
                       <SecondaryButton type="button" onClick={() => setService((c) => ({ ...c, pppoePassword: generatePassword() }))}>New</SecondaryButton>
+                    </div>
+                  </FormField>
+                </div>
+              </div>
+              <div className="border-t border-border/80 pt-4">
+                <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">WiFi details</p>
+                <p className="mt-1 text-sm text-muted-foreground">Sent to the client with their account details.</p>
+                <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                  <FormField id="svc-ssid" label="WiFi name (SSID)">
+                    <input id="svc-ssid" className="field" value={service.wifiName} onChange={(e) => setService((c) => ({ ...c, wifiName: e.target.value }))} />
+                  </FormField>
+                  <FormField id="svc-wifi-pass" label="WiFi password">
+                    <div className="flex flex-wrap gap-2">
+                      <input id="svc-wifi-pass" className="field min-w-0 flex-1" type={showWifiPassword ? "text" : "password"} value={service.wifiPassword} onChange={(e) => setService((c) => ({ ...c, wifiPassword: e.target.value }))} />
+                      <SecondaryButton type="button" onClick={() => setShowWifiPassword((c) => !c)}>{showWifiPassword ? "Hide" : "Show"}</SecondaryButton>
+                      <SecondaryButton type="button" onClick={() => setService((c) => ({ ...c, wifiPassword: generatePassword() }))}>New</SecondaryButton>
                     </div>
                   </FormField>
                 </div>

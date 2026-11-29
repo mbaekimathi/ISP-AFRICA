@@ -31,6 +31,10 @@ const SAMPLE: Record<string, string> = {
   isp: "BrightNet ISP",
   link: "https://isp.example.com/api/public/pay/abc123",
   username: "jane.wanjiku",
+  password: "kX7p2qLm",
+  technician: "David Otieno",
+  ssid: "Wanjiku-Home",
+  wifiPassword: "SecurePass123",
 };
 
 export function fillNotificationMessage(template: string, values: Record<string, string> = SAMPLE) {

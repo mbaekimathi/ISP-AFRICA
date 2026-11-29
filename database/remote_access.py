@@ -147,6 +147,13 @@ def _pick_listen_port(used):
     raise RemoteAccessError(503, "No free remote-access port is available right now.")
 
 
+def reserve_listen_port():
+    """A high NAS port outside the live remote-access sessions (dst-nat path)."""
+    with _LOCK:
+        used = {row["listen_port"] for row in _SESSIONS.values() if row.get("listen_port")}
+    return _pick_listen_port(used)
+
+
 def _probe_tcp(host, port, timeout=2.5):
     try:
         with socket.create_connection((host, int(port)), timeout=timeout):

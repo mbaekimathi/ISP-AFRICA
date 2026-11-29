@@ -14,6 +14,8 @@ export type IspMeNotificationKey =
   | "serverUnreachable";
 
 export type IspClientNotificationKey =
+  | "accountCreated"
+  | "technicianAssigned"
   | "subscriptionEnding"
   | "subscriptionExpired"
   | "paymentReceived"
@@ -127,6 +129,26 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
 
 export const clientNotificationEvents: NotificationEventItem<IspClientNotificationKey>[] = [
   {
+    key: "accountCreated",
+    label: "Their account is created",
+    detail:
+      "Message the PPPoE subscriber when a new account is registered, with the payment link that activates it once they pay.",
+    channel: "sms",
+    placeholders: ["name", "package", "username", "password", "amount", "link", "ssid", "wifiPassword"],
+    defaultMessage:
+      "Hi {name}, your {package} account has been created. Pay KSh {amount} to activate it: {link}",
+  },
+  {
+    key: "technicianAssigned",
+    label: "A technician is allocated to their ticket",
+    detail:
+      "Message the client when a technician picks up or is allocated to their onboarding or support ticket.",
+    channel: "sms",
+    placeholders: ["name", "technician"],
+    defaultMessage:
+      "Hi {name}, a technician ({technician}) has been assigned to your service request and will contact you shortly.",
+  },
+  {
     key: "subscriptionEnding",
     label: "Their subscription is ending",
     detail: "Message the PPPoE subscriber a day before their package expires, with a payment link.",
@@ -158,7 +180,7 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     label: "Their account is activated",
     detail: "Welcome the PPPoE subscriber when a new account or package starts.",
     channel: "sms",
-    placeholders: ["name", "package", "expiry"],
+    placeholders: ["name", "package", "expiry", "ssid", "wifiPassword"],
     defaultMessage: "Welcome {name}. Your {package} account is now active until {expiry}.",
   },
   {

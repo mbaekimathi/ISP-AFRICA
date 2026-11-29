@@ -316,6 +316,8 @@ def validate_pppoe_provisioning(payload, context, today=None):
         issue(errors, "serial", "Enter a shorter serial number.")
     elif serial and serial.lower() in {item.lower() for item in context.get("serials", [])}:
         issue(errors, "serial", "That serial number is already registered.")
+    wifi_name = str(payload.get("wifiName") or "").strip()[:64]
+    wifi_password = str(payload.get("wifiPassword") or "")[:64]
     start = parse_day(payload.get("startDate"))
     if start == "invalid":
         issue(errors, "startDate", "Enter a package start date as YYYY-MM-DD, or leave it empty.")
@@ -437,6 +439,8 @@ def validate_pppoe_provisioning(payload, context, today=None):
             "routerId": router["id"],
             "packageId": package["id"],
             "serial": serial,
+            "wifiName": wifi_name,
+            "wifiPassword": wifi_password,
             "staticIp": assigned_ip,
             "linkKind": link_kind,
             "linkLabel": link_label,

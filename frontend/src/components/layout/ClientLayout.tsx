@@ -37,6 +37,7 @@ const settingsLinks = [
   { label: "Packages", to: "/account/settings/isp-package" },
   { label: "Payments", to: "/account/settings/isp-payments" },
   { label: "Communications", to: "/account/settings/isp-communications" },
+  { label: "Remote access", to: "/account/settings/remote-access" },
 ];
 
 const advertsLink = { label: "Adverts", to: "/account/settings/isp-adverts" };

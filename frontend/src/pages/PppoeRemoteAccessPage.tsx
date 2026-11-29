@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { useParams } from "react-router-dom";
-import { ArrowLeft, ExternalLink, MonitorSmartphone } from "lucide-react";
+import { ArrowLeft, ExternalLink, MonitorSmartphone, Wifi } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { FormField } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
@@ -11,7 +11,13 @@ import { clientPage } from "@/lib/accounts";
 import { useAuth } from "@/providers/AuthProvider";
 import type { RemoteAccessSession, RemoteAccessStatus, Subscriber } from "@/pages/PppoeCustomerPage";
 
-const DEFAULT_USER = "admin";
+const FALLBACK_USER = "telecomadmin";
+
+type WifiDetails = {
+  ssid: string;
+  password: string;
+  cpeIp: string;
+};
 
 type SavedAccess = {
   password: string;
@@ -76,6 +82,9 @@ export function PppoeRemoteAccessPage() {
   const [opened, setOpened] = useState(false);
   const [session, setSession] = useState<RemoteAccessSession | null>(null);
   const [error, setError] = useState("");
+  const [wifiBusy, setWifiBusy] = useState(false);
+  const [wifi, setWifi] = useState<WifiDetails | null>(null);
+  const [wifiError, setWifiError] = useState("");
 
   usePageMeta("Remote access — ISP CENTRIC", "Open the client's router page remotely.");
 
@@ -120,15 +129,13 @@ export function PppoeRemoteAccessPage() {
       setError("This client has no router address yet. Wait until their session is online.");
       return;
     }
-    if (!password.trim()) {
-      setError("Enter the router password.");
-      return;
-    }
 
-    try {
-      window.localStorage.setItem(savedAccessKey(subscriberId), JSON.stringify({ password } satisfies SavedAccess));
-    } catch {
-      // Storage unavailable — connecting still works.
+    if (password.trim()) {
+      try {
+        window.localStorage.setItem(savedAccessKey(subscriberId), JSON.stringify({ password } satisfies SavedAccess));
+      } catch {
+        // Storage unavailable — connecting still works.
+      }
     }
 
     setBusy(true);
@@ -137,7 +144,7 @@ export function PppoeRemoteAccessPage() {
         `/api/pppoe/subscribers/${subscriberId}/remote-access`,
         {
           method: "POST",
-          body: JSON.stringify({ password, username: DEFAULT_USER }),
+          body: JSON.stringify({ password, username: cpeUser }),
         },
       );
       setSession(body.remoteAccess);
@@ -156,6 +163,42 @@ export function PppoeRemoteAccessPage() {
     }
   }
 
+  async function fetchWifi() {
+    setWifiError("");
+    setWifi(null);
+    if (!subscriber) return;
+
+    const host = routerHost(subscriber, access);
+    if (!host) {
+      setWifiError("This client has no router address yet. Wait until their session is online.");
+      return;
+    }
+
+    if (password.trim()) {
+      try {
+        window.localStorage.setItem(savedAccessKey(subscriberId), JSON.stringify({ password } satisfies SavedAccess));
+      } catch {
+        // Storage unavailable — fetching still works.
+      }
+    }
+
+    setWifiBusy(true);
+    try {
+      const body = await apiRequest<{ wifiDetails: WifiDetails }>(
+        `/api/pppoe/subscribers/${subscriberId}/wifi-details`,
+        {
+          method: "POST",
+          body: JSON.stringify({ password, username: cpeUser }),
+        },
+      );
+      setWifi(body.wifiDetails);
+    } catch (err: unknown) {
+      setWifiError(err instanceof Error ? err.message : "The WiFi details could not be read.");
+    } finally {
+      setWifiBusy(false);
+    }
+  }
+
   if (!subscriber) {
     if (message) {
       return <div className="page-shell py-8 text-sm text-muted-foreground">{message}</div>;
@@ -167,7 +210,8 @@ export function PppoeRemoteAccessPage() {
   const online = (access?.connection || subscriber.connection) === "online";
   const host = routerHost(subscriber, access);
   const target = host ? `http://${host}` : "";
-  const canOpen = Boolean(host && password.trim() && access?.tunnelStatus === "up");
+  const cpeUser = (access?.cpeUser || FALLBACK_USER).trim() || FALLBACK_USER;
+  const canOpen = Boolean(host && access?.tunnelStatus === "up");
 
   return (
     <div className="page-shell py-8">
@@ -248,11 +292,11 @@ export function PppoeRemoteAccessPage() {
         ) : (
           <p className="mt-3 text-sm text-muted-foreground">
             Target: <span className="font-medium text-foreground">{target}</span> · user{" "}
-            <span className="font-medium text-foreground">{DEFAULT_USER}</span>
+            <span className="font-medium text-foreground">{cpeUser}</span>
           </p>
         )}
         <form className="mt-4 grid gap-3" onSubmit={connect}>
-          <FormField id="remote-password" label="Router password" hint="Remembered on this device. Sent only to open a short-lived tunnel session.">
+          <FormField id="remote-password" label="Router password" hint="Leave blank to use the account's saved router login. Anything typed is remembered on this device.">
             <input
               id="remote-password"
               type="password"
@@ -268,13 +312,41 @@ export function PppoeRemoteAccessPage() {
               {error}
             </p>
           ) : null}
-          <div>
+          <div className="flex flex-wrap items-center gap-2">
             <PrimaryButton type="submit" disabled={!canOpen || busy}>
               <ExternalLink className="h-4 w-4" aria-hidden="true" />
               {busy ? "Opening…" : "Open router page"}
             </PrimaryButton>
+            <SecondaryButton type="button" disabled={!canOpen || busy || wifiBusy} onClick={fetchWifi}>
+              <Wifi className="h-4 w-4" aria-hidden="true" />
+              {wifiBusy ? "Reading WiFi…" : "Fetch WiFi details"}
+            </SecondaryButton>
           </div>
         </form>
+
+        {wifiError ? (
+          <p className="mt-3 text-sm font-medium text-destructive" role="alert">
+            {wifiError}
+          </p>
+        ) : null}
+        {wifi ? (
+          <div className="mt-3 rounded-xl border border-border bg-muted/40 p-4">
+            <p className="text-sm font-semibold text-foreground">WiFi on this router</p>
+            <dl className="mt-2 grid gap-1.5 text-sm">
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-muted-foreground">WiFi name</dt>
+                <dd className="font-medium text-foreground">{wifi.ssid}</dd>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <dt className="text-muted-foreground">WiFi password</dt>
+                <dd className="font-medium text-foreground">{wifi.password || "—"}</dd>
+              </div>
+            </dl>
+            <p className="mt-2 text-caption text-muted-foreground">
+              Saved to this client's record — included in their account WiFi SMS. Only MikroTik client routers answer.
+            </p>
+          </div>
+        ) : null}
       </section>
 
       {opened && session ? (

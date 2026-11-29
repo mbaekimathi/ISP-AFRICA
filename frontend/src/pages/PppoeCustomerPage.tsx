@@ -58,6 +58,7 @@ export type RemoteAccessStatus = {
   cpeIp: string;
   connection: string;
   routerName: string;
+  cpeUser?: string;
   session: RemoteAccessSession | null;
 };
 

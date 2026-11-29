@@ -43,6 +43,7 @@ import { PppoeRemoteAccessPage } from "@/pages/PppoeRemoteAccessPage";
 import { PppoeRegisterPage } from "@/pages/PppoeRegisterPage";
 import { IspAdvertsPage } from "@/pages/IspAdvertsPage";
 import { IspCompanyPage } from "@/pages/IspCompanyPage";
+import { RemoteAccessSettingsPage } from "@/pages/RemoteAccessSettingsPage";
 import { IspThemePage } from "@/pages/IspThemePage";
 import { IspPackagePage } from "@/pages/IspPackagePage";
 import { CommunicationStatusPage } from "@/pages/CommunicationStatusPage";
@@ -119,6 +120,7 @@ const clientPages = (
     <Route path="account/settings/isp-communications/:channel" element={<IspCommunicationsPage />} />
     <Route path="account/settings/isp-notifications" element={<IspNotificationsPage />} />
     <Route path="account/settings/isp-notifications/settings" element={<IspNotificationSettingsPage />} />
+    <Route path="account/settings/remote-access" element={<RemoteAccessSettingsPage />} />
     <Route path="account/settings/isp-adverts" element={<IspAdvertsPage />} />
     <Route path="reviews" element={<ReviewsPage />} />
   </>

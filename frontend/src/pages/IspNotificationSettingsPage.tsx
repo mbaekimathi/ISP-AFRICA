@@ -57,6 +57,8 @@ const meDefaults: NotificationSettings = {
 };
 
 const clientDefaults: ClientNotificationSettings = {
+  accountCreated: true,
+  technicianAssigned: true,
   subscriptionEnding: true,
   subscriptionExpired: true,
   paymentReceived: true,

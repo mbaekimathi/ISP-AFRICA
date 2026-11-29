@@ -17,6 +17,11 @@ import routeros_api
 
 CHECKS = {}
 
+# Fleet default for client router (CPE) admin logins. ISPs override these on
+# the Company settings page; stored per account in isp_company_settings.
+CPE_DEFAULT_USER = "telecomadmin"
+CPE_DEFAULT_PASSWORD = "admintelecom"
+
 
 class PppoeError(Exception):
     def __init__(self, status, message, details=None):
@@ -56,6 +61,8 @@ def ensure_schema(cursor):
           mtu INT NOT NULL DEFAULT 1492,
           status ENUM('pending_activation','active','suspended','expired','disconnected','cancelled') NOT NULL DEFAULT 'pending_activation',
           service ENUM('pppoe','hotspot') NOT NULL DEFAULT 'pppoe',
+          wifi_ssid VARCHAR(64) NOT NULL DEFAULT '',
+          wifi_password VARCHAR(64) NOT NULL DEFAULT '',
           start_date DATE NULL,
           created_by CHAR(36) NOT NULL,
           created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -86,6 +93,8 @@ def ensure_schema(cursor):
         ("link_kind", "link_kind ENUM('retail','wholesale') NOT NULL DEFAULT 'retail'"),
         ("link_label", "link_label VARCHAR(80) NOT NULL DEFAULT ''"),
         ("routed_prefix", "routed_prefix VARCHAR(24) NULL"),
+        ("wifi_ssid", "wifi_ssid VARCHAR(64) NOT NULL DEFAULT ''"),
+        ("wifi_password", "wifi_password VARCHAR(64) NOT NULL DEFAULT ''"),
     ):
         cursor.execute("SHOW COLUMNS FROM pppoe_subscribers LIKE %s", (column,))
         if cursor.fetchone() is None:
@@ -828,9 +837,9 @@ def register_subscriber(cursor, client_id, payload):
             INSERT INTO pppoe_subscribers (
               id, client_id, first_name, last_name, phone, email, building_name, house_number,
               pppoe_username, password_sealed, router_id, package_id, router_serial, static_ip,
-              link_kind, link_label, routed_prefix,
+              link_kind, link_label, routed_prefix, wifi_ssid, wifi_password,
               session_limit, access_interface, mtu, status, start_date, created_by
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 subscriber_id,
@@ -850,6 +859,8 @@ def register_subscriber(cursor, client_id, payload):
                 plan["linkKind"],
                 plan["linkLabel"],
                 plan["routedPrefix"],
+                plan["wifiName"],
+                plan["wifiPassword"],
                 plan["sessionLimit"],
                 plan["accessInterface"],
                 plan["mtu"],
@@ -913,6 +924,17 @@ def register_subscriber(cursor, client_id, payload):
     body["password"] = plan["password"]
     if issued:
         body["radiusSecret"] = issued
+    try:
+        import pppoe_notify
+
+        pppoe_notify.notify_account_created(
+            cursor,
+            subscriber_id,
+            paid=billing == "paid" or net <= 0,
+            extra={"password": plan["password"]},
+        )
+    except Exception as error:
+        print(f"event=pppoe-created-sms sub={subscriber_id} error={error}", flush=True)
     return body
 
 
@@ -1012,6 +1034,8 @@ def public_row(row):
         "packageId": row["package_id"],
         "packageName": row.get("package_name") or "",
         "serial": row.get("router_serial") or "",
+        "wifiName": row.get("wifi_ssid") or "",
+        "wifiPassword": row.get("wifi_password") or "",
         "linkKind": row.get("package_link_kind") or row.get("link_kind") or "retail",
         "linkLabel": row.get("link_label") or "",
         "routedPrefix": row.get("routed_prefix") or "",
@@ -1259,6 +1283,55 @@ def remote_access_target(cursor, row):
     }
 
 
+def remote_access_credentials(cursor, client_id):
+    """Saved CPE admin login for this ISP account, with the fleet defaults."""
+    try:
+        cursor.execute(
+            "SELECT cpe_user, cpe_secret FROM isp_company_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        saved = cursor.fetchone() or {}
+    except Exception:
+        saved = {}
+    password = ""
+    if saved.get("cpe_secret"):
+        try:
+            password = routeros_api.open_password(saved["cpe_secret"])
+        except routeros_api.RouterError:
+            password = ""
+    return {
+        "cpeUser": (saved.get("cpe_user") or "").strip() or CPE_DEFAULT_USER,
+        "cpePassword": password or CPE_DEFAULT_PASSWORD,
+    }
+
+
+def save_remote_access_credentials(cursor, client_id, payload):
+    user = str((payload or {}).get("cpeUser") or "").strip()[:64] or CPE_DEFAULT_USER
+    password = str((payload or {}).get("cpePassword") or "")[:64] or CPE_DEFAULT_PASSWORD
+    try:
+        sealed = routeros_api.seal_password(password)
+    except routeros_api.RouterError as error:
+        raise PppoeError(400, str(error)) from error
+    cursor.execute(
+        """
+        INSERT INTO isp_company_settings (client_id, company_name, cpe_user, cpe_secret)
+        VALUES (%s, '', %s, %s)
+        ON DUPLICATE KEY UPDATE cpe_user = VALUES(cpe_user), cpe_secret = VALUES(cpe_secret)
+        """,
+        (client_id, user, sealed),
+    )
+    return {"credentials": remote_access_credentials(cursor, client_id)}
+
+
+def cpe_credentials(cursor, client_id, payload):
+    """CPE admin login: an explicit entry wins, then the ISP's saved account
+    credentials (isp_company_settings), then the fleet defaults."""
+    user = str((payload or {}).get("username") or "").strip()[:64]
+    password = str((payload or {}).get("password") or "")
+    saved = remote_access_credentials(cursor, client_id)
+    return user or saved["cpeUser"], password or saved["cpePassword"]
+
+
 def remote_access_status(cursor, client_id, subscriber_id):
     """Tunnel + CPE readiness for the remote-access page (no live CPE probe)."""
     row = require_owned(cursor, client_id, subscriber_id)
@@ -1293,6 +1366,7 @@ def remote_access_status(cursor, client_id, subscriber_id):
         "cpeIp": cpe_ip,
         "connection": connection,
         "routerName": row.get("router_name") or "",
+        "cpeUser": cpe_credentials(cursor, client_id, {})[0],
         "session": session,
     }
 
@@ -1310,6 +1384,7 @@ def open_remote_access(cursor, client_id, subscriber_id, payload):
         api_password = routeros_api.open_password(target["apiSecret"]) if target["apiSecret"] else ""
     except routeros_api.RouterError as error:
         raise PppoeError(503, str(error)) from error
+    cpe_user, cpe_password = cpe_credentials(cursor, client_id, payload)
     try:
         session = remote_access.open_session(
             client_id=client_id,
@@ -1317,8 +1392,8 @@ def open_remote_access(cursor, client_id, subscriber_id, payload):
             tunnel_ip=target["tunnelIp"],
             api_password=api_password,
             cpe_ip=target["cpeIp"],
-            cpe_user=str(payload.get("username") or "admin"),
-            cpe_password=str(payload.get("password") or ""),
+            cpe_user=cpe_user,
+            cpe_password=cpe_password,
             cpe_port=int(payload.get("port") or 80),
         )
     except remote_access.RemoteAccessError as error:
@@ -1327,6 +1402,164 @@ def open_remote_access(cursor, client_id, subscriber_id, payload):
         raise PppoeError(400, "Enter a valid CPE web port.") from error
     log_event(cursor, client_id, subscriber_id, client_id, "remote-access", target["cpeIp"])
     return {"remoteAccess": session}
+
+
+def fetch_subscriber_wifi(cursor, client_id, subscriber_id, payload):
+    """Read the client router's WiFi name/password and store them on the record.
+
+    MikroTik CPEs only — the router's api service must be enabled and the CPE
+    admin login supplied by staff must work. Uses the same temporary management
+    path as remote access (WG /32 or dst-nat), pointed at the RouterOS API port.
+    """
+    row = require_owned(cursor, client_id, subscriber_id)
+    target = remote_access_target(cursor, row)
+    if not target["cpeIp"]:
+        raise PppoeError(400, "This client has no router address yet. Wait until their session is online.")
+    if not target["tunnelIp"]:
+        raise PppoeError(400, "This client is not on a MikroTik with a management tunnel.")
+    if target["tunnelStatus"] != "up":
+        raise PppoeError(503, "The management tunnel to this client's MikroTik is down.")
+    cpe_user, cpe_password = cpe_credentials(cursor, client_id, payload)
+    try:
+        api_password = routeros_api.open_password(target["apiSecret"]) if target["apiSecret"] else ""
+    except routeros_api.RouterError as error:
+        raise PppoeError(503, str(error)) from error
+
+    import wg_host
+
+    nas = target["tunnelIp"]
+    cpe = target["cpeIp"]
+    comment = routeros_api.remote_access_comment(secrets.token_hex(6))
+    direct = wg_host.add_temporary_host(nas, cpe)
+    listen_port = None if direct else remote_access.reserve_listen_port()
+    api_host, api_port = (cpe, routeros_api.API_PORT) if direct else (nas, listen_port)
+    try:
+        # Same scoped rules remote access installs — masquerade + forward
+        # accepts always; dst-nat only when the hosted path needs it.
+        routeros_api.install_remote_access(
+            nas,
+            api_password,
+            cpe,
+            listen_port,
+            comment,
+            cpe_port=routeros_api.API_PORT,
+            server_ip=wg_host.HOST_IP,
+        )
+        try:
+            found = routeros_api.read_cpe_wifi(api_host, cpe_user, cpe_password, port=api_port)
+        except routeros_api.RouterError as error:
+            raise PppoeError(502, str(error)) from error
+    finally:
+        try:
+            routeros_api.clear_remote_access(nas, api_password, comment)
+        except routeros_api.RouterError:
+            pass
+        if direct:
+            wg_host.remove_temporary_host(nas, cpe)
+
+    begin(cursor)
+    try:
+        cursor.execute(
+            "UPDATE pppoe_subscribers SET wifi_ssid = %s, wifi_password = %s WHERE id = %s",
+            (found["ssid"][:64], (found.get("password") or "")[:64], row["id"]),
+        )
+        log_event(cursor, client_id, subscriber_id, client_id, "wifi-fetch", cpe)
+        finish(cursor)
+    except Exception:
+        abort(cursor)
+        raise
+    return {"wifiDetails": {"ssid": found["ssid"], "password": found.get("password") or "", "cpeIp": cpe}}
+
+
+def remote_access_clients(cursor, client_id):
+    """Every PPPoE client's router reachability through the management tunnel."""
+    cursor.execute(
+        """
+        SELECT s.id, s.first_name, s.last_name, s.phone, s.pppoe_username, s.static_ip,
+               d.name AS router_name, d.tunnel_ip, d.tunnel_status
+        FROM pppoe_subscribers s
+        LEFT JOIN isp_mikrotik_devices d ON d.id = s.router_id
+        WHERE s.client_id = %s AND s.deleted = 0 AND s.service = 'pppoe'
+        ORDER BY s.first_name, s.last_name
+        """,
+        (client_id,),
+    )
+    rows = cursor.fetchall()
+    sessions = {}
+    if rows:
+        marks = ", ".join(["%s"] * len(rows))
+        cursor.execute(
+            f"SELECT username, framedipaddress, nasipaddress FROM radacct WHERE acctstoptime IS NULL AND username IN ({marks})",
+            [row["pppoe_username"] for row in rows],
+        )
+        for session in cursor.fetchall():
+            sessions[session["username"]] = session
+    cursor.execute(
+        "SELECT tunnel_ip, name, tunnel_status FROM isp_mikrotik_devices WHERE client_id = %s",
+        (client_id,),
+    )
+    devices = {row["tunnel_ip"]: row for row in cursor.fetchall() if row.get("tunnel_ip")}
+    clients = []
+    for row in rows:
+        session = sessions.get(row["pppoe_username"])
+        nas_ip = ((session or {}).get("nasipaddress") or row.get("tunnel_ip") or "").strip()
+        device = devices.get(nas_ip) or {}
+        tunnel_ip = (device.get("tunnel_ip") or row.get("tunnel_ip") or "").strip()
+        tunnel_status = (device.get("tunnel_status") or row.get("tunnel_status") or "unknown").strip()
+        cpe_ip = ((session or {}).get("framedipaddress") or row.get("static_ip") or "").strip()
+        online = session is not None
+        if not tunnel_ip:
+            state, label = "no-tunnel", "No management tunnel"
+        elif tunnel_status != "up":
+            state, label = "tunnel-down", "Tunnel down"
+        elif not cpe_ip:
+            state, label = "no-address", "No router IP"
+        elif not online:
+            state, label = "client-offline", "Client offline"
+        else:
+            state, label = "ready", "Ready"
+        clients.append(
+            {
+                "id": row["id"],
+                "name": f"{row['first_name']} {row['last_name']}".strip(),
+                "username": row["pppoe_username"],
+                "phone": row.get("phone") or "",
+                "cpeIp": cpe_ip,
+                "routerName": row.get("router_name") or device.get("name") or "",
+                "tunnelStatus": tunnel_status,
+                "connection": "online" if online else "offline",
+                "state": state,
+                "label": label,
+                "ready": state == "ready",
+            }
+        )
+    return {"clients": clients}
+
+
+def remote_access_test(cursor, client_id, subscriber_id):
+    """Live NAS-side probe for one client router: PPP session, ping, web UI."""
+    row = require_owned(cursor, client_id, subscriber_id)
+    target = remote_access_target(cursor, row)
+    if not target["cpeIp"]:
+        raise PppoeError(400, "This client has no router address yet. Wait until their session is online.")
+    if not target["tunnelIp"]:
+        raise PppoeError(400, "This client is not on a MikroTik with a management tunnel.")
+    if target["tunnelStatus"] != "up":
+        raise PppoeError(503, "The management tunnel to this client's MikroTik is down.")
+    try:
+        api_password = routeros_api.open_password(target["apiSecret"]) if target["apiSecret"] else ""
+        diag = routeros_api.diagnose_cpe_web(target["tunnelIp"], api_password, target["cpeIp"], cpe_port=80)
+    except routeros_api.RouterError as error:
+        raise PppoeError(502, str(error)) from error
+    if diag["webOk"]:
+        label = "Router page answers"
+    elif diag["pingOk"]:
+        label = "Router answers ping"
+    elif diag["pppActive"]:
+        label = "Session live, router not answering"
+    else:
+        label = "Not reachable"
+    return {"test": {**diag, "accessible": bool(diag["webOk"] or diag["pingOk"]), "label": label}}
 
 
 def subscriber_detail(cursor, client_id, subscriber_id):
@@ -2558,6 +2791,12 @@ def renew(cursor, client_id, subscriber_id, payload):
     except Exception as error:
         abort(cursor)
         raise PppoeError(400, "Renewal was not saved.") from error
+    try:
+        import pppoe_notify
+
+        pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing)
+    except Exception as error:
+        print(f"event=pppoe-payment-sms sub={subscriber_id} error={error}", flush=True)
     body = subscriber_detail(cursor, client_id, subscriber_id)
     body["coa"] = "unchanged" if was_surfing else coa_for(cursor, row, row["pppoe_username"])
     body["daysPurchased"] = days
@@ -2844,6 +3083,7 @@ IMPORT_FIELDS = {
     "price", "initialPayment", "discount", "discountReason", "graceDays",
     "sessionLimit", "staticIp", "accessInterface", "mtu", "autoRenew",
     "authMethod", "mpesaReference", "routerId", "packageId",
+    "wifiName", "wifiPassword",
 }
 
 
@@ -4936,6 +5176,12 @@ def dispatch(cursor, method, path, payload, token, query):
         return {"result": transfer_subscribers(cursor, client_id, payload)}, None
     if path == "/api/pppoe/import" and method == "POST":
         return {"result": import_subscribers(cursor, client_id, payload)}, None
+    if path == "/api/pppoe/remote-access-settings" and method == "GET":
+        return {"credentials": remote_access_credentials(cursor, client_id)}, None
+    if path == "/api/pppoe/remote-access-settings" and method == "POST":
+        return save_remote_access_credentials(cursor, client_id, payload or {}), None
+    if path == "/api/pppoe/remote-access/clients" and method == "GET":
+        return remote_access_clients(cursor, client_id), None
     prefix = "/api/pppoe/subscribers/"
     if not path.startswith(prefix):
         return None
@@ -4974,6 +5220,10 @@ def dispatch(cursor, method, path, payload, token, query):
         return None
     if action == "remote-access":
         return open_remote_access(cursor, client_id, subscriber_id, payload or {}), None
+    if action == "wifi-details":
+        return fetch_subscriber_wifi(cursor, client_id, subscriber_id, payload or {}), None
+    if action == "remote-access-test":
+        return remote_access_test(cursor, client_id, subscriber_id), None
     actions = {
         "renew": lambda: renew(cursor, client_id, subscriber_id, payload),
         "suspend": lambda: set_status(cursor, client_id, subscriber_id, "suspended", "suspended", str(payload.get("reason") or "Suspended."), False),

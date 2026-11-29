@@ -7,6 +7,9 @@ import gateway_store
 
 
 NOTIFY_SUBJECTS = {
+    "accountCreated": "Account created",
+    "accountActivated": "Account activated",
+    "technicianAssigned": "Technician assigned",
     "subscriptionEnding": "Subscription ending",
     "subscriptionExpired": "Subscription expired",
     "stkPushed": "Payment prompt",
@@ -92,6 +95,8 @@ def subscriber_message_values(cursor, row, extra=None):
         "link": link or "your provider",
         "username": str(row.get("pppoe_username") or "").strip(),
         "router": str(row.get("router_name") or "").strip() or "your router",
+        "ssid": str(row.get("wifi_ssid") or "").strip(),
+        "wifiPassword": str(row.get("wifi_password") or "").strip(),
     }
     if extra:
         values.update(extra)
@@ -114,22 +119,41 @@ def send_client_sms(cursor, client_id, phone, message, subject="Client notificat
     return result
 
 
+def subscriber_message(cursor, row, event_key, extra=None):
+    """Rendered client message for an event, or '' when the toggle is off."""
+    client_id = str(row.get("client_id") or "")
+    if not client_id or not client_pref_enabled(cursor, client_id, event_key):
+        return ""
+    import api as api_mod
+
+    template = resolve_client_message(cursor, client_id, event_key)
+    if not template:
+        return ""
+    return api_mod.fill_notification_message(template, subscriber_message_values(cursor, row, extra)).strip()
+
+
+def append_wifi_details(message, row):
+    """Tack the client's WiFi credentials onto account messages that didn't
+    already place them — ISPs can position them via {ssid}/{wifiPassword}."""
+    ssid = str(row.get("wifi_ssid") or "").strip()
+    if not ssid or ssid in message:
+        return message
+    password = str(row.get("wifi_password") or "").strip()
+    suffix = f"WiFi name: {ssid}" + (f" Password: {password}" if password else "")
+    return f"{message} {suffix}".strip()
+
+
 def notify_subscriber(cursor, row, event_key, extra=None):
     """Send one client-notification SMS when the toggle is on."""
     client_id = str(row.get("client_id") or "")
     phone = str(row.get("phone") or "").strip()
     if not client_id or not phone:
         return False
-    if not client_pref_enabled(cursor, client_id, event_key):
-        return False
-    import api as api_mod
-
-    template = resolve_client_message(cursor, client_id, event_key)
-    if not template:
-        return False
-    message = api_mod.fill_notification_message(template, subscriber_message_values(cursor, row, extra)).strip()
+    message = subscriber_message(cursor, row, event_key, extra)
     if not message:
         return False
+    if event_key in ("accountCreated", "accountActivated"):
+        message = append_wifi_details(message, row)
     result = send_client_sms(
         cursor, client_id, phone, message,
         subject=NOTIFY_SUBJECTS.get(event_key, "Client notification"),
@@ -158,11 +182,73 @@ def notify_stk_pushed(cursor, row, amount):
     return bool(send_client_sms(cursor, client_id, phone, message, subject="Payment prompt").get("ok"))
 
 
+def notify_account_created(cursor, subscriber_id, paid=False, extra=None):
+    """Welcome SMS on registration — the unpaid case carries the payment link
+    that activates the account on first payment; an already-paid or free
+    account gets the activation welcome instead."""
+    row = _subscriber_billing_row(cursor, subscriber_id)
+    if not row:
+        return False
+    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated", extra)
+
+
+def notify_ticket_client(cursor, client_id, recipient, event_key, extra=None):
+    """SMS for ticket events — the ticket's client may not be a subscriber yet."""
+    phone = str((recipient or {}).get("phone") or "").strip()
+    if not client_id or not phone:
+        return False
+    if not client_pref_enabled(cursor, client_id, event_key):
+        return False
+    import api as api_mod
+
+    template = resolve_client_message(cursor, client_id, event_key)
+    if not template:
+        return False
+    values = {"name": str((recipient or {}).get("name") or "").strip() or "customer"}
+    if extra:
+        values.update(extra)
+    message = api_mod.fill_notification_message(template, values).strip()
+    if not message:
+        return False
+    result = send_client_sms(
+        cursor, client_id, phone, message,
+        subject=NOTIFY_SUBJECTS.get(event_key, "Client notification"),
+    )
+    return bool(result.get("ok"))
+
+
+def notify_ticket_done(cursor, subscriber_id):
+    """Fault/support ticket resolved — a pay-to-reconnect prompt when the line
+    still cannot surf, otherwise confirmation that the account is active."""
+    import pppoe_store
+
+    row = _subscriber_billing_row(cursor, subscriber_id)
+    if not row:
+        return False
+    can_surf = pppoe_store.subscription_can_surf(row, date.today())
+    return notify_subscriber(cursor, row, "accountActivated" if can_surf else "subscriptionExpired")
+
+
+def notify_payment_credited(cursor, subscriber_id, amount, was_surfing):
+    """Post-payment SMS — the activation welcome when the line could not surf
+    before the payment, a receipt with the new expiry otherwise."""
+    row = _subscriber_billing_row(cursor, subscriber_id)
+    if not row:
+        return False
+    try:
+        extra = {"amount": format(Decimal(amount or 0), ".2f")}
+    except Exception:
+        extra = {"amount": str(amount or "0.00")}
+    return notify_subscriber(cursor, row, "paymentReceived" if was_surfing else "accountActivated", extra)
+
+
 def _subscriber_billing_row(cursor, subscriber_id):
     cursor.execute(
         """
         SELECT s.id, s.client_id, s.first_name, s.last_name, s.phone, s.pppoe_username, s.status,
-               s.pay_token, sub.expiry_date, sub.price, sub.ending_notice_on, sub.expired_notice_on,
+               s.pay_token, s.wifi_ssid, s.wifi_password,
+               sub.expiry_date, sub.price, sub.billing_status,
+               sub.ending_notice_on, sub.expired_notice_on,
                p.name AS package_name, d.name AS router_name
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
