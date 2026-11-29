@@ -3,6 +3,7 @@ import { ClientLayout } from "@/components/layout/ClientLayout";
 import { EmployeeLayout } from "@/components/layout/EmployeeLayout";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { CompanyAdvertsPage } from "@/pages/employee/CompanyAdvertsPage";
+import { CompanyCommunicationStatusPage } from "@/pages/employee/CompanyCommunicationStatusPage";
 import { CompanyCommunicationsPage } from "@/pages/employee/CompanyCommunicationsPage";
 import { CompanyHrPage } from "@/pages/employee/CompanyHrPage";
 import { CompanyNotificationsPage } from "@/pages/employee/CompanyNotificationsPage";
@@ -44,6 +45,7 @@ import { IspAdvertsPage } from "@/pages/IspAdvertsPage";
 import { IspCompanyPage } from "@/pages/IspCompanyPage";
 import { IspThemePage } from "@/pages/IspThemePage";
 import { IspPackagePage } from "@/pages/IspPackagePage";
+import { CommunicationStatusPage } from "@/pages/CommunicationStatusPage";
 import { IspCommunicationsPage } from "@/pages/IspCommunicationsPage";
 import { IspNotificationsPage } from "@/pages/IspNotificationsPage";
 import { IspNotificationSettingsPage } from "@/pages/IspNotificationSettingsPage";
@@ -113,7 +115,7 @@ const clientPages = (
     <Route path="account/settings/isp-company/theme" element={<IspThemePage />} />
     <Route path="account/settings/isp-package" element={<IspPackagePage />} />
     <Route path="account/settings/isp-payments" element={<IspPaymentsPage />} />
-    <Route path="account/settings/isp-communications" element={<Navigate to="sms" replace />} />
+    <Route path="account/settings/isp-communications" element={<CommunicationStatusPage />} />
     <Route path="account/settings/isp-communications/:channel" element={<IspCommunicationsPage />} />
     <Route path="account/settings/isp-notifications" element={<IspNotificationsPage />} />
     <Route path="account/settings/isp-notifications/settings" element={<IspNotificationSettingsPage />} />
@@ -197,7 +199,7 @@ export function App() {
             <Route path="/:role/:code/company-settings/billings" element={<SectionPage title="COMPANY BILLINGS" />} />
             <Route path="/:role/:code/company-settings/billings/gateway" element={<CompanyGatewayPage />} />
             <Route path="/:role/:code/company-settings/billings/gateway/charges" element={<CompanyGatewayControlsPage />} />
-            <Route path="/:role/:code/company-settings/communications" element={<Navigate to="sms" replace />} />
+            <Route path="/:role/:code/company-settings/communications" element={<CompanyCommunicationStatusPage />} />
             <Route path="/:role/:code/company-settings/communications/:channel" element={<CompanyCommunicationsPage />} />
             <Route path="/:role/:code/company-settings/adverts" element={<CompanyAdvertsPage />} />
             <Route path="/:role/:code/company-settings/notifications" element={<CompanyNotificationsPage />} />
@@ -223,7 +225,7 @@ export function App() {
             <Route path="company-settings/billings" element={<SectionPage title="COMPANY BILLINGS" />} />
             <Route path="company-settings/billings/gateway" element={<CompanyGatewayPage />} />
             <Route path="company-settings/billings/gateway/charges" element={<CompanyGatewayControlsPage />} />
-            <Route path="company-settings/communications" element={<Navigate to="sms" replace />} />
+            <Route path="company-settings/communications" element={<CompanyCommunicationStatusPage />} />
             <Route path="company-settings/communications/:channel" element={<CompanyCommunicationsPage />} />
             <Route path="company-settings/adverts" element={<CompanyAdvertsPage />} />
             <Route path="company-settings/notifications" element={<CompanyNotificationsPage />} />

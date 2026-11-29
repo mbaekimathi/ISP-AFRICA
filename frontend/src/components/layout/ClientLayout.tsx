@@ -55,6 +55,7 @@ const notificationLinks = [
 ];
 
 const communicationsLinks = [
+  { label: "Status", to: "/account/settings/isp-communications" },
   { label: "SMS", to: "/account/settings/isp-communications/sms" },
   { label: "WhatsApp", to: "/account/settings/isp-communications/whatsapp" },
   { label: "Email", to: "/account/settings/isp-communications/email" },

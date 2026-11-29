@@ -1322,6 +1322,33 @@ def send_sms(row, phone, message):
         return {"ok": False, "reason": f"The SMS API could not be reached: {getattr(error, 'reason', error)}."}
 
 
+def log_communication_dispatch(cursor, client_id, channel, source, recipient, subject, detail, outcome):
+    """Best-effort audit row for one SMS/WhatsApp/email send — powers the
+    communication status page; a logging failure never blocks the send."""
+    outcome = outcome or {}
+    try:
+        cursor.execute(
+            """
+            INSERT INTO isp_communication_dispatches
+              (id, client_id, channel, source, recipient, subject, detail, ok, reason)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                str(uuid.uuid4()),
+                client_id,
+                channel,
+                str(source or "own")[:8],
+                str(recipient or "")[:160],
+                str(subject or "")[:200],
+                str(detail or "")[:300],
+                1 if outcome.get("ok") else 0,
+                str(outcome.get("reason") or "")[:400],
+            ),
+        )
+    except Exception:
+        pass
+
+
 def vapid_keys(cursor):
     """The company's Web Push identity — generated once, then reused so
     subscriptions keep working across restarts."""
@@ -2854,6 +2881,23 @@ def ensure_schema():
                   channel ENUM('sms', 'whatsapp', 'email') NOT NULL,
                   mode ENUM('own', 'company') NOT NULL,
                   PRIMARY KEY (client_id, channel)
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS isp_communication_dispatches (
+                  id CHAR(36) NOT NULL PRIMARY KEY,
+                  client_id CHAR(36) NOT NULL,
+                  channel ENUM('sms', 'whatsapp', 'email') NOT NULL,
+                  source VARCHAR(8) NOT NULL DEFAULT 'own',
+                  recipient VARCHAR(160) NOT NULL DEFAULT '',
+                  subject VARCHAR(200) NOT NULL DEFAULT '',
+                  detail VARCHAR(300) NOT NULL DEFAULT '',
+                  ok TINYINT NOT NULL DEFAULT 0,
+                  reason VARCHAR(400) NOT NULL DEFAULT '',
+                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  KEY idx_isp_dispatch_client (client_id, created_at)
                 )
                 """
             )
@@ -4860,6 +4904,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.company_gateway(cursor, method, path, payload, query, token), None
         if method == "GET" and path == "/api/employee/company/communications":
             return self.read_company_communications(cursor, token.get("isp_employee_session")), None
+        if method == "GET" and path == "/api/employee/company/communications/status":
+            return self.company_communication_status(cursor, token.get("isp_employee_session")), None
         if method == "POST" and path == "/api/employee/company/communications":
             return self.save_company_communication(cursor, payload, token.get("isp_employee_session")), None
         if method == "POST" and path == "/api/employee/company/communications/test":
@@ -5098,6 +5144,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.isp_gateway(cursor, method, path, payload, query, token), None
         if method == "GET" and path == "/api/communications":
             return self.read_communications(cursor, token.get("isp_client_session")), None
+        if method == "GET" and path == "/api/communications/status":
+            return self.communication_status(cursor, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/communications":
             return self.save_communication(cursor, payload, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/communications/test":
@@ -7369,7 +7417,7 @@ document.getElementById('pay').onclick=async function(){{
         owner = cursor.fetchone()
         if not owner or not str(owner.get("email") or "").strip():
             raise ApiError(400, "Add an email address on the ISP account before confirming router changes.")
-        _, mail = load_active_email(cursor, client_id)
+        mail_mode, mail = load_active_email(cursor, client_id)
         if not mail:
             raise ApiError(
                 400,
@@ -7456,6 +7504,9 @@ document.getElementById('pay').onclick=async function(){{
   <p style="font-size:13px;color:#64748b">If you did not request this, ignore the email — nothing changes until you confirm.</p>
 </body></html>"""
         delivered = send_email(mail, notify_email, subject, text_body, html_body)
+        log_communication_dispatch(
+            cursor, client_id, "email", mail_mode, notify_email, subject, text_body, delivered
+        )
         if not delivered.get("ok"):
             cursor.execute(
                 "UPDATE isp_mikrotik_action_confirms SET status = 'cancelled' WHERE id = %s",
@@ -7662,7 +7713,7 @@ document.getElementById('pay').onclick=async function(){{
         owner = cursor.fetchone()
         if not owner or not str(owner.get("email") or "").strip():
             raise ApiError(400, "Add an email address on the ISP account before resetting billing records.")
-        _, mail = load_active_email(cursor, client_id)
+        mail_mode, mail = load_active_email(cursor, client_id)
         if not mail:
             raise ApiError(
                 400,
@@ -7742,6 +7793,9 @@ document.getElementById('pay').onclick=async function(){{
   <p style="font-size:13px;color:#64748b">If you did not request this, ignore the email — nothing is deleted until you confirm.</p>
 </body></html>"""
         delivered = send_email(mail, notify_email, subject, text_body, html_body)
+        log_communication_dispatch(
+            cursor, client_id, "email", mail_mode, notify_email, subject, text_body, delivered
+        )
         if not delivered.get("ok"):
             cursor.execute(
                 "UPDATE isp_billing_reset_confirms SET status = 'cancelled' WHERE id = %s",
@@ -8935,6 +8989,35 @@ document.getElementById('pay').onclick=async function(){{
         # server an unauthenticated network-reachability oracle.
         return probe_communication(channel, row)
 
+    def communication_status(self, cursor, token):
+        client_id = self.require_communication_client(cursor, token)
+        channels = self.read_communications(cursor, token)
+        cursor.execute(
+            """
+            SELECT id, channel, source, recipient, subject, detail, ok, reason, created_at
+            FROM isp_communication_dispatches
+            WHERE client_id = %s
+            ORDER BY created_at DESC
+            LIMIT 100
+            """,
+            (client_id,),
+        )
+        dispatches = [
+            {
+                "id": row["id"],
+                "channel": row["channel"],
+                "source": row["source"],
+                "recipient": row["recipient"],
+                "subject": row["subject"],
+                "detail": row["detail"],
+                "ok": bool(row["ok"]),
+                "reason": row["reason"],
+                "at": stamp(row["created_at"]),
+            }
+            for row in cursor.fetchall()
+        ]
+        return {"channels": channels, "dispatches": dispatches}
+
     def require_advert_client(self, cursor, token):
         client_id = session_account_id(cursor, token, "client")
         if not client_id:
@@ -9377,6 +9460,10 @@ document.getElementById('pay').onclick=async function(){{
         failed = 0
         for row in targets:
             outcome = send_sms(sms, row["phone"], message)
+            log_communication_dispatch(
+                cursor, client_id, "sms", mode, row["phone"],
+                f"Client message · {row['name']}", message, outcome,
+            )
             ok = bool(outcome.get("ok"))
             if ok:
                 sent += 1
@@ -10362,6 +10449,37 @@ document.getElementById('pay').onclick=async function(){{
             raise ApiError(400, "Choose the SMS, WhatsApp, or email API.")
         row = self.company_communication_rows(cursor).get(channel)
         return probe_communication(channel, row)
+
+    def company_communication_status(self, cursor, token):
+        self.require_company_employee(cursor, token, "company communications")
+        channels = self.read_company_communications(cursor, token)
+        cursor.execute(
+            """
+            SELECT d.id, d.channel, d.source, d.recipient, d.subject, d.detail, d.ok, d.reason,
+                   d.created_at, c.first_name, c.last_name
+            FROM isp_communication_dispatches d
+            LEFT JOIN isp_clients c ON c.id = d.client_id
+            WHERE d.source = 'company'
+            ORDER BY d.created_at DESC
+            LIMIT 100
+            """,
+        )
+        dispatches = [
+            {
+                "id": row["id"],
+                "channel": row["channel"],
+                "source": row["source"],
+                "recipient": row["recipient"],
+                "subject": row["subject"],
+                "detail": row["detail"],
+                "ok": bool(row["ok"]),
+                "reason": row["reason"],
+                "at": stamp(row["created_at"]),
+                "client": f"{row['first_name'] or ''} {row['last_name'] or ''}".strip(),
+            }
+            for row in cursor.fetchall()
+        ]
+        return {"channels": channels, "dispatches": dispatches}
 
     def company_profile_row(self, cursor):
         cursor.execute(

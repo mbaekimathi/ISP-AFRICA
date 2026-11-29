@@ -1797,7 +1797,7 @@ def notify_hotspot_payment_received(cursor, pending, vouchers):
         import api as api_mod
     except Exception:
         return False
-    _mode, sms = api_mod.load_active_sms(cursor, client_id)
+    mode, sms = api_mod.load_active_sms(cursor, client_id)
     if not sms:
         return False
     details = api_mod.communication_details(sms.get("details"))
@@ -1810,7 +1810,11 @@ def notify_hotspot_payment_received(cursor, pending, vouchers):
         client_id=client_id,
         audience="hotspot",
     )
-    result = api_mod.send_sms(sms, phone, hotspot_payment_sms_text(pending, vouchers, template=template))
+    message = hotspot_payment_sms_text(pending, vouchers, template=template)
+    result = api_mod.send_sms(sms, phone, message)
+    api_mod.log_communication_dispatch(
+        cursor, client_id, "sms", mode, phone, "Payment received", message, result
+    )
     return bool(result.get("ok"))
 
 

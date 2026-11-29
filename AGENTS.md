@@ -20,3 +20,14 @@ columns on both tables, entries in `ISP_PACKAGE_COLUMNS` /
 `COMPANY_PACKAGE_COLUMNS` and `HOTSPOT_LIMIT_COLUMNS`, the
 `SHOW COLUMNS` migration loops in `api.py`, `clean_package_fields`, both
 `public_*_package` mappers, and every package INSERT/UPDATE.
+
+## Communications
+
+`/account/settings/isp-communications` is the status page (per-channel API
+status + `isp_communication_dispatches` delivery log); `/sms|whatsapp|email`
+are the settings forms. Log every send through
+`api.log_communication_dispatch(cursor, client_id, channel, source, recipient,
+subject, detail, outcome)` — it feeds `GET /api/communications/status`. The
+company status page (`/company-settings/communications`, endpoint
+`GET /api/employee/company/communications/status`) shows the company gateways
+plus every dispatch logged with `source='company'`.

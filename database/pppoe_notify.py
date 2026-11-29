@@ -6,6 +6,18 @@ from decimal import Decimal
 import gateway_store
 
 
+NOTIFY_SUBJECTS = {
+    "subscriptionEnding": "Subscription ending",
+    "subscriptionExpired": "Subscription expired",
+    "stkPushed": "Payment prompt",
+    "paymentReceived": "Payment received",
+    "voucherActivated": "Voucher activated",
+    "sessionEnding": "Session ending",
+    "sessionExpired": "Session expired",
+    "maintenance": "Maintenance",
+}
+
+
 def ensure_pay_token(cursor, subscriber_id):
     """Stable public token used in SMS payment links."""
     import secrets
@@ -86,16 +98,20 @@ def subscriber_message_values(cursor, row, extra=None):
     return values
 
 
-def send_client_sms(cursor, client_id, phone, message):
+def send_client_sms(cursor, client_id, phone, message, subject="Client notification"):
     import api as api_mod
 
-    _mode, sms = api_mod.load_active_sms(cursor, client_id)
+    mode, sms = api_mod.load_active_sms(cursor, client_id)
     if not sms:
-        return {"ok": False, "reason": "No SMS gateway is configured."}
-    details = api_mod.communication_details(sms.get("details"))
-    if details.get("enabled") is False:
-        return {"ok": False, "reason": "The SMS channel is turned off."}
-    return api_mod.send_sms(sms, phone, message)
+        result = {"ok": False, "reason": "No SMS gateway is configured."}
+    else:
+        details = api_mod.communication_details(sms.get("details"))
+        if details.get("enabled") is False:
+            result = {"ok": False, "reason": "The SMS channel is turned off."}
+        else:
+            result = api_mod.send_sms(sms, phone, message)
+    api_mod.log_communication_dispatch(cursor, client_id, "sms", mode, phone, subject, message, result)
+    return result
 
 
 def notify_subscriber(cursor, row, event_key, extra=None):
@@ -114,7 +130,10 @@ def notify_subscriber(cursor, row, event_key, extra=None):
     message = api_mod.fill_notification_message(template, subscriber_message_values(cursor, row, extra)).strip()
     if not message:
         return False
-    result = send_client_sms(cursor, client_id, phone, message)
+    result = send_client_sms(
+        cursor, client_id, phone, message,
+        subject=NOTIFY_SUBJECTS.get(event_key, "Client notification"),
+    )
     return bool(result.get("ok"))
 
 
@@ -136,7 +155,7 @@ def notify_stk_pushed(cursor, row, amount):
     ).strip()
     if not message:
         return False
-    return bool(send_client_sms(cursor, client_id, phone, message).get("ok"))
+    return bool(send_client_sms(cursor, client_id, phone, message, subject="Payment prompt").get("ok"))
 
 
 def _subscriber_billing_row(cursor, subscriber_id):

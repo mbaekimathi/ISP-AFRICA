@@ -40,6 +40,7 @@ const companyNotificationLinks = [
 ];
 
 const companyCommunicationsLinks = [
+  { label: "Status", to: "/employee/company-settings/communications" },
   { label: "SMS", to: "/employee/company-settings/communications/sms" },
   { label: "WhatsApp", to: "/employee/company-settings/communications/whatsapp" },
   { label: "Email", to: "/employee/company-settings/communications/email" },

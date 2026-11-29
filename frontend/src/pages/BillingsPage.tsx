@@ -1,18 +1,26 @@
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  Banknote,
+  CalendarRange,
   CircleAlert,
+  CircleCheck,
   Eraser,
+  FileText,
   Filter,
   Inbox,
+  Landmark,
   ListChecks,
+  ListOrdered,
   MailCheck,
   ReceiptText,
+  Smartphone,
   TriangleAlert,
   Wallet,
+  Wifi,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DestructiveButton, GhostButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
@@ -90,9 +98,9 @@ function paymentMode(item: Transaction): string {
   return "Payment";
 }
 
-function money(value: string) {
+function money(value: string | number) {
   const amount = Number(value);
-  if (!Number.isFinite(amount)) return value;
+  if (!Number.isFinite(amount)) return String(value);
   return new Intl.NumberFormat("en-KE", { style: "currency", currency: "KES", minimumFractionDigits: 0 }).format(amount);
 }
 
@@ -126,6 +134,33 @@ function statusLabel(status: string) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+function kindIcon(item: Transaction) {
+  if (item.kind === "invoice") return FileText;
+  if (item.kind === "stk") return Smartphone;
+  if (item.kind === "purchase") return Wifi;
+  if (item.kind === "gateway") return Landmark;
+  if (item.kind === "payment") return item.method === "cash" || item.method === "bank" || item.method === "manual" ? Banknote : ArrowDownLeft;
+  return ArrowUpRight;
+}
+
+function timeOf(createdAt: string) {
+  const match = createdAt.match(/(?:^|\s)(\d{2}):(\d{2})/);
+  return match ? `${match[1]}:${match[2]}` : "";
+}
+
+function MetaChip({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md border border-border bg-surface-muted/80 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground",
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
 function dayKey(createdAt: string) {
   const match = createdAt.match(/^(\d{4}-\d{2}-\d{2})/);
   if (match) return match[1];
@@ -147,20 +182,25 @@ function dayHeading(key: string) {
 }
 
 function MetricChip({
+  icon: Icon,
   label,
   value,
   tone = "neutral",
 }: {
+  icon: typeof Wallet;
   label: string;
   value: ReactNode;
   tone?: "neutral" | "success" | "danger";
 }) {
   return (
     <div className="min-w-0 rounded-xl border border-white/10 bg-white/5 px-3.5 py-3 backdrop-blur-sm">
-      <p className="truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-white/55">{label}</p>
+      <p className="flex items-center gap-1.5 truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-white/55">
+        <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+      </p>
       <p
         className={cn(
-          "mt-1 truncate text-sm font-semibold tabular tracking-tight sm:text-base",
+          "mt-1.5 truncate text-sm font-semibold tabular tracking-tight sm:text-base",
           tone === "success" && "text-emerald-300",
           tone === "danger" && "text-rose-300",
           tone === "neutral" && "text-white",
@@ -224,7 +264,9 @@ function TransactionRow({
   onToggle: (id: string, next: boolean) => void;
 }) {
   const credit = isCredit(item);
-  const Icon = credit ? ArrowDownLeft : ArrowUpRight;
+  const dead = item.status === "failed" || item.status === "void";
+  const Icon = kindIcon(item);
+  const time = timeOf(item.createdAt);
 
   return (
     <li
@@ -245,8 +287,12 @@ function TransactionRow({
       ) : null}
       <span
         className={cn(
-          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full transition duration-fast ease-out group-hover:scale-105",
-          credit ? "bg-success-soft/80 text-success" : "bg-warning-soft/80 text-warning",
+          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-1 ring-inset transition duration-fast ease-out group-hover:scale-105",
+          dead
+            ? "bg-destructive-soft/70 text-destructive ring-destructive/20"
+            : credit
+              ? "bg-success-soft/80 text-success ring-success/20"
+              : "bg-warning-soft/80 text-warning ring-warning/25",
         )}
         aria-hidden="true"
       >
@@ -258,22 +304,19 @@ function TransactionRow({
           <p className="truncate text-sm font-semibold tracking-tight">{item.customer || paymentMode(item)}</p>
           <StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge>
         </div>
-        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
-          <span className="tabular">{item.createdAt}</span>
-          <span aria-hidden="true" className="hidden text-border sm:inline">
-            ·
+        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+          <span className="tabular" title={item.createdAt}>
+            {time || item.createdAt}
           </span>
-          <span>{paymentMode(item)}</span>
-          <span className="hidden uppercase tracking-wide sm:inline">{item.service}</span>
+          <MetaChip>{paymentMode(item)}</MetaChip>
+          <MetaChip>{item.service}</MetaChip>
           {item.reference ? (
-            <>
-              <span aria-hidden="true" className="hidden text-border sm:inline">
-                ·
-              </span>
-              <span className="truncate font-mono text-[11px] text-foreground/80" title={item.reference}>
-                {item.reference}
-              </span>
-            </>
+            <span
+              className="inline-flex max-w-40 items-center truncate rounded-md border border-dashed border-border px-1.5 py-px font-mono text-[10px] text-foreground/75 sm:max-w-56"
+              title={item.reference}
+            >
+              {item.reference}
+            </span>
           ) : null}
         </div>
         {item.detail ? <p className="mt-1 truncate text-xs text-muted-foreground">{item.detail}</p> : null}
@@ -283,7 +326,7 @@ function TransactionRow({
         <p
           className={cn(
             "text-sm font-semibold tabular tracking-tight sm:text-[15px]",
-            credit ? "text-success" : item.status === "failed" || item.status === "void" ? "text-destructive" : "text-warning",
+            dead ? "text-destructive line-through decoration-destructive/40" : credit ? "text-success" : "text-warning",
           )}
         >
           {credit ? "+" : "−"}
@@ -305,7 +348,11 @@ function TransactionSkeletonRows() {
           <div className="skeleton h-10 w-10 rounded-full" />
           <div className="min-w-0 space-y-2">
             <div className="skeleton h-3.5 w-2/5" />
-            <div className="skeleton h-3 w-3/5" />
+            <div className="flex items-center gap-1.5">
+              <div className="skeleton h-3 w-10" />
+              <div className="skeleton h-4 w-14 rounded-md" />
+              <div className="skeleton h-4 w-16 rounded-md" />
+            </div>
           </div>
           <div className="skeleton h-3.5 w-16 justify-self-end" />
         </li>
@@ -334,6 +381,18 @@ export function BillingsPage() {
   const [resetPanel, setResetPanel] = useState<"all" | "selected" | null>(null);
   const [pendingReset, setPendingReset] = useState<PendingReset | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const pageHeaderRef = useRef<HTMLDivElement>(null);
+  const [headerOffset, setHeaderOffset] = useState(0);
+
+  useEffect(() => {
+    const el = pageHeaderRef.current;
+    if (!el) return;
+    const update = () => setHeaderOffset(el.offsetHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   const range = useMemo(() => {
     if (mode === "day") return day ? { from: day, to: day } : { from: "", to: "" };
@@ -442,19 +501,45 @@ export function BillingsPage() {
   const accountClear = report ? Number(report.outstanding) <= 0 : false;
 
   const grouped = useMemo(() => {
-    const map = new Map<string, Transaction[]>();
+    const map = new Map<string, { rows: Transaction[]; inSum: number; outSum: number }>();
     for (const item of transactions) {
       const key = dayKey(item.createdAt);
-      const bucket = map.get(key);
-      if (bucket) bucket.push(item);
-      else map.set(key, [item]);
+      let bucket = map.get(key);
+      if (!bucket) {
+        bucket = { rows: [], inSum: 0, outSum: 0 };
+        map.set(key, bucket);
+      }
+      bucket.rows.push(item);
+      const amount = Number(item.amount);
+      if (Number.isFinite(amount)) {
+        if (isCredit(item)) bucket.inSum += amount;
+        else if (item.status !== "failed" && item.status !== "void") bucket.outSum += amount;
+      }
     }
     return Array.from(map.entries());
   }, [transactions]);
 
+  const periodLabel = useMemo(() => {
+    if (mode === "day") return day || "Day";
+    if (mode === "month") return month || "Month";
+    if (mode === "year") return year || "Year";
+    if (mode === "period") {
+      if (from && to) return `${from} → ${to}`;
+      if (from) return `From ${from}`;
+      if (to) return `Until ${to}`;
+      return "Custom period";
+    }
+    return "All time";
+  }, [mode, day, month, year, from, to]);
+
+  const collectedTotal = report ? Number(report.collected) : 0;
+  const outstandingTotal = report ? Number(report.outstanding) : 0;
+  const collectedShare =
+    report && collectedTotal + outstandingTotal > 0 ? collectedTotal / (collectedTotal + outstandingTotal) : null;
+
   return (
     <div className="page-shell py-6 sm:py-8">
-      <div className="page-header">
+      <div className="page-header" ref={pageHeaderRef}>
         <div className="page-header-text">
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Billings</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
@@ -520,6 +605,10 @@ export function BillingsPage() {
                 <Wallet className="h-3.5 w-3.5" aria-hidden="true" />
                 Account balance
               </span>
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/20 px-2.5 py-1 text-[11px] font-medium text-white/70">
+                <CalendarRange className="h-3.5 w-3.5" aria-hidden="true" />
+                {periodLabel}
+              </span>
               {accountNumber ? (
                 <span className="rounded-full border border-white/10 bg-black/20 px-2.5 py-1 font-mono text-[11px] tracking-[0.16em] text-white/70">
                   {accountNumber}
@@ -554,12 +643,32 @@ export function BillingsPage() {
                   : "Nothing owed for the selected period."
                 : "Loading the latest account position…"}
             </p>
+
+            {report && collectedShare !== null ? (
+              <div className="mt-5 max-w-md">
+                <div className="flex items-center justify-between text-[11px] font-medium text-white/55">
+                  <span>{money(report.collected)} collected</span>
+                  <span>{Math.round(collectedShare * 100)}%</span>
+                </div>
+                <div
+                  className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/10"
+                  role="img"
+                  aria-label={`${Math.round(collectedShare * 100)}% of billed amount collected`}
+                >
+                  <div
+                    className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300 transition-[width] duration-slow ease-out"
+                    style={{ width: `${Math.max(collectedShare * 100, 2)}%` }}
+                  />
+                </div>
+              </div>
+            ) : null}
           </div>
 
           <div className="grid grid-cols-3 gap-2 sm:gap-3">
-            <MetricChip label="Collected" value={report ? money(report.collected) : "…"} tone="success" />
-            <MetricChip label="Activity" value={report ? String(report.total) : "…"} />
+            <MetricChip icon={Banknote} label="Collected" value={report ? money(report.collected) : "…"} tone="success" />
+            <MetricChip icon={ListOrdered} label="Activity" value={report ? String(report.total) : "…"} />
             <MetricChip
+              icon={accountClear ? CircleCheck : CircleAlert}
               label="Status"
               value={report ? (accountClear ? "Clear" : "Due") : "…"}
               tone={report ? (accountClear ? "success" : "danger") : "neutral"}
@@ -569,23 +678,26 @@ export function BillingsPage() {
       </section>
 
       <section className="card mt-4 overflow-hidden" style={{ animation: "port-rise 420ms var(--ease-out) both" }}>
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
-            <Filter className="h-4 w-4" />
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3 sm:px-5">
+          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+            <Filter className="h-3.5 w-3.5" />
           </span>
-          <div className="min-w-0">
-            <h2 className="text-sm font-semibold">Statement filters</h2>
-            <p className="text-xs text-muted-foreground">Narrow the ledger by service or period</p>
-          </div>
+          <h2 className="text-sm font-semibold">Statement filters</h2>
+          <p className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <CalendarRange className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="tabular">{periodLabel}</span>
+            {service !== "all" ? <span className="uppercase">· {service}</span> : null}
+          </p>
         </div>
-        <form className="grid gap-4 px-4 py-4 sm:px-5 sm:pb-5" onSubmit={(event) => event.preventDefault()}>
-          <div className="grid gap-4 lg:grid-cols-[auto_minmax(0,1fr)] lg:items-start">
-            <SegmentedControl label="Service" value={service} options={serviceFilters} onChange={setService} />
-            <SegmentedControl label="Period" value={mode} options={periodFilters} onChange={setMode} />
-          </div>
+        <form
+          className="flex flex-wrap items-end gap-x-6 gap-y-4 px-4 py-4 sm:px-5"
+          onSubmit={(event) => event.preventDefault()}
+        >
+          <SegmentedControl label="Service" value={service} options={serviceFilters} onChange={setService} />
+          <SegmentedControl label="Period" value={mode} options={periodFilters} onChange={setMode} />
 
           {mode === "day" ? (
-            <label className="grid max-w-xs gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid w-44 gap-1.5 text-xs font-medium text-muted-foreground">
               Day
               <input
                 type="date"
@@ -596,7 +708,7 @@ export function BillingsPage() {
             </label>
           ) : null}
           {mode === "month" ? (
-            <label className="grid max-w-xs gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid w-44 gap-1.5 text-xs font-medium text-muted-foreground">
               Month
               <input
                 type="month"
@@ -607,7 +719,7 @@ export function BillingsPage() {
             </label>
           ) : null}
           {mode === "year" ? (
-            <label className="grid max-w-xs gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid w-28 gap-1.5 text-xs font-medium text-muted-foreground">
               Year
               <input
                 type="number"
@@ -621,8 +733,8 @@ export function BillingsPage() {
             </label>
           ) : null}
           {mode === "period" ? (
-            <div className="grid gap-3 sm:grid-cols-2 sm:max-w-lg">
-              <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
+            <>
+              <label className="grid w-40 gap-1.5 text-xs font-medium text-muted-foreground">
                 From
                 <input
                   type="date"
@@ -631,7 +743,7 @@ export function BillingsPage() {
                   onChange={(event) => setFrom(event.target.value)}
                 />
               </label>
-              <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
+              <label className="grid w-40 gap-1.5 text-xs font-medium text-muted-foreground">
                 To
                 <input
                   type="date"
@@ -640,79 +752,14 @@ export function BillingsPage() {
                   onChange={(event) => setTo(event.target.value)}
                 />
               </label>
-            </div>
+            </>
           ) : null}
         </form>
       </section>
 
       <section className="mt-6" style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}>
-        <div className="flex flex-wrap items-end justify-between gap-2">
-          <div>
-            <h2 className="inline-flex items-center gap-2 text-sm font-semibold">
-              <span
-                className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary/10 text-primary"
-                aria-hidden="true"
-              >
-                <ReceiptText className="h-3.5 w-3.5" />
-              </span>
-              Activity
-            </h2>
-            <p className="mt-1 text-xs text-muted-foreground">Newest first · money in and out on this account</p>
-          </div>
-          {report ? (
-            <p className="text-xs tabular-nums text-muted-foreground">{report.total} transaction{report.total === 1 ? "" : "s"}</p>
-          ) : null}
-        </div>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          {!selecting ? (
-            <>
-              <GhostButton
-                className="min-h-9 px-3 text-xs"
-                disabled={!transactions.length}
-                onClick={() => setSelecting(true)}
-              >
-                <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
-                Select
-              </GhostButton>
-              <DestructiveButton
-                className="min-h-9 px-3 text-xs"
-                disabled={!transactions.length || Boolean(pendingReset)}
-                onClick={() => setResetPanel("all")}
-              >
-                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                Reset all…
-              </DestructiveButton>
-            </>
-          ) : (
-            <>
-              <span className="text-xs font-semibold tabular-nums text-muted-foreground">
-                {selected.size} selected
-              </span>
-              <GhostButton className="min-h-9 px-3 text-xs" onClick={() => setAllFiltered(true)}>
-                All
-              </GhostButton>
-              <GhostButton className="min-h-9 px-3 text-xs" onClick={() => setAllFiltered(false)}>
-                None
-              </GhostButton>
-              <DestructiveButton
-                className="min-h-9 px-3 text-xs"
-                disabled={!selected.size || Boolean(pendingReset)}
-                onClick={() => setResetPanel("selected")}
-              >
-                <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
-                Reset selected…
-              </DestructiveButton>
-              <SecondaryButton className="min-h-9 px-3 text-xs" onClick={stopSelecting}>
-                <X className="h-3.5 w-3.5" aria-hidden="true" />
-                Done
-              </SecondaryButton>
-            </>
-          )}
-        </div>
-
         {resetPanel ? (
-          <div className="panel mt-3 border-destructive-border/60 p-4 sm:p-5" role="alertdialog" aria-label="Reset transactions">
+          <div className="panel mb-3 border-destructive-border/60 p-4 sm:p-5" role="alertdialog" aria-label="Reset transactions">
             <div className="flex items-start gap-3">
               <span
                 className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-destructive/10 text-destructive"
@@ -750,47 +797,114 @@ export function BillingsPage() {
           </div>
         ) : null}
 
-        {report && transactions.length === 0 ? (
-          <div className="mt-3">
-            <EmptyState
-              icon={<Inbox className="h-5 w-5" />}
-              title="No transactions"
-              description="No transactions match these filters. Try a different service or period."
-            />
+        <div className="panel overflow-hidden">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface-muted/40 px-4 py-3 sm:px-5">
+            <span
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+              aria-hidden="true"
+            >
+              <ReceiptText className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold">Activity</h2>
+              <p className="text-[11px] text-muted-foreground">
+                Newest first
+                {report ? ` · ${report.total} transaction${report.total === 1 ? "" : "s"}` : ""}
+              </p>
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-1.5">
+              {!selecting ? (
+                <>
+                  <GhostButton
+                    className="min-h-8 px-2.5 text-xs"
+                    disabled={!transactions.length}
+                    onClick={() => setSelecting(true)}
+                  >
+                    <ListChecks className="h-3.5 w-3.5" aria-hidden="true" />
+                    Select
+                  </GhostButton>
+                  <DestructiveButton
+                    className="min-h-8 px-2.5 text-xs"
+                    disabled={!transactions.length || Boolean(pendingReset)}
+                    onClick={() => setResetPanel("all")}
+                  >
+                    <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                    Reset all…
+                  </DestructiveButton>
+                </>
+              ) : (
+                <>
+                  <span className="mr-1 text-xs font-semibold tabular-nums text-muted-foreground">
+                    {selected.size} selected
+                  </span>
+                  <GhostButton className="min-h-8 px-2.5 text-xs" onClick={() => setAllFiltered(true)}>
+                    All
+                  </GhostButton>
+                  <GhostButton className="min-h-8 px-2.5 text-xs" onClick={() => setAllFiltered(false)}>
+                    None
+                  </GhostButton>
+                  <DestructiveButton
+                    className="min-h-8 px-2.5 text-xs"
+                    disabled={!selected.size || Boolean(pendingReset)}
+                    onClick={() => setResetPanel("selected")}
+                  >
+                    <Eraser className="h-3.5 w-3.5" aria-hidden="true" />
+                    Reset…
+                  </DestructiveButton>
+                  <SecondaryButton className="min-h-8 px-2.5 text-xs" onClick={stopSelecting}>
+                    <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    Done
+                  </SecondaryButton>
+                </>
+              )}
+            </div>
           </div>
-        ) : (
-          <div className="panel mt-3 overflow-hidden">
-            {!report && !message ? (
-              <ul className="divide-y divide-border">
-                <TransactionSkeletonRows />
-                <li className="sr-only">Loading transactions…</li>
-              </ul>
-            ) : (
-              <div className="divide-y divide-border">
-                {grouped.map(([key, rows]) => (
-                  <div key={key}>
-                    <div className="sticky top-[calc(var(--header-height)+0.25rem)] z-10 border-b border-border/70 bg-surface-muted/90 px-4 py-2 backdrop-blur-md sm:px-5">
-                      <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                        {dayHeading(key)}
-                      </p>
-                    </div>
-                    <ul className="divide-y divide-border/80">
-                      {rows.map((item) => (
-                        <TransactionRow
-                          key={item.id}
-                          item={item}
-                          selecting={selecting}
-                          checked={selected.has(item.id)}
-                          onToggle={toggleSelected}
-                        />
-                      ))}
-                    </ul>
+
+          {report && transactions.length === 0 ? (
+            <div className="p-4 sm:p-5">
+              <EmptyState
+                icon={<Inbox className="h-5 w-5" />}
+                title="No transactions"
+                description="No transactions match these filters. Try a different service or period."
+              />
+            </div>
+          ) : !report && !message ? (
+            <ul className="divide-y divide-border">
+              <TransactionSkeletonRows />
+              <li className="sr-only">Loading transactions…</li>
+            </ul>
+          ) : (
+            <div className="divide-y divide-border">
+              {grouped.map(([key, bucket]) => (
+                <div key={key}>
+                  <div
+                    className="sticky z-10 flex items-center justify-between gap-3 border-b border-border/70 bg-surface-muted/90 px-4 py-2 backdrop-blur-md sm:px-5"
+                    style={{ top: `calc(var(--header-height) + ${headerOffset}px + 0.5rem)` }}
+                  >
+                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                      {dayHeading(key)}
+                    </p>
+                    <p className="flex shrink-0 items-center gap-2.5 text-[11px] font-semibold tabular">
+                      {bucket.inSum > 0 ? <span className="text-success">+{money(bucket.inSum)}</span> : null}
+                      {bucket.outSum > 0 ? <span className="text-warning">−{money(bucket.outSum)}</span> : null}
+                    </p>
                   </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
+                  <ul className="divide-y divide-border/80">
+                    {bucket.rows.map((item) => (
+                      <TransactionRow
+                        key={item.id}
+                        item={item}
+                        selecting={selecting}
+                        checked={selected.has(item.id)}
+                        onToggle={toggleSelected}
+                      />
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </section>
 
       {outstandingDue ? (
