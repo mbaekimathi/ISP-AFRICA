@@ -105,6 +105,24 @@ function badgeLabel(status: string) {
   return status === "new" ? "New" : status === "onboarding" ? "Onboarding" : status === "pending_activation" ? "Pending activation" : "Completed";
 }
 
+function ticketInitials(row: Ticket) {
+  const name = row.kind === "fault" ? row.faultClient : `${row.firstName} ${row.lastName}`;
+  return (
+    name
+      .split(/\s+/)
+      .map((part) => part[0] ?? "")
+      .join("")
+      .slice(0, 2)
+      .toUpperCase() || "?"
+  );
+}
+
+function hasTicketAction(overview: boolean, row: Ticket) {
+  return overview
+    ? row.status === "new" || row.status === "onboarding" || row.status === "pending_activation"
+    : row.status === "new" || row.status === "onboarding";
+}
+
 export function ClientTicketsPage() {
   usePageMeta("Tickets — ISP CENTRIC", "Pick up and onboard client tickets.");
   const [searchParams, setSearchParams] = useSearchParams();
@@ -590,112 +608,158 @@ export function ClientTicketsPage() {
       </div>
       {notice ? <p className="mt-4 notice" role="alert">{notice}</p> : null}
       {listError ? <p className="mt-4 notice" role="alert">{listError}</p> : null}
-      {visible === null ? (
-        <div className="mt-4 grid gap-3">
-          <div className="panel h-20 animate-pulse" />
-          <div className="panel h-20 animate-pulse" />
-        </div>
-      ) : visible.length === 0 ? (
-        <div className="panel mt-4 p-6 text-sm text-muted-foreground">No {tabs.find((item) => item.id === tab)?.label.toLowerCase()} right now.</div>
-      ) : (
-        <div className="mt-4 grid gap-3">
-          {visible.map((row) => (
-            <article key={row.id} className="panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
-              <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary" aria-hidden="true">
-                {`${row.firstName[0] ?? ""}${row.lastName[0] ?? ""}`.toUpperCase()}
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="truncate text-base font-semibold">
-                    {row.kind === "fault" ? row.faultClient : `${row.firstName} ${row.lastName}`}
-                  </p>
-                  <StatusBadge tone={row.kind === "fault" ? "error" : "neutral"}>
-                    {row.kind === "fault" ? "Fault" : "Onboarding"}
-                  </StatusBadge>
-                  <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
-                </div>
-                <p className="truncate text-sm text-muted-foreground">
-                  {row.kind === "fault" ? row.faultDetails : `${row.phone} · ${row.email}`}
-                </p>
-                <p className="truncate text-caption text-muted-foreground">
-                  {row.kind === "fault"
-                    ? `Fault ticket · ${row.createdAt}`
-                    : `${[row.buildingName, row.houseNumber].filter(Boolean).join(" · ") || "No address"}${row.packageName ? ` · ${row.packageName}` : ""} · ${row.createdAt}`}
-                </p>
-                {overview && row.assignedTo ? (
-                  <p className="truncate text-caption font-semibold text-foreground">
-                    Assigned to {technicians.find((tech) => tech.id === row.assignedTo)?.name ?? "a technician"}
-                  </p>
-                ) : null}
-                {row.kind !== "fault" && row.wifiName ? (
-                  <p className="truncate text-caption text-muted-foreground">WiFi: {row.wifiName}</p>
-                ) : null}
-                {row.returnReason && row.status === "onboarding" ? (
-                  <p className="truncate text-caption font-medium text-warning">Returned: {row.returnReason}</p>
-                ) : null}
-              </div>
-              {overview && (row.status === "new" || row.status === "onboarding") ? (
-                <select
-                  className="field w-auto min-w-0"
-                  value=""
-                  disabled={busyId === row.id}
-                  aria-label={row.status === "new" ? "Allocate ticket" : "Reallocate ticket"}
-                  onChange={(event) => void reassign(row, event.target.value)}
-                >
-                  <option value="">{row.status === "new" ? "Allocate…" : "Reallocate…"}</option>
-                  {technicians
-                    .filter((tech) => tech.id !== row.assignedTo)
-                    .map((tech) => (
-                      <option key={tech.id} value={tech.id}>
-                        {tech.name}
-                      </option>
-                    ))}
-                </select>
-              ) : null}
-              {overview && row.status === "pending_activation" ? (
-                <div className="flex flex-wrap gap-2">
-                  <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void activate(row)}>
-                    {busyId === row.id ? "Working…" : "Activate"}
-                  </PrimaryButton>
-                  <SecondaryButton
-                    type="button"
-                    disabled={busyId === row.id}
-                    onClick={() => {
-                      setReturnReason("");
-                      setFormError("");
-                      setReturnTarget(row);
-                    }}
-                  >
-                    Return
-                  </SecondaryButton>
-                </div>
-              ) : null}
-              {!overview && row.status === "new" ? (
-                <SecondaryButton type="button" disabled={busyId === row.id} onClick={() => void claim(row)}>
-                  {busyId === row.id ? "Picking…" : "Select ticket"}
-                </SecondaryButton>
-              ) : null}
-              {!overview && row.status === "onboarding" && row.kind === "fault" ? (
-                <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void resolveFault(row)}>
-                  {busyId === row.id ? "Resolving…" : "Mark resolved"}
-                </PrimaryButton>
-              ) : null}
-              {!overview && row.status === "onboarding" && row.kind !== "fault" ? (
-                <PrimaryButton
-                  type="button"
-                  onClick={() => {
-                    setService({ ...emptyService, pppoePassword: generatePassword(), pppoeUsername: row.pppoeUsername || row.phone.replace(/\D/g, "") });
-                    setFormError("");
-                    setTarget(row);
-                  }}
-                >
-                  Onboard
-                </PrimaryButton>
-              ) : null}
-            </article>
-          ))}
-        </div>
-      )}
+      <div className="table-wrap mt-4">
+        <table className="data-table min-w-[64rem]">
+          <thead>
+            <tr>
+              <th className="px-5 py-3 font-medium">Client</th>
+              <th className="px-5 py-3 font-medium">Contact</th>
+              <th className="px-5 py-3 font-medium">Details</th>
+              <th className="px-5 py-3 font-medium">Status</th>
+              {overview ? <th className="px-5 py-3 font-medium">Assigned to</th> : null}
+              <th className="px-5 py-3 font-medium">Created</th>
+              <th className="px-5 py-3 text-right font-medium">Actions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible === null ? (
+              <tr>
+                <td colSpan={overview ? 7 : 6} className="px-5 py-6">
+                  <div className="grid gap-2.5" aria-hidden="true">
+                    <div className="skeleton h-4 w-1/3" />
+                    <div className="skeleton h-4 w-3/5" />
+                    <div className="skeleton h-4 w-2/5" />
+                  </div>
+                </td>
+              </tr>
+            ) : visible.length === 0 ? (
+              <tr>
+                <td colSpan={overview ? 7 : 6} className="px-5 py-10 text-center text-muted-foreground">
+                  No {tabs.find((item) => item.id === tab)?.label.toLowerCase()} right now.
+                </td>
+              </tr>
+            ) : (
+              visible.map((row) => (
+                <tr key={row.id}>
+                  <td className="px-5 py-3">
+                    <div className="flex items-center gap-3">
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-xs font-semibold text-primary" aria-hidden="true">
+                        {ticketInitials(row)}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="truncate font-semibold">
+                          {row.kind === "fault" ? row.faultClient : `${row.firstName} ${row.lastName}`}
+                        </p>
+                        <StatusBadge tone={row.kind === "fault" ? "error" : "neutral"}>
+                          {row.kind === "fault" ? "Fault" : "Onboarding"}
+                        </StatusBadge>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="max-w-[16rem] px-5 py-3">
+                    {row.kind === "fault" ? (
+                      <span className="text-muted-foreground">{row.faultDetails || "—"}</span>
+                    ) : (
+                      <>
+                        <p className="truncate">{row.phone || "—"}</p>
+                        <p className="truncate text-xs text-muted-foreground">{row.email || "—"}</p>
+                      </>
+                    )}
+                  </td>
+                  <td className="max-w-[18rem] px-5 py-3">
+                    {row.kind === "fault" ? (
+                      <span className="text-muted-foreground">Fault ticket</span>
+                    ) : (
+                      <>
+                        <p className="truncate">{[row.buildingName, row.houseNumber].filter(Boolean).join(" · ") || "No address"}</p>
+                        {row.packageName ? <p className="truncate text-xs text-muted-foreground">{row.packageName}</p> : null}
+                        {row.wifiName ? <p className="truncate text-xs text-muted-foreground">WiFi: {row.wifiName}</p> : null}
+                      </>
+                    )}
+                    {row.returnReason && row.status === "onboarding" ? (
+                      <p className="text-xs font-medium text-warning">Returned: {row.returnReason}</p>
+                    ) : null}
+                  </td>
+                  <td className="whitespace-nowrap px-5 py-3">
+                    <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
+                  </td>
+                  {overview ? (
+                    <td className="whitespace-nowrap px-5 py-3">
+                      {row.assignedTo
+                        ? technicians.find((tech) => tech.id === row.assignedTo)?.name ?? "A technician"
+                        : "—"}
+                    </td>
+                  ) : null}
+                  <td className="whitespace-nowrap px-5 py-3 text-muted-foreground">{row.createdAt}</td>
+                  <td className="px-5 py-3">
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      {overview && (row.status === "new" || row.status === "onboarding") ? (
+                        <select
+                          className="field w-auto min-w-0"
+                          value=""
+                          disabled={busyId === row.id}
+                          aria-label={row.status === "new" ? "Allocate ticket" : "Reallocate ticket"}
+                          onChange={(event) => void reassign(row, event.target.value)}
+                        >
+                          <option value="">{row.status === "new" ? "Allocate…" : "Reallocate…"}</option>
+                          {technicians
+                            .filter((tech) => tech.id !== row.assignedTo)
+                            .map((tech) => (
+                              <option key={tech.id} value={tech.id}>
+                                {tech.name}
+                              </option>
+                            ))}
+                        </select>
+                      ) : null}
+                      {overview && row.status === "pending_activation" ? (
+                        <>
+                          <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void activate(row)}>
+                            {busyId === row.id ? "Working…" : "Activate"}
+                          </PrimaryButton>
+                          <SecondaryButton
+                            type="button"
+                            disabled={busyId === row.id}
+                            onClick={() => {
+                              setReturnReason("");
+                              setFormError("");
+                              setReturnTarget(row);
+                            }}
+                          >
+                            Return
+                          </SecondaryButton>
+                        </>
+                      ) : null}
+                      {!overview && row.status === "new" ? (
+                        <SecondaryButton type="button" disabled={busyId === row.id} onClick={() => void claim(row)}>
+                          {busyId === row.id ? "Picking…" : "Select ticket"}
+                        </SecondaryButton>
+                      ) : null}
+                      {!overview && row.status === "onboarding" && row.kind === "fault" ? (
+                        <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void resolveFault(row)}>
+                          {busyId === row.id ? "Resolving…" : "Mark resolved"}
+                        </PrimaryButton>
+                      ) : null}
+                      {!overview && row.status === "onboarding" && row.kind !== "fault" ? (
+                        <PrimaryButton
+                          type="button"
+                          onClick={() => {
+                            setService({ ...emptyService, pppoePassword: generatePassword(), pppoeUsername: row.pppoeUsername || row.phone.replace(/\D/g, "") });
+                            setFormError("");
+                            setTarget(row);
+                          }}
+                        >
+                          Onboard
+                        </PrimaryButton>
+                      ) : null}
+                      {!hasTicketAction(overview, row) ? <span className="text-muted-foreground">—</span> : null}
+                    </div>
+                  </td>
+                </tr>
+              ))
+            )}
+          </tbody>
+        </table>
+      </div>
       <Dialog.Root open={target !== null} onOpenChange={(next) => (next ? undefined : setTarget(null))}>
         <Dialog.Portal>
           <Dialog.Overlay className="dialog-overlay" />
