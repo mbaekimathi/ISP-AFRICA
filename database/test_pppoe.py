@@ -19,6 +19,7 @@ def context():
         "usernames": set(),
         "serials": set(),
         "phones": set(),
+        "phoneOwners": {},
         "router": {"id": "router-1", "status": "active", "tunnelStatus": "up", "site": "Westlands"},
         "package": {
             "id": "pkg-1",
@@ -225,6 +226,22 @@ class PppoeValidationTests(unittest.TestCase):
         self.assertIn("username", fields)
         self.assertIn("staticIp", fields)
         self.assertIsNone(checked["normalized"])
+
+    def test_shared_phone_registers_as_a_sub_account(self):
+        shared = context()
+        shared["phones"] = {"254712345678"}
+        shared["phoneOwners"] = {"254712345678": {"id": "sub-main", "name": "Amina Wanjiku"}}
+        checked = pppoe_service.validate_pppoe_provisioning(payload(username="amina-home"), shared, TODAY)
+        self.assertEqual(checked["errors"], [])
+        self.assertEqual(checked["normalized"]["parentId"], "sub-main")
+        self.assertIn("phone", {item["field"] for item in checked["warnings"]})
+        warning = next(item for item in checked["warnings"] if item["field"] == "phone")
+        self.assertIn("sub-account", warning["message"])
+
+    def test_fresh_phone_registers_a_standalone_account(self):
+        checked = pppoe_service.validate_pppoe_provisioning(payload(), context(), TODAY)
+        self.assertEqual(checked["errors"], [])
+        self.assertIsNone(checked["normalized"]["parentId"])
 
     def test_package_must_belong_to_the_router(self):
         wrong = context()

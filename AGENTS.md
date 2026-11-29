@@ -21,6 +21,16 @@ columns on both tables, entries in `ISP_PACKAGE_COLUMNS` /
 `SHOW COLUMNS` migration loops in `api.py`, `clean_package_fields`, both
 `public_*_package` mappers, and every package INSERT/UPDATE.
 
+## Sub-accounts
+
+`pppoe_subscribers.phone` is only scoped per ISP account (`client_id`) — the
+same customer can hold accounts under different ISPs, and a phone repeated
+inside one account makes the new record a sub-account: `parent_id` points at
+the primary subscriber. `context_for` builds `phoneOwners` (phone → root
+owner) and `validate_pppoe_provisioning` emits a warning + `parentId` instead
+of a 409; `edit_subscriber` re-links `parent_id` when the phone changes.
+`usernames`, `serials`, static IPs, and routed prefixes stay globally unique.
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API

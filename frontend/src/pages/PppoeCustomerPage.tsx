@@ -86,6 +86,9 @@ export type Subscriber = {
   linkKind?: string;
   linkLabel?: string;
   routedPrefix?: string;
+  parentId?: string | null;
+  parent?: { id: string; name: string; username: string } | null;
+  subAccounts?: { id: string; name: string; username: string; status: string }[];
   rateLimit: string;
   downloadMbps: number | null;
   uploadMbps: number | null;
@@ -1328,6 +1331,25 @@ export function PppoeCustomerPage() {
                 <InfoRow label="Email">{subscriber.email || "—"}</InfoRow>
                 <InfoRow label="Device serial">{subscriber.serial || "—"}</InfoRow>
                 <InfoRow label="IP assignment">{subscriber.staticIp || "From pool"}</InfoRow>
+                {subscriber.parent ? (
+                  <InfoRow label="Account">
+                    Sub-account of{" "}
+                    <Link className="text-primary hover:underline" to={home(`/pppoe/${subscriber.parent.id}`)}>
+                      {subscriber.parent.name}
+                    </Link>
+                  </InfoRow>
+                ) : null}
+                {subscriber.subAccounts?.length ? (
+                  <InfoRow label="Sub-accounts">
+                    <span className="inline-flex flex-wrap justify-end gap-x-3 gap-y-1">
+                      {subscriber.subAccounts.map((item) => (
+                        <Link key={item.id} className="text-primary hover:underline" to={home(`/pppoe/${item.id}`)}>
+                          {item.name}
+                        </Link>
+                      ))}
+                    </span>
+                  </InfoRow>
+                ) : null}
                 {subscriber.linkKind === "wholesale" ? (
                   <>
                     <InfoRow label="Link type">Wholesale{subscriber.linkLabel ? ` · ${subscriber.linkLabel}` : ""}</InfoRow>

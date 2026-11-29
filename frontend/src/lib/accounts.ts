@@ -15,6 +15,7 @@ export type AccountStatus = "pending" | "approved";
 
 export type AccountDelegate = {
   kind: "isp-employee" | "staff";
+  id?: string;
   name: string;
   title: string;
   role?: "isp-technician" | "isp-customercare" | "isp-manager" | null;

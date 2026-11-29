@@ -64,13 +64,15 @@ def ensure_schema(cursor):
           wifi_ssid VARCHAR(64) NOT NULL DEFAULT '',
           wifi_password VARCHAR(64) NOT NULL DEFAULT '',
           start_date DATE NULL,
+          parent_id CHAR(36) NULL,
           created_by CHAR(36) NOT NULL,
           created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
           updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           UNIQUE KEY uq_pppoe_username (pppoe_username),
-          UNIQUE KEY uq_pppoe_phone (phone),
           UNIQUE KEY uq_pppoe_serial (router_serial),
-          KEY idx_pppoe_client (client_id, status)
+          KEY idx_pppoe_client (client_id, status),
+          KEY idx_pppoe_phone (client_id, phone),
+          KEY idx_pppoe_parent (parent_id)
         )
         """
     )
@@ -87,6 +89,19 @@ def ensure_schema(cursor):
         cursor.execute("CREATE UNIQUE INDEX uq_pppoe_pay_token ON pppoe_subscribers (pay_token)")
     except Exception:
         pass
+    cursor.execute("SHOW COLUMNS FROM pppoe_subscribers LIKE 'parent_id'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE pppoe_subscribers ADD COLUMN parent_id CHAR(36) NULL")
+    # Phone uniqueness is per ISP account: the same subscriber can hold
+    # accounts under different ISPs, and a repeated phone inside one account
+    # becomes a sub-account (parent_id) rather than a conflict.
+    cursor.execute("SHOW INDEX FROM pppoe_subscribers WHERE Key_name = 'uq_pppoe_phone'")
+    if cursor.fetchone() is not None:
+        cursor.execute("ALTER TABLE pppoe_subscribers DROP INDEX uq_pppoe_phone")
+    for index, columns in (("idx_pppoe_phone", "(client_id, phone)"), ("idx_pppoe_parent", "(parent_id)")):
+        cursor.execute("SHOW INDEX FROM pppoe_subscribers WHERE Key_name = %s", (index,))
+        if cursor.fetchone() is None:
+            cursor.execute(f"CREATE INDEX {index} ON pppoe_subscribers {columns}")
     # Wholesale handoff: a downstream ISP on its own billing system gets a
     # routed block delivered by Framed-Route through the link's static IP.
     for column, definition in (
@@ -611,8 +626,26 @@ def context_for(cursor, client_id, payload, ignore_id=None):
             names.discard(own["pppoe_username"])
     cursor.execute("SELECT router_serial FROM pppoe_subscribers WHERE router_serial IS NOT NULL AND router_serial <> ''")
     serials = {row["router_serial"] for row in cursor.fetchall()}
-    cursor.execute("SELECT phone FROM pppoe_subscribers")
-    phones = {row["phone"] for row in cursor.fetchall()}
+    # Phones only clash inside this ISP account: the same customer may hold
+    # accounts under several ISPs. Owners map a shared phone to the primary
+    # account so a repeat registers as a sub-account instead of an error.
+    cursor.execute(
+        """
+        SELECT id, first_name, last_name, phone, parent_id
+        FROM pppoe_subscribers
+        WHERE client_id = %s AND deleted = 0 AND phone <> ''
+        ORDER BY created_at
+        """,
+        (client_id,),
+    )
+    owners = {}
+    for row in cursor.fetchall():
+        if row["phone"] not in owners:
+            owners[row["phone"]] = {
+                "id": row["parent_id"] or row["id"],
+                "name": f"{row['first_name'] or ''} {row['last_name'] or ''}".strip(),
+            }
+    phones = set(owners)
     router = load_router(cursor, client_id, str(payload.get("routerId") or ""))
     package = load_package(cursor, client_id, str(payload.get("packageId") or ""))
     cursor.execute("SELECT static_ip FROM pppoe_subscribers WHERE static_ip IS NOT NULL AND static_ip <> ''")
@@ -644,6 +677,7 @@ def context_for(cursor, client_id, payload, ignore_id=None):
         "usernames": names,
         "serials": serials,
         "phones": phones,
+        "phoneOwners": owners,
         "router": router,
         "package": package,
         "usedIps": used,
@@ -838,8 +872,8 @@ def register_subscriber(cursor, client_id, payload):
               id, client_id, first_name, last_name, phone, email, building_name, house_number,
               pppoe_username, password_sealed, router_id, package_id, router_serial, static_ip,
               link_kind, link_label, routed_prefix, wifi_ssid, wifi_password,
-              session_limit, access_interface, mtu, status, start_date, created_by
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+              session_limit, access_interface, mtu, status, start_date, created_by, parent_id
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 subscriber_id,
@@ -867,6 +901,7 @@ def register_subscriber(cursor, client_id, payload):
                 plan["status"],
                 plan["startDate"],
                 client_id,
+                plan.get("parentId"),
             ),
         )
         billing = "paid" if Decimal(plan["initialPayment"]) >= net and net > 0 else "pending"
@@ -935,6 +970,15 @@ def register_subscriber(cursor, client_id, payload):
         )
     except Exception as error:
         print(f"event=pppoe-created-sms sub={subscriber_id} error={error}", flush=True)
+        try:
+            import api as api_mod
+
+            api_mod.log_communication_dispatch(
+                cursor, client_id, "sms", "own", plan["phone"], "Account created", "",
+                {"ok": False, "reason": str(error)[:400]},
+            )
+        except Exception:
+            pass
     return body
 
 
@@ -1039,6 +1083,7 @@ def public_row(row):
         "linkKind": row.get("package_link_kind") or row.get("link_kind") or "retail",
         "linkLabel": row.get("link_label") or "",
         "routedPrefix": row.get("routed_prefix") or "",
+        "parentId": row.get("parent_id"),
         "status": status,
         "connection": pppoe_service.connection_label(
             int(row.get("open_sessions") or 0),
@@ -1614,6 +1659,37 @@ def subscriber_detail(cursor, client_id, subscriber_id):
     }
     body["devices"] = device_rows(cursor, row, body["live"]["rates"])
     body["remoteAccess"] = remote_access_status(cursor, client_id, subscriber_id)
+    body["parent"] = None
+    if row.get("parent_id"):
+        cursor.execute(
+            "SELECT id, first_name, last_name, pppoe_username FROM pppoe_subscribers WHERE id = %s AND client_id = %s AND deleted = 0",
+            (row["parent_id"], client_id),
+        )
+        parent = cursor.fetchone()
+        if parent:
+            body["parent"] = {
+                "id": parent["id"],
+                "name": f"{parent['first_name'] or ''} {parent['last_name'] or ''}".strip() or parent["pppoe_username"],
+                "username": parent["pppoe_username"],
+            }
+    cursor.execute(
+        """
+        SELECT id, first_name, last_name, pppoe_username, status
+        FROM pppoe_subscribers
+        WHERE parent_id = %s AND client_id = %s AND deleted = 0
+        ORDER BY created_at
+        """,
+        (subscriber_id, client_id),
+    )
+    body["subAccounts"] = [
+        {
+            "id": item["id"],
+            "name": f"{item['first_name'] or ''} {item['last_name'] or ''}".strip() or item["pppoe_username"],
+            "username": item["pppoe_username"],
+            "status": item["status"],
+        }
+        for item in cursor.fetchall()
+    ]
     return body
 
 
@@ -3535,12 +3611,25 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
         raise PppoeError(400, "Enter a Kenyan phone number, such as 07…, 01…, or +254….")
     if email and (len(email) > 120 or "@" not in email):
         raise PppoeError(400, "Enter a valid email address, or leave it empty.")
+    # Sharing a phone inside this ISP account makes the record a sub-account
+    # of the primary owner; a phone nobody else on the account uses restores
+    # it to a standalone account.
     cursor.execute(
-        "SELECT id FROM pppoe_subscribers WHERE phone = %s AND id <> %s",
-        (phone, subscriber_id),
+        """
+        SELECT id, parent_id, first_name, last_name
+        FROM pppoe_subscribers
+        WHERE phone = %s AND client_id = %s AND deleted = 0 AND id <> %s
+        ORDER BY created_at
+        """,
+        (phone, client_id, subscriber_id),
     )
-    if cursor.fetchone():
-        raise PppoeError(400, "That phone number is already registered.")
+    matches = cursor.fetchall()
+    parent_id = None
+    owner_name = ""
+    if matches:
+        root = next((item for item in matches if not item.get("parent_id")), matches[0])
+        parent_id = root["parent_id"] or root["id"]
+        owner_name = f"{root['first_name'] or ''} {root['last_name'] or ''}".strip()
     if serial:
         cursor.execute(
             "SELECT id FROM pppoe_subscribers WHERE router_serial = %s AND id <> %s",
@@ -3582,11 +3671,11 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
             UPDATE pppoe_subscribers
             SET first_name = %s, last_name = %s, phone = %s, email = %s, building_name = %s, house_number = %s,
                 router_serial = %s, pppoe_username = %s, password_sealed = %s,
-                link_kind = %s, link_label = %s, routed_prefix = %s
+                link_kind = %s, link_label = %s, routed_prefix = %s, parent_id = %s
             WHERE id = %s AND client_id = %s
             """,
             (first, last, phone, email, building, house, serial or None, username, sealed,
-             link_kind, link_label, routed, subscriber_id, client_id),
+             link_kind, link_label, routed, parent_id, subscriber_id, client_id),
         )
         if renamed:
             for table in ("radcheck", "radreply", "radusergroup"):
@@ -3599,6 +3688,11 @@ def edit_subscriber(cursor, client_id, subscriber_id, payload):
             row["routed_prefix"] = routed
             apply_plan(cursor, row, subscription_can_surf(row, date.today()))
         changes = ["Customer details updated."]
+        previous_parent = row.get("parent_id")
+        if parent_id and parent_id != previous_parent:
+            changes.append(f"Linked as a sub-account of {owner_name or 'the primary account'}.")
+        elif previous_parent and not parent_id:
+            changes.append("No longer a sub-account — now standalone.")
         if renamed:
             changes.append(f"Username {old_username} -> {username}.")
         if password:

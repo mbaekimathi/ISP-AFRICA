@@ -285,8 +285,15 @@ def validate_pppoe_provisioning(payload, context, today=None):
         collision = username.lower() in taken or bool({alias.lower() for alias in phone_variants(username)} & taken)
         if collision:
             issue(errors, "username", "That PPPoE username is already used.")
-    if phone and phone in {str(item) for item in context.get("phones", [])}:
-        issue(errors, "phone", "That phone number is already registered.")
+    # A phone already registered inside this ISP account does not block: the
+    # new account is linked as a sub-account of the primary owner. Phones in
+    # other ISP accounts never reach this context.
+    phone_owner = (context.get("phoneOwners") or {}).get(phone)
+    if phone and phone_owner is None and phone in {str(item) for item in context.get("phones", [])}:
+        phone_owner = {}
+    if phone and phone_owner is not None:
+        who = phone_owner.get("name") or "another client on this account"
+        issue(warnings, "phone", f"That phone number is already registered to {who} — the new account is saved as a sub-account.")
     password = str(payload.get("password", ""))
     if not password_ok(password):
         issue(errors, "password", PASSWORD_HINT)
@@ -431,6 +438,7 @@ def validate_pppoe_provisioning(payload, context, today=None):
             "firstName": first,
             "lastName": last,
             "phone": phone,
+            "parentId": (phone_owner or {}).get("id"),
             "email": email,
             "buildingName": building,
             "houseNumber": house,

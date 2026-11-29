@@ -3690,9 +3690,22 @@ def _notify_ticket_done(cursor, row):
     import pppoe_notify
 
     try:
-        pppoe_notify.notify_ticket_done(cursor, row.get("fault_client_id"))
+        subscriber_id = row.get("fault_client_id")
+        if not subscriber_id:
+            log_communication_dispatch(
+                cursor, row.get("client_id"), "sms", "own",
+                str(row.get("fault_client") or row.get("phone") or ""), "Account activated", "",
+                {"ok": False, "reason": "This ticket has no linked client account to notify."},
+            )
+            return
+        pppoe_notify.notify_ticket_done(cursor, subscriber_id)
     except Exception as error:
         print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
+        log_communication_dispatch(
+            cursor, row.get("client_id"), "sms", "own",
+            str(row.get("fault_client") or row.get("phone") or ""), "Account activated", "",
+            {"ok": False, "reason": str(error)[:400]},
+        )
 
 
 def assert_staff_unique(cursor, client_id, fields, exclude_id=None):
@@ -5493,6 +5506,7 @@ document.getElementById('pay').onclick=async function(){{
             public = public_client(account)
             public["delegate"] = {
                 "kind": "isp-employee",
+                "id": staff["id"],
                 "name": f"{staff['first_name']} {staff['last_name']}",
                 "title": CLIENT_STAFF_ROLE_LABELS.get(staff["role"]) or staff["title"] or "ISP employee",
                 "role": staff["role"],
@@ -5692,6 +5706,7 @@ document.getElementById('pay').onclick=async function(){{
         if staff:
             return {
                 "kind": "isp-employee",
+                "id": opened_by,
                 "name": f"{staff['first_name']} {staff['last_name']}",
                 "title": CLIENT_STAFF_ROLE_LABELS.get(staff["role"]) or staff["title"] or "ISP employee",
                 "role": staff["role"],
@@ -5921,12 +5936,10 @@ document.getElementById('pay').onclick=async function(){{
                 raise ApiError(409, "That ticket is not waiting for activation.")
             if row["kind"] == "onboarding":
                 cursor.execute(
-                    "SELECT id, pppoe_username FROM pppoe_subscribers WHERE (pppoe_username = %s OR phone = %s) AND deleted = 0 LIMIT 1",
-                    (row["pppoe_username"], row["phone"]),
+                    "SELECT id, pppoe_username FROM pppoe_subscribers WHERE pppoe_username = %s AND deleted = 0 LIMIT 1",
+                    (row["pppoe_username"],),
                 )
                 existing = cursor.fetchone()
-                if existing and str(existing["pppoe_username"]) != str(row["pppoe_username"]):
-                    raise ApiError(409, "That PPPoE username or phone number is already registered.")
                 if not existing:
                     # The technician's submit already provisions the account
                     # (restricted until paid); this fallback covers tickets
@@ -6023,7 +6036,18 @@ document.getElementById('pay').onclick=async function(){{
                 "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
                 (pppoe_username, session["account_id"]),
             )
-            if not cursor.fetchone():
+            existing = cursor.fetchone()
+            if existing:
+                # The account already exists (earlier submit or a manual
+                # registration) — still send the done SMS: pay-link when the
+                # line cannot surf yet, activation confirm when it can.
+                import pppoe_notify
+
+                try:
+                    pppoe_notify.notify_ticket_done(cursor, existing["id"])
+                except Exception as error:
+                    print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
+            else:
                 try:
                     pppoe_store.register_subscriber(
                         cursor,
