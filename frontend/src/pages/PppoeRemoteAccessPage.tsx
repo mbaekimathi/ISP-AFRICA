@@ -78,6 +78,7 @@ export function PppoeRemoteAccessPage() {
   const [access, setAccess] = useState<RemoteAccessStatus | null>(null);
   const [message, setMessage] = useState("");
   const [password, setPassword] = useState("");
+  const [port, setPort] = useState("80");
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [session, setSession] = useState<RemoteAccessSession | null>(null);
@@ -144,7 +145,7 @@ export function PppoeRemoteAccessPage() {
         `/api/pppoe/subscribers/${subscriberId}/remote-access`,
         {
           method: "POST",
-          body: JSON.stringify({ password, username: cpeUser }),
+          body: JSON.stringify({ password, username: cpeUser, port: Number(port) || 80 }),
         },
       );
       setSession(body.remoteAccess);
@@ -296,17 +297,29 @@ export function PppoeRemoteAccessPage() {
           </p>
         )}
         <form className="mt-4 grid gap-3" onSubmit={connect}>
-          <FormField id="remote-password" label="Router password" hint="Leave blank to use the account's saved router login. Anything typed is remembered on this device.">
-            <input
-              id="remote-password"
-              type="password"
-              className="field"
-              value={password}
-              onChange={(event) => setPassword(event.target.value)}
-              autoComplete="new-password"
-              autoFocus
-            />
-          </FormField>
+          <div className="grid gap-4 sm:grid-cols-[1fr_7rem]">
+            <FormField id="remote-password" label="Router password" hint="Leave blank to use the account's saved router login. Anything typed is remembered on this device.">
+              <input
+                id="remote-password"
+                type="password"
+                className="field"
+                value={password}
+                onChange={(event) => setPassword(event.target.value)}
+                autoComplete="new-password"
+                autoFocus
+              />
+            </FormField>
+            <FormField id="remote-port" label="Web port" hint="Try 8080 or 443 when the default page does not answer.">
+              <input
+                id="remote-port"
+                className="field"
+                inputMode="numeric"
+                maxLength={5}
+                value={port}
+                onChange={(event) => setPort(event.target.value.replace(/[^0-9]/g, ""))}
+              />
+            </FormField>
+          </div>
           {error ? (
             <p className="text-sm font-medium text-destructive" role="alert">
               {error}

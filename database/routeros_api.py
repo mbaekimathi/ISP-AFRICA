@@ -3405,6 +3405,10 @@ def install_remote_access(
 # is the CPE's own admin user — client routers are MikroTik-only here.
 
 
+class CpeUnreachableError(RouterError):
+    """The TCP connection to the CPE's RouterOS API could not be opened."""
+
+
 def _api_login(sock, reader, username, password):
     """Log in with the router's own credentials.
 
@@ -3497,8 +3501,16 @@ def read_cpe_wifi(host, username, password, timeout=8, port=API_PORT, opener=Non
     connect = opener or socket.create_connection
     try:
         sock = connect((host, port), timeout)
+    except ConnectionRefusedError as error:
+        raise CpeUnreachableError(
+            f"The client router refused the API connection on port {port} — its api service is off or blocked."
+        ) from error
+    except (TimeoutError, socket.timeout) as error:
+        raise CpeUnreachableError(
+            f"The client router did not answer on its API port ({port}) — its firewall may be blocking the ISP side."
+        ) from error
     except OSError as error:
-        raise RouterError("The management path did not reach the client router.") from error
+        raise CpeUnreachableError("The management path did not reach the client router.") from error
     try:
         sock.settimeout(timeout)
         reader = ByteReader(sock)
@@ -3507,6 +3519,8 @@ def read_cpe_wifi(host, username, password, timeout=8, port=API_PORT, opener=Non
         except RouterError as error:
             raise RouterError("The client router refused those admin credentials.") from error
         found = _wifi_legacy(sock, reader) or _wifi_wave2(sock, reader)
+    except OSError as error:
+        raise CpeUnreachableError("The client router closed the API session mid-read.") from error
     finally:
         sock.close()
     if not found:

@@ -1447,6 +1447,19 @@ def fetch_subscriber_wifi(cursor, client_id, subscriber_id, payload):
         )
         try:
             found = routeros_api.read_cpe_wifi(api_host, cpe_user, cpe_password, port=api_port)
+        except routeros_api.CpeUnreachableError as error:
+            # A NAS-side check narrows it down: ping proves the path, so a dead
+            # API port means the CPE's api service is off or firewalled.
+            hint = ""
+            try:
+                diag = routeros_api.diagnose_cpe_web(nas, api_password, cpe, cpe_port=80)
+            except routeros_api.RouterError:
+                diag = None
+            if diag and diag.get("pingOk"):
+                hint = " The router answers ping, so enable api in /ip services on the CPE and allow it from the ISP side."
+            elif diag and not diag.get("pppActive"):
+                hint = " Its PPPoE session is not live on the MikroTik right now — it may have dropped."
+            raise PppoeError(502, str(error) + hint) from error
         except routeros_api.RouterError as error:
             raise PppoeError(502, str(error)) from error
     finally:
