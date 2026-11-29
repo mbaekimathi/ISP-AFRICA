@@ -5830,21 +5830,25 @@ document.getElementById('pay').onclick=async function(){{
             raise ApiError(400, "That router is not part of this account.")
         if not package_id:
             raise ApiError(400, "Choose the client's package.")
-        initial = pppoe_service.money(payload.get("initialPayment") or "0", "initial")
-        if initial is None:
-            raise ApiError(400, "Enter an initial payment with up to two decimal places, or leave it empty.")
-        paid_upfront = self.onboarding_paid_upfront(cursor, session["account_id"], package_id, initial)
+        # Staff never collect money — the account is provisioned unpaid and the
+        # client pays through the SMS pay link (or at activation). A free
+        # package is the only one that starts live.
+        free = self.onboarding_package_free(cursor, session["account_id"], package_id)
         row_id = str(uuid.uuid4())
-        # Provision the account at submit, same as a ticket onboard: a client
-        # short of the full amount stays restricted and gets the pay link by
-        # SMS; a fully paid one goes live with the activation welcome. The
-        # dispatcher's Activate then only closes the ticket.
+        # Provision the account at submit, same as a ticket onboard: it stays
+        # restricted and the client gets the pay link by SMS. The dispatcher's
+        # Activate then only closes the ticket.
         cursor.execute(
-            "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+            """SELECT s.id, s.status, sub.billing_status
+               FROM pppoe_subscribers s
+               LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
+               WHERE s.pppoe_username = %s AND s.client_id = %s AND s.deleted = 0 LIMIT 1""",
             (pppoe_username, session["account_id"]),
         )
         existing = cursor.fetchone()
         if existing:
+            if existing["status"] == "pending_activation" and existing["billing_status"] == "paid":
+                pppoe_store.activate(cursor, session["account_id"], existing["id"])
             import pppoe_notify
 
             try:
@@ -5867,9 +5871,8 @@ document.getElementById('pay').onclick=async function(){{
                     "routerId": router_id,
                     "packageId": package_id,
                     "serial": serial or "",
-                    "initialPayment": format(initial, ".2f"),
-                    "mpesaReference": str(payload.get("mpesaReference", "")).strip()[:40],
-                    "startDate": date.today().isoformat() if paid_upfront else None,
+                    "initialPayment": "0.00",
+                    "startDate": date.today().isoformat() if free else None,
                 },
             )
         cursor.execute(
@@ -5881,9 +5884,9 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row_id,))
         return {"onboarding": public_onboarding(cursor.fetchone())}
 
-    def onboarding_paid_upfront(self, cursor, client_id, package_id, initial):
-        """True when the amount collected at install covers the package price —
-        the account then starts active instead of waiting on the pay link."""
+    def onboarding_package_free(self, cursor, client_id, package_id):
+        """True when the package price is zero — the account then starts active
+        instead of waiting on the client's pay-link payment."""
         cursor.execute(
             "SELECT price FROM isp_packages WHERE id = %s AND client_id = %s",
             (package_id, client_id),
@@ -5895,7 +5898,7 @@ document.getElementById('pay').onclick=async function(){{
             net = Decimal(str(row["price"] or 0))
         except (InvalidOperation, TypeError, ValueError):
             net = Decimal(0)
-        return net <= 0 or initial >= net
+        return net <= 0
 
     def clean_ticket_details(self, payload):
         first = str(payload.get("firstName", "")).strip()[:60]
@@ -5995,12 +5998,30 @@ document.getElementById('pay').onclick=async function(){{
             if row["status"] != "pending_activation":
                 raise ApiError(409, "That ticket is not waiting for activation.")
             if row["kind"] == "onboarding":
+                # Activation is where the money lands: dispatch records what
+                # the client paid (with an optional reference) and the amount
+                # is prorated into days on the package. An empty amount only
+                # closes the ticket when the account is already live or the
+                # package costs nothing.
+                amount_text = str(payload.get("amount", "")).strip()
+                paid = None
+                if amount_text:
+                    paid = pppoe_service.money(amount_text, "amount")
+                    if paid is None or paid <= 0:
+                        raise ApiError(400, "Enter the amount the client paid with up to two decimal places, or leave it empty.")
+                reference = str(payload.get("mpesaReference", "")).strip()[:40]
                 cursor.execute(
-                    "SELECT id, pppoe_username FROM pppoe_subscribers WHERE pppoe_username = %s AND deleted = 0 LIMIT 1",
-                    (row["pppoe_username"],),
+                    "SELECT id, client_id, status FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+                    (row["pppoe_username"], row["client_id"]),
                 )
                 existing = cursor.fetchone()
+                free = self.onboarding_package_free(cursor, row["client_id"], row["package_id"])
                 if not existing:
+                    if not paid and not free:
+                        raise ApiError(
+                            400,
+                            "Enter the amount the client paid — an unpaid account activates itself through the SMS pay link.",
+                        )
                     # The technician's submit already provisions the account
                     # (restricted until paid); this fallback covers tickets
                     # filed before that step or where it failed.
@@ -6021,9 +6042,39 @@ document.getElementById('pay').onclick=async function(){{
                             "serial": row["serial"] or "",
                             "wifiName": row["wifi_ssid"],
                             "wifiPassword": row["wifi_password"],
-                            "startDate": datetime.now().date().isoformat(),
+                            "startDate": datetime.now().date().isoformat() if free else None,
                         },
                     )
+                    cursor.execute(
+                        "SELECT id, client_id, status FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+                        (row["pppoe_username"], row["client_id"]),
+                    )
+                    existing = cursor.fetchone()
+                if paid:
+                    # renew() converts the amount into whole days on the
+                    # package, writes the invoice + payment, opens the
+                    # session, and texts the welcome with the expiry date.
+                    pppoe_store.renew(
+                        cursor,
+                        row["client_id"],
+                        existing["id"],
+                        {"amount": format(paid, ".2f"), "mpesaReference": reference},
+                    )
+                elif existing["status"] == "pending_activation" and str(existing["client_id"]) == str(row["client_id"]):
+                    # Provisioned at technician submit but still restricted —
+                    # only a free package goes live without a payment.
+                    if not free:
+                        raise ApiError(
+                            400,
+                            "Enter the amount the client paid — an unpaid account activates itself through the SMS pay link.",
+                        )
+                    pppoe_store.activate(cursor, row["client_id"], existing["id"])
+                    import pppoe_notify
+
+                    try:
+                        pppoe_notify.notify_onboarded(cursor, existing["id"])
+                    except Exception as error:
+                        print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
             cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
         elif action == "return":
             if session["opened_by"]:
@@ -6065,9 +6116,6 @@ document.getElementById('pay').onclick=async function(){{
             pppoe_password = str(payload.get("pppoePassword", ""))[:64]
             wifi_ssid = str(payload.get("wifiName", "")).strip()[:64]
             wifi_password = str(payload.get("wifiPassword", ""))[:64]
-            initial = pppoe_service.money(payload.get("initialPayment") or "0", "initial")
-            if initial is None:
-                raise ApiError(400, "Enter an initial payment with up to two decimal places, or leave it empty.")
             if not router_id:
                 raise ApiError(400, "Choose the MikroTik router for this client.")
             cursor.execute(
@@ -6078,7 +6126,7 @@ document.getElementById('pay').onclick=async function(){{
                 raise ApiError(400, "That router is not part of this account.")
             if not package_id:
                 raise ApiError(400, "Choose the client's package.")
-            paid_upfront = self.onboarding_paid_upfront(cursor, session["account_id"], package_id, initial)
+            free = self.onboarding_package_free(cursor, session["account_id"], package_id)
             if not pppoe_service.USERNAME_PATTERN.fullmatch(pppoe_username):
                 raise ApiError(400, "Use 3 to 64 letters, numbers, hyphens, or underscores for the PPPoE username.")
             if not pppoe_service.password_ok(pppoe_password):
@@ -6093,19 +6141,25 @@ document.getElementById('pay').onclick=async function(){{
                  serial, pppoe_username, pppoe_password, wifi_ssid, wifi_password,
                  session["opened_by"], row["id"]),
             )
-            # Provision the account now: a client short of the full amount stays
-            # restricted and the pay link in their SMS activates them on payment;
-            # a fully paid one starts live. The dispatcher's Activate just closes
-            # the ticket afterwards.
+            # Provision the account now, unpaid — staff never collect money, so
+            # the client stays restricted and the pay link in their SMS
+            # activates them on payment (a free package starts live). The
+            # dispatcher's Activate just closes the ticket afterwards.
             cursor.execute(
-                "SELECT id FROM pppoe_subscribers WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1",
+                """SELECT s.id, s.status, sub.billing_status
+                   FROM pppoe_subscribers s
+                   LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
+                   WHERE s.pppoe_username = %s AND s.client_id = %s AND s.deleted = 0 LIMIT 1""",
                 (pppoe_username, session["account_id"]),
             )
             existing = cursor.fetchone()
             if existing:
                 # The account already exists (earlier submit or a manual
-                # registration) — still send the done SMS: the welcome when it
-                # is paid/live, the pay-to-activate link when it is not.
+                # registration) — finish activation when it was paid in full
+                # but never flipped, then send the matching SMS: the welcome
+                # when it is paid, the pay-to-activate link when it is not.
+                if existing["status"] == "pending_activation" and existing["billing_status"] == "paid":
+                    pppoe_store.activate(cursor, session["account_id"], existing["id"])
                 import pppoe_notify
 
                 try:
@@ -6131,11 +6185,10 @@ document.getElementById('pay').onclick=async function(){{
                             "serial": serial or "",
                             "wifiName": wifi_ssid,
                             "wifiPassword": wifi_password,
-                            "initialPayment": format(initial, ".2f"),
-                            "mpesaReference": str(payload.get("mpesaReference", "")).strip()[:40],
-                            # A fully paid account goes live at once; anything
-                            # short stays pending_activation and gets the pay link.
-                            "startDate": date.today().isoformat() if paid_upfront else None,
+                            "initialPayment": "0.00",
+                            # Unpaid stays pending_activation with the pay link;
+                            # only a free package goes live at once.
+                            "startDate": date.today().isoformat() if free else None,
                         },
                     )
                 except Exception:

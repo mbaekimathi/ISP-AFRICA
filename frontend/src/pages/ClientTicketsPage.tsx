@@ -21,7 +21,7 @@ function generatePassword() {
 }
 
 type RouterOption = { id: string; name: string; tunnelStatus: string };
-type PackageOption = { id: string; name: string; price: string; downloadMbps: number; uploadMbps: number };
+type PackageOption = { id: string; name: string; price: string; downloadMbps: number; uploadMbps: number; cycleDays?: number };
 
 type Ticket = {
   id: string;
@@ -66,7 +66,6 @@ type ServiceDraft = {
   pppoePassword: string;
   wifiName: string;
   wifiPassword: string;
-  initialPayment: string;
 };
 
 const emptyTicket: TicketDraft = {
@@ -88,7 +87,6 @@ const emptyService: ServiceDraft = {
   pppoePassword: "",
   wifiName: "",
   wifiPassword: "",
-  initialPayment: "",
 };
 
 const tabs = [
@@ -209,17 +207,54 @@ export function ClientTicketsPage() {
   const [returnTarget, setReturnTarget] = useState<Ticket | null>(null);
   const [returnReason, setReturnReason] = useState("");
 
-  async function activate(row: Ticket) {
-    setBusyId(row.id);
-    setNotice("");
+  const [activateTarget, setActivateTarget] = useState<Ticket | null>(null);
+  const [activateDraft, setActivateDraft] = useState({ amount: "", reference: "" });
+  const [activatePackages, setActivatePackages] = useState<PackageOption[]>([]);
+
+  const activatePackage = activatePackages.find((item) => item.id === activateTarget?.packageId);
+  const activateAmount = Number(activateDraft.amount);
+  const activateDays =
+    activatePackage && Number(activatePackage.price) > 0 && activateAmount > 0
+      ? Math.max(1, Math.ceil((activateAmount * (activatePackage.cycleDays ?? 30)) / Number(activatePackage.price)))
+      : 0;
+  const activateExpiry = activateDays
+    ? new Date(Date.now() + activateDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
+    : "";
+
+  function openActivate(row: Ticket) {
+    setActivateDraft({ amount: "", reference: "" });
+    setActivatePackages([]);
+    setFormError("");
+    setActivateTarget(row);
+    if (row.routerId) {
+      apiRequest<{ packages: PackageOption[] }>(`/api/routers/${row.routerId}/packages`)
+        .then((body) => setActivatePackages(body.packages))
+        .catch(() => setActivatePackages([]));
+    }
+  }
+
+  async function submitActivate(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!activateTarget) return;
+    const amount = activateDraft.amount.trim();
+    if (amount && !/^\d+(\.\d{1,2})?$/.test(amount)) {
+      setFormError("Enter the amount the client paid, or leave it empty.");
+      return;
+    }
+    setSaving(true);
+    setFormError("");
     try {
       applyUpdate(
-        (await apiRequest<{ onboarding: Ticket }>(`/api/client/onboardings/${row.id}/activate`, { method: "POST", body: "{}" })).onboarding,
+        (await apiRequest<{ onboarding: Ticket }>(`/api/client/onboardings/${activateTarget.id}/activate`, {
+          method: "POST",
+          body: JSON.stringify({ amount, mpesaReference: activateDraft.reference.trim() }),
+        })).onboarding,
       );
+      setActivateTarget(null);
     } catch (cause) {
-      setNotice(cause instanceof Error ? cause.message : "The ticket could not be activated.");
+      setFormError(cause instanceof Error ? cause.message : "The ticket could not be activated.");
     } finally {
-      setBusyId(null);
+      setSaving(false);
     }
   }
 
@@ -390,10 +425,6 @@ export function ClientTicketsPage() {
     }
     if (service.pppoeUsername.trim().length < 3 || service.pppoePassword.trim().length < 4) {
       setFormError("Enter the PPPoE username and password.");
-      return;
-    }
-    if (service.initialPayment.trim() && !/^\d+(\.\d{1,2})?$/.test(service.initialPayment.trim())) {
-      setFormError("Enter the amount paid, or leave it empty.");
       return;
     }
     setSaving(true);
@@ -722,8 +753,8 @@ export function ClientTicketsPage() {
                       ) : null}
                       {overview && row.status === "pending_activation" ? (
                         <>
-                          <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void activate(row)}>
-                            {busyId === row.id ? "Working…" : "Activate"}
+                          <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => openActivate(row)}>
+                            Activate
                           </PrimaryButton>
                           <SecondaryButton
                             type="button"
@@ -838,7 +869,7 @@ export function ClientTicketsPage() {
               Onboard {target?.firstName} {target?.lastName}
             </Dialog.Title>
             <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
-              Assign the service — a fully paid client is welcomed and goes live; anyone short gets the pay link by SMS.
+              Assign the service — the client gets an SMS with the link to pay and activate their account.
             </Dialog.Description>
             <form className="grid gap-5" onSubmit={submitService} noValidate>
               <div className="grid gap-4 sm:grid-cols-2">
@@ -876,13 +907,6 @@ export function ClientTicketsPage() {
                 <FormField id="svc-serial" label="Router / ONU serial" hint="Optional — scan or type the serial number.">
                   <input id="svc-serial" className="field" value={service.serial} onChange={(e) => setService((c) => ({ ...c, serial: e.target.value }))} />
                 </FormField>
-                <FormField
-                  id="svc-paid"
-                  label="Amount paid (KSh)"
-                  hint={selectedPackage ? `Package is KSh ${selectedPackage.price} — paid in full, the client is welcomed and live.` : "Leave empty if unpaid — the client gets the pay link by SMS."}
-                >
-                  <input id="svc-paid" className="field" inputMode="decimal" value={service.initialPayment} onChange={(e) => setService((c) => ({ ...c, initialPayment: e.target.value }))} />
-                </FormField>
               </div>
               <div className="border-t border-border/80 pt-4">
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">PPPoE credentials</p>
@@ -919,6 +943,66 @@ export function ClientTicketsPage() {
               <div className="flex justify-end gap-2 border-t border-border/80 pt-4">
                 <SecondaryButton type="button" onClick={() => setTarget(null)} disabled={saving}>Cancel</SecondaryButton>
                 <PrimaryButton type="submit" disabled={saving}>{saving ? "Saving…" : "Onboard client"}</PrimaryButton>
+              </div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+      <Dialog.Root open={activateTarget !== null} onOpenChange={(next) => (next ? undefined : setActivateTarget(null))}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
+              Activate {activateTarget?.firstName} {activateTarget?.lastName}
+            </Dialog.Title>
+            <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
+              Record what the client paid — the amount becomes days on their package and they are welcomed with the
+              expiry date. Leave it empty when they already paid through the SMS link.
+            </Dialog.Description>
+            <p className="mt-3 text-sm text-muted-foreground">
+              {activateTarget?.packageName || "Package"}
+              {activatePackage
+                ? ` · KSh ${activatePackage.price} per ${activatePackage.cycleDays ?? 30} days`
+                : ""}
+            </p>
+            <form className="grid gap-4" onSubmit={submitActivate} noValidate>
+              <FormField
+                id="act-amount"
+                label="Amount paid (KSh)"
+                hint={
+                  activateDays
+                    ? `≈ ${activateDays} day${activateDays === 1 ? "" : "s"} — the account is live until ${activateExpiry}.`
+                    : activatePackage
+                      ? "Any amount is converted into whole days on this package."
+                      : "Optional — only when the client paid something now."
+                }
+              >
+                <input
+                  id="act-amount"
+                  className="field"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  value={activateDraft.amount}
+                  onChange={(event) => setActivateDraft((c) => ({ ...c, amount: event.target.value }))}
+                />
+              </FormField>
+              <FormField id="act-ref" label="Reference number" hint="Optional — the M-Pesa or receipt code.">
+                <input
+                  id="act-ref"
+                  className="field"
+                  autoComplete="off"
+                  value={activateDraft.reference}
+                  onChange={(event) => setActivateDraft((c) => ({ ...c, reference: event.target.value }))}
+                />
+              </FormField>
+              {formError ? <p className="text-sm text-destructive" role="alert">{formError}</p> : null}
+              <div className="flex justify-end gap-2">
+                <SecondaryButton type="button" onClick={() => setActivateTarget(null)} disabled={saving}>
+                  Cancel
+                </SecondaryButton>
+                <PrimaryButton type="submit" disabled={saving}>
+                  {saving ? "Activating…" : "Activate client"}
+                </PrimaryButton>
               </div>
             </form>
           </Dialog.Content>

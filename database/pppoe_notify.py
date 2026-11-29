@@ -1,7 +1,7 @@
 """PPPoE client SMS for expiry (before/after) and STK payment-link backup."""
 
 from datetime import date, timedelta
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 import gateway_store
 
@@ -285,10 +285,8 @@ def notify_ticket_done(cursor, subscriber_id):
 
 def notify_onboarded(cursor, subscriber_id):
     """Onboarding ticket submitted for an account that already exists — the
-    activation welcome when the client is paid/live, otherwise the pay link
-    that activates them once the full amount lands."""
-    import pppoe_store
-
+    activation welcome when the client has paid in full (or the package is
+    free), otherwise the pay link that activates them once it lands."""
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
@@ -296,7 +294,11 @@ def notify_onboarded(cursor, subscriber_id):
         return False
     if not row:
         return False
-    paid = str(row.get("billing_status") or "") == "paid" or pppoe_store.subscription_can_surf(row, date.today())
+    try:
+        price = Decimal(str(row.get("price") or 0))
+    except (InvalidOperation, TypeError, ValueError):
+        price = Decimal(0)
+    paid = str(row.get("billing_status") or "") == "paid" or price <= 0
     return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated")
 
 

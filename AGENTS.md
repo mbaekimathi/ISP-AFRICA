@@ -35,12 +35,19 @@ of a 409; `edit_subscriber` re-links `parent_id` when the phone changes.
 
 Technician submits provision the PPPoE account immediately — `create_onboarding`
 (`POST /api/client/onboardings`) and the ticket `onboard` action both call
-`pppoe_store.register_subscriber` and the dispatcher's `activate` only closes
-the ticket. `initialPayment` below the package price keeps the account
-`pending_activation` (restricted group) and sends the `accountCreated` SMS with
-the `{link}` pay-to-activate URL; covering the price passes `startDate: today`
-so the account starts `active` and gets the `accountActivated` welcome.
-`notify_onboarded` applies the same rule when the subscriber already exists.
+`pppoe_store.register_subscriber`. Staff never collect money at install: both
+endpoints ignore `initialPayment` / `mpesaReference` and provision the account
+unpaid, so it stays `pending_activation` (restricted group) and the
+`accountCreated` SMS carries the `{link}` pay-to-activate URL. Payment lands at
+activation — the dispatcher's `activate` dialog takes `amount` + optional
+`mpesaReference` and hands them to `pppoe_store.renew`, which prorates the
+amount into whole days (`pppoe_service.days_purchased` against price ×
+`cycleDays`), writes the invoice + payment, opens the session, and texts the
+`accountActivated` welcome with the expiry. An empty `amount` only closes the
+ticket when the account is already live (client paid via the link) or the
+package costs nothing — `onboarding_package_free` is the only zero-payment go-
+live. Admin flows (`/pppoe/register`, client import, edit subscriber) still
+record `initialPayment` normally.
 Startup (`ensure_schema`) runs `provision_pending_onboardings` to create the
 missing `pppoe_subscribers` row for submitted tickets filed before
 provisioning-at-submit — without it those clients never reach `/clients`.

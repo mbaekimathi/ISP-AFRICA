@@ -1028,6 +1028,7 @@ def packages_for_router(cursor, client_id, router_id):
                     "price": package["price"],
                     "downloadMbps": package["downloadMbps"],
                     "uploadMbps": package["uploadMbps"],
+                    "cycleDays": package_cycle_days(cursor, client_id, package["id"]),
                 }
             )
     return packages
@@ -2430,7 +2431,7 @@ def provision_pending_onboardings(cursor):
     created = []
     for row in cursor.fetchall():
         try:
-            register_subscriber(
+            body = register_subscriber(
                 cursor,
                 row["client_id"],
                 {
@@ -2449,6 +2450,10 @@ def provision_pending_onboardings(cursor):
                     "wifiPassword": row["wifi_password"] or "",
                 },
             )
+            if row["status"] == "completed" and body.get("id"):
+                # The dispatcher already confirmed the install — register the
+                # account fully so it lists and works like every other client.
+                activate(cursor, row["client_id"], body["id"])
             created.append(row["id"])
         except Exception as error:
             print(f"event=onboarding-provision ticket={row['id']} error={error}", flush=True)
