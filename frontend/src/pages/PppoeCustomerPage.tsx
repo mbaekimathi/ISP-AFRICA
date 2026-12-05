@@ -30,6 +30,7 @@ import {
   X,
   type LucideIcon,
 } from "lucide-react";
+import { CommunicateClientDialog } from "@/components/CommunicateClientDialog";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { FormField } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
@@ -430,7 +431,7 @@ function StatTile({
 
 export function PppoeCustomerPage() {
   const { subscriberId = "" } = useParams();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const { user } = useAuth();
   const [subscriber, setSubscriber] = useState<Subscriber | null>(null);
   const [message, setMessage] = useState("");
@@ -442,6 +443,7 @@ export function PppoeCustomerPage() {
   const [routerId, setRouterId] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [dialog, setDialog] = useState<DialogKind | null>(search.get("edit") === "1" ? "edit" : null);
+  const [messageOpen, setMessageOpen] = useState(false);
   const [busyAction, setBusyAction] = useState(false);
   const [reason, setReason] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
@@ -468,6 +470,8 @@ export function PppoeCustomerPage() {
   }
 
   useEffect(() => {
+    setSubscriber(null);
+    setMessage("");
     load();
     surfSinceRef.current = null;
     setLiveSamples([]);
@@ -530,6 +534,7 @@ export function PppoeCustomerPage() {
   useEffect(() => {
     if (!subscriber?.routerId) return;
     let stopped = false;
+    setHealthTrend(null);
     apiRequest<{ trend: TrendPoint[] }>(`/api/mikrotiks/${subscriber.routerId}/health?range=hours`)
       .then((body) => {
         if (!stopped) setHealthTrend(body.trend);
@@ -543,7 +548,12 @@ export function PppoeCustomerPage() {
   }, [subscriber?.routerId]);
 
   useEffect(() => {
+    if (search.get("message") === "1") setMessageOpen(true);
+  }, [search]);
+
+  useEffect(() => {
     let stopped = false;
+    setUsageTrend(null);
     apiRequest<{ trend?: TrendPoint[] }>(`/api/pppoe/subscribers/${subscriberId}/usage?range=hours`)
       .then((body) => {
         if (!stopped) setUsageTrend(Array.isArray(body.trend) ? body.trend : []);
@@ -600,6 +610,15 @@ export function PppoeCustomerPage() {
     if (subscriber) {
       setRouterId(subscriber.routerId);
       setPackageId(subscriber.packageId);
+    }
+  }
+
+  function closeMessage() {
+    setMessageOpen(false);
+    if (search.get("message")) {
+      const next = new URLSearchParams(search);
+      next.delete("message");
+      setSearch(next, { replace: true });
     }
   }
 
@@ -786,7 +805,7 @@ export function PppoeCustomerPage() {
               title: "Disconnected",
               detail: [
                 duration(session.duration),
-                `${bytes(session.bytesIn)}↓ ${bytes(session.bytesOut)}↑`,
+                `${bytes(session.bytesOut)}↓ ${bytes(session.bytesIn)}↑`,
                 session.cause,
               ]
                 .filter(Boolean)
@@ -999,8 +1018,8 @@ export function PppoeCustomerPage() {
             <div>
               <h2 className="text-sm font-semibold">Usage</h2>
               <p className="text-xs tabular-nums text-muted-foreground">
-                Last 30 days · {bytes(subscriber.usage.monthBytesIn + subscriber.usage.monthBytesOut)} ({bytes(subscriber.usage.monthBytesIn)}↓{" "}
-                {bytes(subscriber.usage.monthBytesOut)}↑)
+                Last 30 days · {bytes(subscriber.usage.monthBytesIn + subscriber.usage.monthBytesOut)} ({bytes(subscriber.usage.monthBytesOut)}↓{" "}
+                {bytes(subscriber.usage.monthBytesIn)}↑)
               </p>
             </div>
           </header>
@@ -1106,10 +1125,10 @@ export function PppoeCustomerPage() {
                 {devices.map((device) => {
                   const meta: string[] = [];
                   if (device.online && device.rates && (device.rates.downBps > 0 || device.rates.upBps > 0)) {
-                    meta.push(`${rateLabel(device.rates.upBps)}↓ ${rateLabel(device.rates.downBps)}↑`);
+                    meta.push(`${rateLabel(device.rates.downBps)}↓ ${rateLabel(device.rates.upBps)}↑`);
                   }
                   if (device.bytesIn > 0 || device.bytesOut > 0) {
-                    meta.push(`${bytes(device.bytesIn)}↓ ${bytes(device.bytesOut)}↑`);
+                    meta.push(`${bytes(device.bytesOut)}↓ ${bytes(device.bytesIn)}↑`);
                   }
                   if (device.sessions > 0) {
                     meta.push(`${device.sessions} session${device.sessions === 1 ? "" : "s"}`);
@@ -1616,6 +1635,8 @@ export function PppoeCustomerPage() {
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>
+
+      <CommunicateClientDialog open={messageOpen} onClose={closeMessage} subscriber={subscriber} />
     </div>
   );
 }

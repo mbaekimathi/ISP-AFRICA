@@ -155,6 +155,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "Client payments", to: `/pppoe/${id}/transactions` },
       { label: "Client usage", to: `/pppoe/${id}` },
       { label: "Remote access", to: `/pppoe/${id}/remote-access` },
+      { label: "Communicate to client", to: `/pppoe/${id}?message=1` },
       { label: "All clients", to: "/clients" },
     ];
   }

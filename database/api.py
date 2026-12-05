@@ -1362,6 +1362,74 @@ def send_sms(row, phone, message):
         return {"ok": False, "reason": f"The SMS API could not be reached: {getattr(error, 'reason', error)}."}
 
 
+def send_whatsapp(row, phone, message):
+    """Deliver one WhatsApp text through the saved Meta Cloud API settings.
+    Free-form text only reaches numbers inside the 24-hour customer-service
+    window — outside it Meta expects an approved template and rejects."""
+    import urllib.error
+    import urllib.request
+
+    row = row or {}
+    details = communication_details(row.get("details"))
+    if details.get("enabled") is False:
+        return {"ok": False, "reason": "The WhatsApp channel is turned off."}
+    endpoint = str(row.get("endpoint") or "").strip().rstrip("/")
+    token = open_secret(row.get("api_key") or "")
+    version = str(details.get("apiVersion") or "").strip().strip("/")
+    sender = str(row.get("sender") or "").strip()
+    to = sms_destination(phone)
+    text = str(message or "").strip()
+    if not endpoint:
+        return {"ok": False, "reason": "Save the WhatsApp API endpoint first."}
+    if not token:
+        return {"ok": False, "reason": "Save the WhatsApp access token first."}
+    if not sender:
+        return {"ok": False, "reason": "Save the WhatsApp phone number ID first."}
+    if not to:
+        return {"ok": False, "reason": "That client has no valid phone number."}
+    if not text:
+        return {"ok": False, "reason": "Enter a message to send."}
+    target = f"{endpoint}/{version + '/' if version else ''}{sender}/messages"
+    body = json.dumps(
+        {
+            "messaging_product": "whatsapp",
+            "to": to,
+            "type": "text",
+            "text": {"preview_url": True, "body": text},
+        }
+    ).encode()
+    request = urllib.request.Request(
+        target,
+        data=body,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": HTTP_USER_AGENT,
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            code = response.status
+            response.read(4000)
+        if code >= 400:
+            return {"ok": False, "reason": f"The WhatsApp API returned HTTP {code}."}
+        return {"ok": True, "reason": f"Sent (HTTP {code})."}
+    except urllib.error.HTTPError as error:
+        detail = ""
+        try:
+            detail = error.read().decode("utf-8", errors="replace")[:180]
+        except Exception:
+            detail = ""
+        return {
+            "ok": False,
+            "reason": f"The WhatsApp API rejected the message (HTTP {error.code}).{(' ' + detail) if detail else ''}",
+        }
+    except (urllib.error.URLError, OSError, ValueError) as error:
+        return {"ok": False, "reason": f"The WhatsApp API could not be reached: {getattr(error, 'reason', error)}."}
+
+
 def log_communication_dispatch(cursor, client_id, channel, source, recipient, subject, detail, outcome):
     """Best-effort audit row for one SMS/WhatsApp/email send — powers the
     communication status page; a logging failure never blocks the send."""
@@ -9359,14 +9427,16 @@ document.getElementById('pay').onclick=async function(){{
             raise ApiError(404, "That notification was not found.")
         if row["ok"]:
             raise ApiError(400, "Only failed notifications can be resent.")
-        if row["channel"] not in {"sms", "email"}:
-            raise ApiError(400, "Only SMS and email notifications can be resent.")
+        if row["channel"] not in {"sms", "whatsapp", "email"}:
+            raise ApiError(400, "Only SMS, WhatsApp, and email notifications can be resent.")
         return row
 
     @staticmethod
     def deliver_dispatch(channel, row, dispatch):
         if channel == "sms":
             return send_sms(row, dispatch["recipient"], dispatch["detail"])
+        if channel == "whatsapp":
+            return send_whatsapp(row, dispatch["recipient"], dispatch["detail"])
         return send_email(row, dispatch["recipient"], dispatch["subject"], dispatch["detail"])
 
     def resend_communication(self, cursor, payload, token):
@@ -9735,10 +9805,30 @@ document.getElementById('pay').onclick=async function(){{
         )
         mode, sms = self.active_sms_row(cursor, client_id)
         details = communication_details((sms or {}).get("details"))
+        channels = {}
+        for channel in ("sms", "whatsapp", "email"):
+            channel_mode, row = load_active_channel(cursor, client_id, channel)
+            channel_details = communication_details((row or {}).get("details"))
+            enabled = bool(channel_details.get("enabled", True))
+            endpoint = bool((row or {}).get("endpoint"))
+            sender = str((row or {}).get("sender") or "").strip()
+            if channel == "email":
+                ready = bool(row and enabled and endpoint and sender)
+            else:
+                ready = bool(row and enabled and endpoint and (row or {}).get("api_key"))
+                if channel == "whatsapp":
+                    ready = ready and bool(sender)
+            channels[channel] = {
+                "ready": ready,
+                "mode": channel_mode,
+                "sender": sender,
+            }
+        channels["sms"]["provider"] = clean_sms_provider(details.get("provider"), (sms or {}).get("endpoint"))
         return {
             "pppoe": {"routers": pppoe_routers},
             "hotspot": {"routers": hotspot_routers},
             "routers": pppoe_routers,
+            "channels": channels,
             "sms": {
                 "ready": bool(sms and details.get("enabled", True) and sms.get("endpoint") and sms.get("api_key")),
                 "mode": mode,
@@ -9754,9 +9844,15 @@ document.getElementById('pay').onclick=async function(){{
             raise ApiError(400, "Enter a message of up to 640 characters.")
         if any(ord(character) < 9 or ord(character) in {11, 12} or 14 <= ord(character) < 32 for character in message):
             raise ApiError(400, "The message contains characters that cannot be sent.")
+        channel = str(payload.get("channel") or "sms").strip().lower()
+        if channel not in {"sms", "whatsapp", "email"}:
+            raise ApiError(400, "Choose SMS, WhatsApp, or email.")
         service = str(payload.get("service") or "pppoe").strip().lower()
         if service not in {"pppoe", "hotspot"}:
             raise ApiError(400, "Choose PPPoE or hotspot clients.")
+        if service == "hotspot" and channel == "email":
+            raise ApiError(400, "Hotspot clients cannot receive email — pick SMS or WhatsApp.")
+        subject = str(payload.get("subject") or "").strip() or "A message from your ISP"
         raw_ids = payload.get("subscriberIds") or []
         if not isinstance(raw_ids, list) or not raw_ids:
             raise ApiError(400, "Select at least one client to message.")
@@ -9774,7 +9870,7 @@ document.getElementById('pay').onclick=async function(){{
         if service == "pppoe":
             cursor.execute(
                 f"""
-                SELECT id, first_name, last_name, phone
+                SELECT id, first_name, last_name, phone, email
                 FROM pppoe_subscribers
                 WHERE client_id = %s AND id IN ({marks})
                   AND COALESCE(service, 'pppoe') = 'pppoe'
@@ -9787,6 +9883,7 @@ document.getElementById('pay').onclick=async function(){{
                         "id": row["id"],
                         "name": f"{row['first_name']} {row['last_name']}".strip(),
                         "phone": row["phone"],
+                        "email": row["email"],
                     }
                 )
         else:
@@ -9816,20 +9913,42 @@ document.getElementById('pay').onclick=async function(){{
                 )
         if not targets:
             raise ApiError(400, "None of the selected clients could be found.")
-        mode, sms = self.active_sms_row(cursor, client_id)
-        if not sms:
-            raise ApiError(400, "Set up an SMS gateway under Communications before sending.")
-        details = communication_details(sms.get("details"))
+        mode, channel_row = load_active_channel(cursor, client_id, channel)
+        labels = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "email"}
+        if not channel_row:
+            raise ApiError(400, f"Set up a {labels[channel]} gateway under Communications before sending.")
+        details = communication_details(channel_row.get("details"))
         if details.get("enabled") is False:
-            raise ApiError(400, "Turn on the SMS channel before sending.")
+            raise ApiError(400, f"Turn on the {labels[channel]} channel before sending.")
+        import pppoe_notify
+
+        def deliver(row):
+            recipient = row["email"] if channel == "email" else row["phone"]
+            text = message
+            if service == "pppoe":
+                billing_row = pppoe_notify._subscriber_billing_row(cursor, row["id"])
+                if billing_row:
+                    text = fill_notification_message(
+                        message, pppoe_notify.subscriber_message_values(cursor, billing_row)
+                    ).strip() or message
+            else:
+                text = fill_notification_message(message, {"name": row["name"], "phone": row["phone"]}).strip() or message
+            if channel == "sms":
+                outcome = send_sms(channel_row, recipient, text)
+            elif channel == "whatsapp":
+                outcome = send_whatsapp(channel_row, recipient, text)
+            else:
+                outcome = send_email(channel_row, recipient, subject, text)
+            return recipient, text, outcome
+
         results = []
         sent = 0
         failed = 0
         for row in targets:
-            outcome = send_sms(sms, row["phone"], message)
+            recipient, text, outcome = deliver(row)
             log_communication_dispatch(
-                cursor, client_id, "sms", mode, row["phone"],
-                f"Client message · {row['name']}", message, outcome,
+                cursor, client_id, channel, mode, recipient or row["phone"] or "-",
+                f"Client message · {row['name']}", text, outcome,
             )
             ok = bool(outcome.get("ok"))
             if ok:
@@ -9841,6 +9960,7 @@ document.getElementById('pay').onclick=async function(){{
                     "id": row["id"],
                     "name": row["name"],
                     "phone": row["phone"],
+                    "recipient": recipient,
                     "ok": ok,
                     "reason": outcome.get("reason") or "",
                 }
@@ -9849,6 +9969,7 @@ document.getElementById('pay').onclick=async function(){{
             "sent": sent,
             "failed": failed,
             "mode": mode,
+            "channel": channel,
             "service": service,
             "results": results,
         }

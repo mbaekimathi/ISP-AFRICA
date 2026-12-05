@@ -63,6 +63,7 @@ const ITEM_ICONS: Record<string, { icon: LucideIcon; chip: string }> = {
   Packages: { icon: Package, chip: "bg-cyan-500/15 text-cyan-400" },
   Payments: { icon: CreditCard, chip: "bg-green-500/15 text-green-400" },
   Communications: { icon: MessageSquare, chip: "bg-blue-500/15 text-blue-400" },
+  "Communicate to client": { icon: MessageCircle, chip: "bg-blue-500/15 text-blue-400" },
   SMS: { icon: Phone, chip: "bg-sky-500/15 text-sky-400" },
   WhatsApp: { icon: MessageCircle, chip: "bg-emerald-500/15 text-emerald-400" },
   Email: { icon: Mail, chip: "bg-amber-500/15 text-amber-400" },
