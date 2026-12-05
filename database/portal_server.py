@@ -660,7 +660,7 @@ def offer_cycle_days(offer, fallback=30):
     return max(1, int(fallback or 30))
 
 
-def pay_page(row, offers, payment):
+def pay_page(row, offers, payment, minimum=None):
     name = esc(f"{row['first_name']} {row['last_name']}".strip()) or "Customer"
     phone = esc(row["phone"])
     own = str(row["package_id"] or "")
@@ -683,6 +683,8 @@ def pay_page(row, offers, payment):
         (offer for offer in offers if str(offer["id"]) == own or not own_listed), offers[0] if offers else None
     )
     default_price = ksh(chosen_offer["price"]) if chosen_offer else "0"
+    minimum = Decimal(str(minimum or 0))
+    min_hint = f"Smallest payment: KSh {esc(ksh(minimum))}. " if minimum > 0 else "Pay any amount — "
     stk = ""
     if payment:
         stk = f"""
@@ -694,11 +696,12 @@ def pay_page(row, offers, payment):
 <p class=hint id=days></p>
 <button id=paybtn type=button onclick="pay()">Pay with M-Pesa</button>
 <div id=msg aria-live=polite></div>
-<p class=hint>Pay any amount — surfing days update as you type. You'll get a prompt on the phone to approve.</p>
+<p class=hint>{min_hint}Surfing days update as you type. You'll get a prompt on the phone to approve.</p>
 <script>
 const BRAND={json.dumps(BRAND)};
 const PKG={json.dumps(pkg_js)};
 const CYCLE={cycle};
+const MIN={cents(minimum)};
 const SIG={json.dumps(pay_signature(row, offers, payment))};
 let cid=null;
 let dirty=false;
@@ -771,6 +774,8 @@ async function online(){{
 async function pay(){{
  const pkg=sel();
  if(!pkg){{document.getElementById('msg').innerHTML='<div class=err>Pick a package first.</div>';return;}}
+ const paid=Math.round(parseFloat(String(document.getElementById('amount').value||'0').replace(/,/g,''))*100)||0;
+ if(MIN&&paid<MIN){{document.getElementById('msg').innerHTML='<div class=err>The smallest payment is '+money(MIN)+'.</div>';return;}}
  if(paying)return;
  paying=true;
  const btn=document.getElementById('paybtn');
@@ -1349,6 +1354,19 @@ def support_phone(cursor, client_id):
         cursor.execute("SELECT phone FROM isp_clients WHERE id = %s", (client_id,))
         phone = str((cursor.fetchone() or {}).get("phone") or "").strip()
     return phone
+
+
+def min_stk_amount(cursor, client_id):
+    """Lowest payment the client's self-service pages accept per M-Pesa
+    prompt — set on Billings → Client settings; zero means no floor."""
+    try:
+        cursor.execute(
+            "SELECT min_stk_amount FROM isp_company_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        return Decimal(str((cursor.fetchone() or {}).get("min_stk_amount") or 0))
+    except Exception:
+        return Decimal("0")
 
 
 def hotspot_pick(offer, checked, customize):
@@ -2593,9 +2611,10 @@ class PortalHandler(BaseHTTPRequestHandler):
             with db.cursor() as cursor:
                 payment = daraja_settings(cursor, row["client_id"])
                 offers = pppoe_offers(cursor, row)
+                minimum = min_stk_amount(cursor, row["client_id"])
         finally:
             db.close()
-        self._send(pay_page(row, offers, payment))
+        self._send(pay_page(row, offers, payment, minimum))
 
     def hotspot_get(self, path, query):
         if path.startswith("/hotspot-page/"):
@@ -2670,6 +2689,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     None,
                 )
                 settings = daraja_settings(cursor, row["client_id"])
+                minimum = min_stk_amount(cursor, row["client_id"])
         finally:
             db.close()
         if not offer:
@@ -2683,6 +2703,12 @@ class PortalHandler(BaseHTTPRequestHandler):
             return self._send(b'{"error":"Enter the amount to recharge."}', 400, "application/json")
         if amount <= 0 or amount > Decimal("99999999.99"):
             return self._send(b'{"error":"Enter the amount to recharge."}', 400, "application/json")
+        if minimum and amount < minimum:
+            return self._send(
+                json.dumps({"error": f"The smallest payment is KSh {ksh(minimum)}."}).encode(),
+                400,
+                "application/json",
+            )
         if not settings or not settings["passkey"]:
             return self._send(b'{"error":"M-Pesa prompts are not configured yet."}', 503, "application/json")
         amount = whole_shillings(amount)

@@ -359,7 +359,7 @@ export function MikrotiksPage() {
   }
 
   return (
-    <div className="page-shell py-8">
+    <div className="page-shell py-5 sm:py-8">
       <PageHeader title="Mikrotiks" description={page ? `${page.total} routers.` : "Loading routers."} />
       {saved.error || actionError ? (
         <p className="notice mt-4" role="alert">
@@ -397,7 +397,7 @@ export function MikrotiksPage() {
       ) : null}
 
       {page && page.devices.length > 0 ? (
-        <div className="mt-6 grid gap-6">
+        <div className="mt-4 grid gap-5 sm:mt-6 sm:gap-6">
           {groups.length > 1 ? (
             <div className="flex flex-wrap gap-2" aria-label="Location categories">
               <button
@@ -464,7 +464,7 @@ export function MikrotiksPage() {
                   </p>
                 </div>
               </div>
-              <ul className="-mx-1 flex snap-x snap-mandatory gap-4 overflow-x-auto px-1 pb-2">
+              <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 {group.devices.map((device) => {
                   const suspended = device.status === "suspended";
                   const busy = busyId === device.id;
@@ -472,9 +472,9 @@ export function MikrotiksPage() {
                   const StatusIcon = connection.Icon;
                   const healthPercent = typeof device.healthPercent === "number" ? device.healthPercent : 100;
                   return (
-                    <li key={device.id} className="w-[min(100%,22rem)] shrink-0 snap-start">
-                      <article className="card flex h-full flex-col p-5 transition-transform duration-fast ease-out hover:-translate-y-0.5">
-                        <div className="flex items-start justify-between gap-3">
+                    <li key={device.id} className="min-w-0">
+                      <article className="card flex h-full flex-col p-4 transition-transform duration-fast ease-out hover:-translate-y-0.5 sm:p-5">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-muted text-muted-foreground">
@@ -540,17 +540,34 @@ export function MikrotiksPage() {
                         ) : null}
 
                         <div className="mt-auto flex flex-wrap gap-2 pt-5">
-                          <PrimaryButton to={href(`/mikrotiks/${device.id}`)}>View live</PrimaryButton>
+                          <PrimaryButton to={href(`/mikrotiks/${device.id}`)} className="max-sm:flex-1">
+                            View live
+                          </PrimaryButton>
                           {device.pendingAction ? (
-                            <SecondaryButton type="button" disabled={busy} onClick={() => void cancelPending(device)}>
+                            <SecondaryButton
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void cancelPending(device)}
+                              className="max-sm:flex-1"
+                            >
                               {busy ? "Cancelling…" : "Cancel email"}
                             </SecondaryButton>
                           ) : (
                             <>
-                              <SecondaryButton type="button" disabled={busy} onClick={() => void setSuspended(device, !suspended)}>
+                              <SecondaryButton
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void setSuspended(device, !suspended)}
+                                className="max-sm:flex-1"
+                              >
                                 {suspended ? "Unsuspend" : busy ? "Emailing…" : "Suspend"}
                               </SecondaryButton>
-                              <SecondaryButton type="button" disabled={busy || busyId !== null} onClick={() => void requestDelete(device)}>
+                              <SecondaryButton
+                                type="button"
+                                disabled={busy || busyId !== null}
+                                onClick={() => void requestDelete(device)}
+                                className="max-sm:flex-1"
+                              >
                                 {busy ? "Emailing…" : "Delete"}
                               </SecondaryButton>
                             </>

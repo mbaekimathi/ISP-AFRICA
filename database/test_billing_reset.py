@@ -16,9 +16,11 @@ TABLES = (
     "gateway_ledger_entries",
 )
 
+IN_FLIGHT = ("pending", "processing")
+
 
 class LedgerCursor:
-    """Row-level fake for the DELETE/SELECT statements reset_transactions runs."""
+    """Row-level fake for the DELETE/UPDATE/SELECT statements reset_transactions runs."""
 
     def __init__(self):
         self.tables = {name: {} for name in TABLES}
@@ -45,17 +47,30 @@ class LedgerCursor:
         if flat.startswith("DELETE FROM"):
             table = flat.split()[2]
             client = args[0]
-            ids = set(args[1:]) if " IN (" in flat else None
-            column = "payment_id" if table == "gateway_ledger_entries" else "id"
+            ids = set(args[1:]) if "id IN (" in flat else None
+            skips_in_flight = "status NOT IN" in flat
             for key, row in list(self.tables[table].items()):
                 if row.get("client_id") != client:
                     continue
-                if "payment_id IS NOT NULL" in flat:
-                    if not row.get("payment_id"):
-                        continue
-                elif ids is not None and row.get(column) not in ids:
+                if skips_in_flight and row.get("status") in IN_FLIGHT:
+                    continue
+                if ids is not None and row.get("id") not in ids:
                     continue
                 del self.tables[table][key]
+                self.rowcount += 1
+            return
+        if flat.startswith("UPDATE"):
+            table = flat.split()[1]
+            client = args[0]
+            ids = set(args[1:]) if "id IN (" in flat else None
+            for row in self.tables[table].values():
+                if row.get("client_id") != client:
+                    continue
+                if row.get("status") not in IN_FLIGHT:
+                    continue
+                if ids is not None and row.get("id") not in ids:
+                    continue
+                row["status"] = "failed"
                 self.rowcount += 1
             return
         raise AssertionError(f"unexpected SQL: {flat}")
@@ -97,8 +112,8 @@ class ResetTransactionsTests(unittest.TestCase):
     def test_all_mode_clears_only_client_rows(self):
         self.cursor.seed("pppoe_payments", row("p1"), row("p2"), row("px", client="client-2"))
         self.cursor.seed("pppoe_invoices", row("i1"), row("ix", client="client-2"))
-        self.cursor.seed("pppoe_stk_requests", row("s1"))
-        self.cursor.seed("hotspot_purchases", row("h1"))
+        self.cursor.seed("pppoe_stk_requests", row("s1", status="paid"))
+        self.cursor.seed("hotspot_purchases", row("h1", status="paid"))
         self.cursor.seed("gateway_payments", row("g1"), row("gx", client="client-2"))
         self.cursor.seed(
             "gateway_ledger_entries",
@@ -111,19 +126,56 @@ class ResetTransactionsTests(unittest.TestCase):
         self.assertEqual(counts["invoices"], 1)
         self.assertEqual(counts["stk"], 1)
         self.assertEqual(counts["purchases"], 1)
-        self.assertEqual(counts["gateway"], 1)
-        self.assertEqual(counts["ledger"], 1)
         self.assertEqual(set(self.cursor.tables["pppoe_payments"]), {"px"})
         self.assertEqual(set(self.cursor.tables["pppoe_invoices"]), {"ix"})
         self.assertEqual(set(self.cursor.tables["pppoe_stk_requests"]), set())
         self.assertEqual(set(self.cursor.tables["hotspot_purchases"]), set())
-        self.assertEqual(set(self.cursor.tables["gateway_payments"]), {"gx"})
-        self.assertEqual(set(self.cursor.tables["gateway_ledger_entries"]), {"e2", "ex"})
+
+    def test_all_mode_never_touches_company_custody(self):
+        """Pooled collections and the append-only ledger are settlement
+        records — a billing reset must leave every row standing."""
+        self.cursor.seed("gateway_payments", row("g1"), row("gx", client="client-2"))
+        self.cursor.seed(
+            "gateway_ledger_entries",
+            row("e1", payment_id="g1", type="collection"),
+            row("e2", payout_id="po1", type="payout", payment_id=None),
+            row("ex", client="client-2", payment_id="gx"),
+        )
+        counts = pppoe_store.reset_transactions(self.cursor, "client-1", "all")
+        self.assertEqual(counts["gateway"], 0)
+        self.assertEqual(counts["ledger"], 0)
+        self.assertEqual(set(self.cursor.tables["gateway_payments"]), {"g1", "gx"})
+        self.assertEqual(set(self.cursor.tables["gateway_ledger_entries"]), {"e1", "e2", "ex"})
+
+    def test_all_mode_fails_in_flight_prompts_instead_of_deleting(self):
+        """A pending prompt deleted mid-payment would confirm into the pool
+        with no request left to credit — fail it so fulfil can still claim."""
+        self.cursor.seed(
+            "pppoe_stk_requests",
+            row("s-pend", status="pending"),
+            row("s-proc", status="processing"),
+            row("s-paid", status="paid"),
+        )
+        self.cursor.seed(
+            "hotspot_purchases",
+            row("h-pend", status="pending"),
+            row("h-paid", status="paid"),
+        )
+        counts = pppoe_store.reset_transactions(self.cursor, "client-1", "all")
+        self.assertEqual(counts["stk"], 1)
+        self.assertEqual(counts["purchases"], 1)
+        stk = self.cursor.tables["pppoe_stk_requests"]
+        self.assertEqual(stk["s-pend"]["status"], "failed")
+        self.assertEqual(stk["s-proc"]["status"], "failed")
+        self.assertNotIn("s-paid", stk)
+        purchases = self.cursor.tables["hotspot_purchases"]
+        self.assertEqual(purchases["h-pend"]["status"], "failed")
+        self.assertNotIn("h-paid", purchases)
 
     def test_selected_mode_deletes_payment_and_linked_invoice(self):
         self.cursor.seed("pppoe_payments", row("p1", invoice_id="i1"), row("p2"))
         self.cursor.seed("pppoe_invoices", row("i1"), row("i2"))
-        self.cursor.seed("pppoe_stk_requests", row("s1"), row("s2"))
+        self.cursor.seed("pppoe_stk_requests", row("s1", status="paid"), row("s2", status="failed"))
         counts = pppoe_store.reset_transactions(
             self.cursor, "client-1", "selected", [("pay", "p1"), ("stk", "s1")]
         )
@@ -134,7 +186,7 @@ class ResetTransactionsTests(unittest.TestCase):
         self.assertEqual(set(self.cursor.tables["pppoe_invoices"]), {"i2"})
         self.assertEqual(set(self.cursor.tables["pppoe_stk_requests"]), {"s2"})
 
-    def test_selected_mode_scopes_to_client_and_clears_gateway_ledger(self):
+    def test_selected_mode_never_touches_company_custody(self):
         self.cursor.seed("gateway_payments", row("g1"), row("g2"), row("gx", client="client-2"))
         self.cursor.seed(
             "gateway_ledger_entries",
@@ -142,19 +194,33 @@ class ResetTransactionsTests(unittest.TestCase):
             row("e2", payment_id="g2"),
             row("ex", client="client-2", payment_id="gx"),
         )
-        self.cursor.seed("hotspot_purchases", row("h1"), row("hx", client="client-2"))
+        self.cursor.seed("hotspot_purchases", row("h1", status="paid"), row("hx", client="client-2", status="paid"))
         counts = pppoe_store.reset_transactions(
             self.cursor,
             "client-1",
             "selected",
             [("gw", "g1"), ("gw", "gx"), ("hot", "h1"), ("hot", "hx")],
         )
-        self.assertEqual(counts["gateway"], 1)
+        self.assertEqual(counts["gateway"], 0)
+        self.assertEqual(counts["ledger"], 0)
         self.assertEqual(counts["purchases"], 1)
-        self.assertEqual(counts["ledger"], 1)
-        self.assertEqual(set(self.cursor.tables["gateway_payments"]), {"g2", "gx"})
-        self.assertEqual(set(self.cursor.tables["gateway_ledger_entries"]), {"e2", "ex"})
+        self.assertEqual(set(self.cursor.tables["gateway_payments"]), {"g1", "g2", "gx"})
+        self.assertEqual(set(self.cursor.tables["gateway_ledger_entries"]), {"e1", "e2", "ex"})
         self.assertEqual(set(self.cursor.tables["hotspot_purchases"]), {"hx"})
+
+    def test_selected_mode_keeps_in_flight_prompts(self):
+        self.cursor.seed(
+            "pppoe_stk_requests",
+            row("s-pend", status="pending"),
+            row("s-paid", status="paid"),
+        )
+        counts = pppoe_store.reset_transactions(
+            self.cursor, "client-1", "selected", [("stk", "s-pend"), ("stk", "s-paid")]
+        )
+        self.assertEqual(counts["stk"], 1)
+        stk = self.cursor.tables["pppoe_stk_requests"]
+        self.assertEqual(stk["s-pend"]["status"], "failed")
+        self.assertNotIn("s-paid", stk)
 
     def test_selected_mode_ignores_unowned_ids(self):
         self.cursor.seed("pppoe_invoices", row("ix", client="client-2"))

@@ -275,7 +275,7 @@ export function NetworkAnalysis() {
         <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-3">
           <Metric
             label="PPPoE down"
-            value={summary ? bytes(summary.usageToday.pppoe.bytesIn) : "—"}
+            value={summary ? bytes(summary.usageToday.pppoe.bytesOut) : "—"}
             detail="Download today"
             to={home("/clients/usage")}
             tone="info"
@@ -283,7 +283,7 @@ export function NetworkAnalysis() {
           />
           <Metric
             label="PPPoE up"
-            value={summary ? bytes(summary.usageToday.pppoe.bytesOut) : "—"}
+            value={summary ? bytes(summary.usageToday.pppoe.bytesIn) : "—"}
             detail="Upload today"
             to={home("/clients/usage")}
             tone="info"
@@ -291,7 +291,7 @@ export function NetworkAnalysis() {
           />
           <Metric
             label="Hotspot down"
-            value={summary ? bytes(summary.usageToday.hotspot.bytesIn) : "—"}
+            value={summary ? bytes(summary.usageToday.hotspot.bytesOut) : "—"}
             detail="Download today"
             to={home("/clients/hotspot/usage")}
             tone="info"
@@ -299,7 +299,7 @@ export function NetworkAnalysis() {
           />
           <Metric
             label="Hotspot up"
-            value={summary ? bytes(summary.usageToday.hotspot.bytesOut) : "—"}
+            value={summary ? bytes(summary.usageToday.hotspot.bytesIn) : "—"}
             detail="Upload today"
             to={home("/clients/hotspot/usage")}
             tone="info"
@@ -376,7 +376,7 @@ function RouterUsageList({
               <div className="mt-3">
                 <p className="text-lg font-semibold tabular tracking-tight">{bytes(total)}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground tabular">
-                  ↓ {bytes(router.bytesIn)} · ↑ {bytes(router.bytesOut)}
+                  ↓ {bytes(router.bytesOut)} · ↑ {bytes(router.bytesIn)}
                 </p>
               </div>
               <div className="mt-auto pt-4">

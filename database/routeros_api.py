@@ -13,6 +13,8 @@ import os
 import re
 import secrets
 import socket
+import threading
+import time
 from datetime import datetime, timedelta
 
 import wg_host
@@ -445,6 +447,38 @@ def optional_rows(sock, reader, command):
         return []
 
 
+# A management tunnel that just timed out stays marked down briefly so page
+# loads fail fast instead of every read paying the full connect timeout.
+_DOWN_TTL = 20.0
+_down_hosts = {}
+_down_lock = threading.Lock()
+
+
+def dial(host, port, timeout, opener=None):
+    """TCP connect for live reads; negative-caches dead tunnels for _DOWN_TTL."""
+    if opener is not None:
+        return opener((host, port), timeout)
+    key = (host, port)
+    with _down_lock:
+        if _down_hosts.get(key, 0) > time.monotonic():
+            raise RouterError("The management tunnel did not answer.")
+    try:
+        sock = socket.create_connection((host, port), timeout)
+    except OSError as error:
+        with _down_lock:
+            _down_hosts[key] = time.monotonic() + _DOWN_TTL
+        raise RouterError("The management tunnel did not answer.") from error
+    with _down_lock:
+        _down_hosts.pop(key, None)
+    return sock
+
+
+def login(sock, reader, password):
+    rows = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
+    if any(row.get("ret") for row in rows):
+        raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
+
+
 def memory_label(value):
     try:
         amount = int(value)
@@ -577,24 +611,7 @@ def read_router(host, password, timeout=4, port=API_PORT, opener=None):
     }
 
 
-def subscriber_rates(host, password, username, timeout=4, port=API_PORT, opener=None):
-    """Instantaneous rx/tx rates for the subscriber's dynamic <pppoe-username> interface."""
-    connect = opener or socket.create_connection
-    try:
-        sock = connect((host, port), timeout)
-    except OSError as error:
-        raise RouterError("The management tunnel did not answer.") from error
-    try:
-        sock.settimeout(timeout)
-        reader = ByteReader(sock)
-        login = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
-        if any(row.get("ret") for row in login):
-            raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
-        rows = talk(sock, reader, ["/interface/monitor-traffic", f"=interface=<pppoe-{username}>", "=once="])
-    finally:
-        sock.close()
-    row = rows[0] if rows else {}
-
+def _rate_snapshot(row):
     def rate(key):
         try:
             return int(float(row.get(key) or 0))
@@ -602,6 +619,26 @@ def subscriber_rates(host, password, username, timeout=4, port=API_PORT, opener=
             return 0
 
     return {"rxBps": rate("rx-bits-per-second"), "txBps": rate("tx-bits-per-second")}
+
+
+def _monitor_rates(sock, reader, username):
+    try:
+        rows = talk(sock, reader, ["/interface/monitor-traffic", f"=interface=<pppoe-{username}>", "=once="])
+    except RouterError:
+        return None
+    return _rate_snapshot(rows[0] if rows else {})
+
+
+def subscriber_rates(host, password, username, timeout=4, port=API_PORT, opener=None):
+    """Instantaneous rx/tx rates for the subscriber's dynamic <pppoe-username> interface."""
+    sock = dial(host, port, timeout, opener)
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        login(sock, reader, password)
+        return _monitor_rates(sock, reader, username)
+    finally:
+        sock.close()
 
 
 def norm_mac(value):
@@ -621,29 +658,7 @@ def byte_count(value):
         return 0
 
 
-def live_sessions(host, password, username, timeout=4, port=API_PORT, opener=None):
-    """Live PPPoE sessions for a subscriber, read straight from the router.
-
-    Returns one entry per dialed-in device: {mac, ip, uptime, seconds,
-    bytesIn, bytesOut}. Raises RouterError when the router can't be read.
-    """
-    connect = opener or socket.create_connection
-    try:
-        sock = connect((host, port), timeout)
-    except OSError as error:
-        raise RouterError("The management tunnel did not answer.") from error
-    try:
-        sock.settimeout(timeout)
-        reader = ByteReader(sock)
-        login = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
-        if any(row.get("ret") for row in login):
-            raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
-        servers = talk(sock, reader, ["/interface/pppoe-server/print"])
-        actives = [row for row in talk(sock, reader, ["/ppp/active/print"]) if row.get("name") == username]
-        counters = {row.get("name"): row for row in talk(sock, reader, ["/interface/print"])}
-    finally:
-        sock.close()
-
+def _session_rows(servers, actives, counters, username):
     sessions = []
     for server in servers:
         if server.get("user") != username or server.get("dynamic") != "true":
@@ -679,6 +694,25 @@ def live_sessions(host, password, username, timeout=4, port=API_PORT, opener=Non
                 }
             )
     return sessions
+
+
+def live_sessions(host, password, username, timeout=4, port=API_PORT, opener=None):
+    """Live PPPoE sessions for a subscriber, read straight from the router.
+
+    Returns one entry per dialed-in device: {mac, ip, uptime, seconds,
+    bytesIn, bytesOut}. Raises RouterError when the router can't be read.
+    """
+    sock = dial(host, port, timeout, opener)
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        login(sock, reader, password)
+        servers = talk(sock, reader, ["/interface/pppoe-server/print"])
+        actives = [row for row in talk(sock, reader, ["/ppp/active/print"]) if row.get("name") == username]
+        counters = {row.get("name"): row for row in talk(sock, reader, ["/interface/print"])}
+    finally:
+        sock.close()
+    return _session_rows(servers, actives, counters, username)
 
 
 def is_bridge_interface(name):
@@ -914,19 +948,13 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
     NAT'd — registration rows only ever enrich gadgets the port scope
     already admitted.
     """
-    connect = opener or socket.create_connection
-    try:
-        sock = connect((host, port), timeout)
-    except OSError as error:
-        raise RouterError("The management tunnel did not answer.") from error
+    sock = dial(host, port, timeout, opener)
     dns_static = []
     connections = []
     try:
         sock.settimeout(timeout)
         reader = ByteReader(sock)
-        login = talk(sock, reader, ["/login", f"=name={API_USER}", f"=password={password}"])
-        if any(row.get("ret") for row in login):
-            raise RouterError("This router still uses the old API login. RouterOS 7 is required.")
+        login(sock, reader, password)
         arp = optional_rows(sock, reader, "/ip/arp/print")
         leases = optional_rows(sock, reader, "/ip/dhcp-server/lease/print")
         bridge_hosts = optional_rows(sock, reader, "/interface/bridge/host/print")
@@ -946,7 +974,12 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
             connections = optional_rows(sock, reader, "/ip/firewall/connection/print")
     finally:
         sock.close()
+    return _finish_gadgets(gadgets, dns_static, connections)
 
+
+def _finish_gadgets(gadgets, dns_static, connections):
+    """Name gadgets from DNS static entries, fold connection-table bytes and
+    live rates into IP-bearing gadgets, and order the list for display."""
     by_ip = {}
     for item in gadgets:
         if item["ip"]:
@@ -976,6 +1009,64 @@ def lan_gadgets(host, password, interface="", peer_mac="", timeout=4, port=API_P
             dst["upBps"] += repl_rate
             dst["online"] = True
     return sorted(gadgets, key=lambda item: (not item["online"], -(item["downBps"] + item["upBps"]), item["name"] or item["mac"]))[:40]
+
+
+def subscriber_live(host, password, username, saved_access="", timeout=4, port=API_PORT, opener=None):
+    """Everything the PPPoE client page polls, in one API session.
+
+    One connect + login replaces the three separate live_sessions /
+    subscriber_rates / lan_gadgets reads, and the LAN tables are only read
+    once the session rows prove a safe scope (saved access port, learned
+    session interface, or the dialing CPE's MAC). Returns
+    {"sessions", "rates", "gadgets"}; raises RouterError when the router
+    can't be read.
+    """
+    sock = dial(host, port, timeout, opener)
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        login(sock, reader, password)
+        servers = talk(sock, reader, ["/interface/pppoe-server/print"])
+        actives = [row for row in talk(sock, reader, ["/ppp/active/print"]) if row.get("name") == username]
+        counters = {row.get("name"): row for row in talk(sock, reader, ["/interface/print"])}
+        sessions = _session_rows(servers, actives, counters, username)
+        rates = _monitor_rates(sock, reader, username) if sessions else None
+        peer_mac = next((row.get("mac") or "" for row in sessions if row.get("mac")), "")
+        access_hint = str(saved_access or "").strip()
+        if not access_hint:
+            access_hint = next((str(row.get("interface") or "").strip() for row in sessions if row.get("interface")), "")
+        gadgets = []
+        if access_hint or peer_mac:
+            arp = optional_rows(sock, reader, "/ip/arp/print")
+            leases = optional_rows(sock, reader, "/ip/dhcp-server/lease/print")
+            bridge_hosts = optional_rows(sock, reader, "/interface/bridge/host/print")
+            hotspot_hosts = optional_rows(sock, reader, "/ip/hotspot/host/print")
+            hotspot_active = optional_rows(sock, reader, "/ip/hotspot/active/print")
+            collected = _collect_gadgets(
+                arp,
+                leases,
+                bridge_hosts,
+                hotspot_hosts,
+                hotspot_active,
+                access_hint,
+                "" if saved_access else peer_mac,
+            )
+            if collected is not None:
+                _merge_registrations(
+                    collected,
+                    optional_rows(sock, reader, "/caps-man/registration-table/print")
+                    + optional_rows(sock, reader, "/interface/wireless/registration-table/print"),
+                )
+                collected = [item for item in collected if _proven_gadget(item)]
+                dns_static = []
+                connections = []
+                if any(item["ip"] for item in collected):
+                    dns_static = optional_rows(sock, reader, "/ip/dns/static/print")
+                    connections = optional_rows(sock, reader, "/ip/firewall/connection/print")
+                gadgets = _finish_gadgets(collected, dns_static, connections)
+        return {"sessions": sessions, "rates": rates, "gadgets": gadgets}
+    finally:
+        sock.close()
 
 
 def disabled_flag(row):

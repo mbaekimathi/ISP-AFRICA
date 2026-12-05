@@ -20,6 +20,7 @@ import { FormPicker } from "@/components/ui/FormField";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
+import { readEmployeeSession } from "@/lib/employees";
 
 type Overview = {
   float: { balance: string | null; checkedAt: string | null };
@@ -92,7 +93,10 @@ type SuspenseRow = {
   checkout_id: string | null;
   created_at: string;
   reason?: string;
+  pending: { clientId: string; subscriberId: string; requestedBy: string; createdAt: string } | null;
 };
+
+type SubscriberOption = { id: string; name: string; username: string; packageId: string | null };
 
 type PendingRow = {
   client_id: string;
@@ -233,7 +237,11 @@ export function CompanyGatewayPage() {
   const [message, setMessage] = useState("");
   const [assigning, setAssigning] = useState<string | null>(null);
   const [assignTarget, setAssignTarget] = useState("");
+  const [assignSubscriber, setAssignSubscriber] = useState("");
+  const [subscriberOptions, setSubscriberOptions] = useState<SubscriberOption[]>([]);
   const [assignBusy, setAssignBusy] = useState(false);
+  const [decisionBusy, setDecisionBusy] = useState<string | null>(null);
+  const [me, setMe] = useState<string | null>(null);
   const [directory, setDirectory] = useState<DirectoryEntry[] | null>(null);
   const [payoutBusy, setPayoutBusy] = useState<string | null>(null);
 
@@ -273,22 +281,68 @@ export function CompanyGatewayPage() {
         .catch(() => setDirectory([]));
   }, [tab]);
 
+  useEffect(() => {
+    readEmployeeSession()
+      .then((employee) => setMe(employee?.id ?? null))
+      .catch(() => setMe(null));
+  }, []);
+
+  // Subscriber options follow the picked client — attribution must name the
+  // line the payment credits, not just the ISP.
+  useEffect(() => {
+    if (!assigning || !assignTarget.trim()) {
+      setSubscriberOptions([]);
+      return;
+    }
+    let cancelled = false;
+    apiRequest<{ subscribers: SubscriberOption[] }>(
+      `/api/employee/company/gateway/suspense/subscribers?client=${encodeURIComponent(assignTarget.trim())}`)
+      .then((b) => { if (!cancelled) setSubscriberOptions(b.subscribers); })
+      .catch(() => { if (!cancelled) setSubscriberOptions([]); });
+    return () => { cancelled = true; };
+  }, [assigning, assignTarget]);
+
+  function refreshSuspense() {
+    apiRequest<{ suspense: SuspenseRow[] }>("/api/employee/company/gateway/suspense")
+      .then((b) => setSuspense(b.suspense))
+      .catch(() => {});
+  }
+
   function assignSuspense(paymentId: string) {
-    if (!assignTarget.trim()) return;
+    if (!assignTarget.trim() || !assignSubscriber.trim()) return;
     setAssignBusy(true);
     apiRequest("/api/employee/company/gateway/suspense/assign", {
       method: "POST",
-      body: JSON.stringify({ paymentId, clientId: assignTarget.trim() }),
+      body: JSON.stringify({
+        paymentId,
+        clientId: assignTarget.trim(),
+        subscriberId: assignSubscriber.trim(),
+      }),
     })
       .then(() => {
-        setSuspense((rows) => (rows ?? []).filter((row) => row.id !== paymentId));
         setAssigning(null);
         setAssignTarget("");
+        setAssignSubscriber("");
+        refreshSuspense();
+      })
+      .catch((cause: unknown) =>
+        setMessage(cause instanceof Error ? cause.message : "The attribution could not be staged."))
+      .finally(() => setAssignBusy(false));
+  }
+
+  function decideSuspense(paymentId: string, decision: "approve" | "reject") {
+    setDecisionBusy(paymentId);
+    apiRequest(`/api/employee/company/gateway/suspense/${decision}`, {
+      method: "POST",
+      body: JSON.stringify({ paymentId }),
+    })
+      .then(() => {
+        refreshSuspense();
         loadOverview();
       })
       .catch((cause: unknown) =>
-        setMessage(cause instanceof Error ? cause.message : "The payment could not be assigned."))
-      .finally(() => setAssignBusy(false));
+        setMessage(cause instanceof Error ? cause.message : `The attribution could not be ${decision}d.`))
+      .finally(() => setDecisionBusy(null));
   }
 
   function exportCsv(kind: string) {
@@ -605,10 +659,10 @@ export function CompanyGatewayPage() {
           <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-destructive-soft/70 text-destructive"><FileWarning className="h-4 w-4" /></span>
             <h2 className="text-sm font-semibold">Unmatched payments</h2>
-            <p className="ml-auto text-xs text-muted-foreground">C2B receipts and amount mismatches waiting for attribution</p>
+            <p className="ml-auto text-xs text-muted-foreground">Attribution credits a subscriber's line — a second director approves before it joins the pool</p>
           </header>
           <DataTable
-            head={["When", "Channel", "From", "Receipt", "Reference", "Why unmatched", "Amount", "Assign"]}
+            head={["When", "Channel", "From", "Receipt", "Reference", "Why unmatched", "Amount", "Attribute"]}
             loading={suspense === null}
             empty={(suspense ?? []).length === 0 && "The suspense queue is empty."}
           >
@@ -622,28 +676,65 @@ export function CompanyGatewayPage() {
                 <td className="max-w-72 px-5 py-3 text-xs leading-5 text-muted-foreground">{row.reason || "—"}</td>
                 <td className="px-5 py-3 text-right font-semibold tabular">{money(row.amount)}</td>
                 <td className="px-5 py-3">
-                  {assigning === row.id ? (
-                    <span className="flex items-center gap-2">
-                      <input
-                        className="field h-8 w-52 text-xs"
-                        placeholder="client id or pick from the list"
-                        list="gateway-client-directory"
-                        value={assignTarget}
-                        onChange={(event) => setAssignTarget(event.target.value)}
-                      />
-                      <datalist id="gateway-client-directory">
-                        {(directory ?? []).map((client) => (
-                          <option key={client.id} value={client.id}>
-                            {client.name || client.email} · {client.id.slice(0, 8)}
-                          </option>
-                        ))}
-                      </datalist>
-                      <PrimaryButton type="button" disabled={assignBusy || !assignTarget.trim()} onClick={() => assignSuspense(row.id)}>
-                        Assign
-                      </PrimaryButton>
+                  {row.pending ? (
+                    <span className="flex flex-col items-start gap-1.5">
+                      <span className="text-xs text-muted-foreground">
+                        Staged → client {row.pending.clientId.slice(0, 8)} · sub {row.pending.subscriberId.slice(0, 8)}
+                        {me === row.pending.requestedBy ? " (by you)" : ""}
+                      </span>
+                      {me !== row.pending.requestedBy ? (
+                        <span className="flex items-center gap-2">
+                          <PrimaryButton type="button" disabled={decisionBusy === row.id} onClick={() => decideSuspense(row.id, "approve")}>
+                            Approve
+                          </PrimaryButton>
+                          <SecondaryButton type="button" disabled={decisionBusy === row.id} onClick={() => decideSuspense(row.id, "reject")}>
+                            Reject
+                          </SecondaryButton>
+                        </span>
+                      ) : (
+                        <span className="text-[11px] text-muted-foreground">Awaiting a second director</span>
+                      )}
+                    </span>
+                  ) : assigning === row.id ? (
+                    <span className="flex flex-col gap-2">
+                      <span className="flex items-center gap-2">
+                        <input
+                          className="field h-8 w-52 text-xs"
+                          placeholder="client id or pick from the list"
+                          list="gateway-client-directory"
+                          value={assignTarget}
+                          onChange={(event) => { setAssignTarget(event.target.value); setAssignSubscriber(""); }}
+                        />
+                        <datalist id="gateway-client-directory">
+                          {(directory ?? []).map((client) => (
+                            <option key={client.id} value={client.id}>
+                              {client.name || client.email} · {client.id.slice(0, 8)}
+                            </option>
+                          ))}
+                        </datalist>
+                      </span>
+                      <span className="flex items-center gap-2">
+                        <input
+                          className="field h-8 w-52 text-xs"
+                          placeholder="subscriber id or pick from the list"
+                          list="gateway-subscriber-directory"
+                          value={assignSubscriber}
+                          onChange={(event) => setAssignSubscriber(event.target.value)}
+                        />
+                        <datalist id="gateway-subscriber-directory">
+                          {subscriberOptions.map((sub) => (
+                            <option key={sub.id} value={sub.id}>
+                              {sub.name || sub.username} · {sub.username}
+                            </option>
+                          ))}
+                        </datalist>
+                        <PrimaryButton type="button" disabled={assignBusy || !assignTarget.trim() || !assignSubscriber.trim()} onClick={() => assignSuspense(row.id)}>
+                          Stage
+                        </PrimaryButton>
+                      </span>
                     </span>
                   ) : (
-                    <SecondaryButton type="button" onClick={() => { setAssigning(row.id); setAssignTarget(""); }}>
+                    <SecondaryButton type="button" onClick={() => { setAssigning(row.id); setAssignTarget(""); setAssignSubscriber(""); }}>
                       Assign…
                     </SecondaryButton>
                   )}

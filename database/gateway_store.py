@@ -354,6 +354,28 @@ def ensure_schema(cursor):
         """
     )
 
+    # Maker-checker for suspense attribution — one director stages, another
+    # approves. No unique key on payment_id: the gateway_payments row lock
+    # (FOR UPDATE) serializes staging, and rejected rows keep their history.
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS gateway_suspense_assignments (
+          id CHAR(36) NOT NULL PRIMARY KEY,
+          company_id VARCHAR(36) NOT NULL DEFAULT 'company',
+          payment_id CHAR(36) NOT NULL,
+          client_id CHAR(36) NOT NULL,
+          subscriber_id CHAR(36) NOT NULL,
+          requested_by VARCHAR(40) NOT NULL,
+          decided_by VARCHAR(40) NULL,
+          status ENUM('pending', 'approved', 'rejected') NOT NULL DEFAULT 'pending',
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          decided_at DATETIME NULL,
+          KEY idx_gw_assign_payment (payment_id, status),
+          KEY idx_gw_assign_status (status, created_at)
+        )
+        """
+    )
+
     # Phase 1 created settlement_batches without batch_key; deterministic
     # batch keys (added for idempotent re-runs) need the column + unique key
     # on older deploys too.
@@ -1787,11 +1809,19 @@ def suspense_payments(cursor, limit=200):
         (int(limit),),
     )
     rows = list(cursor.fetchall())
+    staged = pending_assignments(cursor)
     for row in rows:
         row["msisdn"] = mask_msisdn(row.get("msisdn"))
         row["reason"] = explain_unmatched_payment(
             cursor, row.get("channel"), row.get("account_reference")
         )
+        pending = staged.get(row["id"])
+        row["pending"] = {
+            "clientId": pending["client_id"],
+            "subscriberId": pending["subscriber_id"],
+            "requestedBy": pending["requested_by"],
+            "createdAt": pending["created_at"],
+        } if pending else None
     return rows
 
 
@@ -1833,7 +1863,162 @@ def audit_rows(cursor, client_id=None, limit=200, offset=0):
     return list(cursor.fetchall())
 
 
-def assign_unmatched(cursor, payment_id, client_id, actor_id):
+def _attribution_target(cursor, client_id, subscriber_id):
+    """Where a suspense payment may land: pooled clients only, and the
+    subscriber must live on that client so the same approval also credits
+    the right line. Returns (subscriber_row, error)."""
+    cursor.execute(
+        "SELECT gateway_mode FROM isp_payout_settings WHERE client_id = %s",
+        (client_id,),
+    )
+    row = cursor.fetchone()
+    if not row or row.get("gateway_mode") != "company_gateway":
+        return None, "That client is not pooled on the company gateway."
+    cursor.execute(
+        """
+        SELECT id, package_id, pppoe_username FROM pppoe_subscribers
+        WHERE id = %s AND client_id = %s AND deleted = 0 AND service = 'pppoe'
+        """,
+        (subscriber_id, client_id),
+    )
+    subscriber = cursor.fetchone()
+    if not subscriber:
+        return None, "That subscriber is not on this client."
+    return subscriber, None
+
+
+def request_assignment(cursor, payment_id, client_id, subscriber_id, actor_id):
+    """Stage a suspense attribution — nothing enters the pool until a second
+    director approves it. The payment row lock serializes concurrent stages,
+    so at most one pending assignment can exist per payment."""
+    cursor.execute(
+        "SELECT * FROM gateway_payments WHERE id = %s FOR UPDATE", (payment_id,)
+    )
+    payment = cursor.fetchone()
+    if not payment or payment["status"] != "unmatched":
+        return None, "That payment is no longer unmatched."
+    subscriber, error = _attribution_target(cursor, client_id, subscriber_id)
+    if error:
+        return None, error
+    cursor.execute(
+        "SELECT id FROM gateway_suspense_assignments "
+        "WHERE payment_id = %s AND status = 'pending'",
+        (payment_id,),
+    )
+    if cursor.fetchone():
+        return None, "An attribution is already staged — a second director decides it."
+    assignment_id = str(uuid.uuid4())
+    cursor.execute(
+        """
+        INSERT INTO gateway_suspense_assignments
+          (id, payment_id, client_id, subscriber_id, requested_by)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (assignment_id, payment_id, client_id, subscriber_id, str(actor_id)),
+    )
+    audit(cursor, client_id, "employee", actor_id, "payment.assign_staged",
+          old={"status": "unmatched", "paymentId": payment_id},
+          new={"clientId": client_id, "subscriberId": subscriber_id})
+    return {
+        "assignment_id": assignment_id,
+        "payment_id": payment_id,
+        "client_id": client_id,
+        "subscriber_id": subscriber_id,
+        "subscriber": subscriber.get("pppoe_username"),
+    }, None
+
+
+def approve_assignment(cursor, payment_id, actor_id):
+    """Second director executes a staged attribution — the only path that
+    turns suspense into a collection. Re-validates everything at approve
+    time so a mode change or deleted subscriber since staging still stops
+    the money."""
+    cursor.execute(
+        "SELECT * FROM gateway_suspense_assignments "
+        "WHERE payment_id = %s AND status = 'pending' FOR UPDATE",
+        (payment_id,),
+    )
+    staged = cursor.fetchone()
+    if not staged:
+        return None, "No staged attribution for that payment."
+    if str(staged["requested_by"]) == str(actor_id):
+        return None, "A different director must approve staged attributions."
+    result, error = assign_unmatched(
+        cursor, payment_id, staged["client_id"], actor_id,
+        subscriber_id=staged["subscriber_id"],
+    )
+    if error:
+        return None, error
+    cursor.execute(
+        "UPDATE gateway_suspense_assignments "
+        "SET status = 'approved', decided_by = %s, decided_at = NOW() WHERE id = %s",
+        (str(actor_id), staged["id"]),
+    )
+    audit(cursor, staged["client_id"], "employee", actor_id,
+          "payment.assign_approved",
+          new={"paymentId": payment_id, "clientId": staged["client_id"],
+               "subscriberId": staged["subscriber_id"],
+               "stagedBy": staged["requested_by"]})
+    return result, None
+
+
+def reject_assignment(cursor, payment_id, actor_id):
+    """Drop a staged attribution — the payment returns to plain suspense."""
+    cursor.execute(
+        "SELECT * FROM gateway_suspense_assignments "
+        "WHERE payment_id = %s AND status = 'pending' FOR UPDATE",
+        (payment_id,),
+    )
+    staged = cursor.fetchone()
+    if not staged:
+        return None, "No staged attribution for that payment."
+    cursor.execute(
+        "UPDATE gateway_suspense_assignments "
+        "SET status = 'rejected', decided_by = %s, decided_at = NOW() WHERE id = %s",
+        (str(actor_id), staged["id"]),
+    )
+    audit(cursor, staged["client_id"], "employee", actor_id,
+          "payment.assign_rejected",
+          old={"clientId": staged["client_id"],
+               "subscriberId": staged["subscriber_id"],
+               "stagedBy": staged["requested_by"]},
+          new={"paymentId": payment_id})
+    return {"rejected": staged["id"], "payment_id": payment_id}, None
+
+
+def pending_assignments(cursor):
+    """Staged attributions awaiting a second director, keyed by payment id —
+    the suspense list overlays these so approvers see what needs deciding."""
+    cursor.execute(
+        "SELECT * FROM gateway_suspense_assignments "
+        "WHERE status = 'pending' ORDER BY created_at DESC"
+    )
+    return {row["payment_id"]: row for row in cursor.fetchall()}
+
+
+def subscriber_directory(cursor, client_id):
+    """Assign-target picker — a pooled client's live PPPoE subscribers."""
+    cursor.execute(
+        """
+        SELECT id, first_name, last_name, pppoe_username, package_id
+        FROM pppoe_subscribers
+        WHERE client_id = %s AND deleted = 0 AND service = 'pppoe'
+        ORDER BY first_name, last_name, pppoe_username
+        """,
+        (client_id,),
+    )
+    return [
+        {
+            "id": row["id"],
+            "name": f"{row['first_name'] or ''} {row['last_name'] or ''}".strip(),
+            "username": row["pppoe_username"],
+            "packageId": row.get("package_id"),
+        }
+        for row in cursor.fetchall()
+    ]
+
+
+def assign_unmatched(cursor, payment_id, client_id, actor_id, subscriber_id=None):
     """Attribute a suspense payment to a client — the money was already
     received, so it becomes a confirmed collection entry and flows into that
     client's next settlement. Exactly-once: the status guard plus the unique
@@ -1843,7 +2028,20 @@ def assign_unmatched(cursor, payment_id, client_id, actor_id):
     )
     payment = cursor.fetchone()
     if not payment or payment["status"] != "unmatched":
-        return None
+        return None, "That payment is no longer unmatched."
+    subscriber = None
+    if subscriber_id:
+        subscriber, error = _attribution_target(cursor, client_id, subscriber_id)
+        if error:
+            return None, error
+    else:
+        cursor.execute(
+            "SELECT gateway_mode FROM isp_payout_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        row = cursor.fetchone()
+        if not row or row.get("gateway_mode") != "company_gateway":
+            return None, "That client is not pooled on the company gateway."
     # Make sure the per-client serializer row exists before we lock it.
     cursor.execute(
         "INSERT INTO isp_payout_settings (client_id) VALUES (%s) "
@@ -1857,13 +2055,13 @@ def assign_unmatched(cursor, payment_id, client_id, actor_id):
     cursor.execute(
         """
         UPDATE gateway_payments
-        SET client_id = %s, status = 'confirmed', confirmed_at = NOW()
+        SET client_id = %s, subscriber_id = %s, status = 'confirmed', confirmed_at = NOW()
         WHERE id = %s AND status = 'unmatched'
         """,
-        (client_id, payment_id),
+        (client_id, subscriber_id, payment_id),
     )
     if not cursor.rowcount:
-        return None
+        return None, "That payment is no longer unmatched."
     balance = _last_balance(cursor, client_id) + Decimal(str(payment["amount"]))
     cursor.execute(
         """
@@ -1875,8 +2073,17 @@ def assign_unmatched(cursor, payment_id, client_id, actor_id):
     )
     audit(cursor, client_id, "employee", actor_id, "payment.assigned",
           old={"status": "unmatched", "paymentId": payment_id},
-          new={"status": "confirmed", "clientId": client_id})
-    return {"payment_id": payment_id, "balance": balance}
+          new={"status": "confirmed", "clientId": client_id,
+               "subscriberId": subscriber_id})
+    return {
+        "payment_id": payment_id,
+        "client_id": client_id,
+        "subscriber_id": subscriber_id,
+        "package_id": (subscriber or {}).get("package_id"),
+        "amount": payment["amount"],
+        "mpesa_receipt": payment.get("mpesa_receipt"),
+        "balance": balance,
+    }, None
 
 
 def isp_gateway_summary(cursor, client_id):

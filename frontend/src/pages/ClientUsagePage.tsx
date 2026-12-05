@@ -70,11 +70,11 @@ function UsageTrendChart({ points }: { points: UsagePoint[] }) {
       <div className="flex flex-wrap items-center gap-4 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-accent" aria-hidden="true" />
-          Download
+          Upload
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-2.5 rounded-full bg-primary" aria-hidden="true" />
-          Upload
+          Download
         </span>
       </div>
       {empty ? (
@@ -108,10 +108,10 @@ function UsageTrendChart({ points }: { points: UsagePoint[] }) {
           {points.map((point, index) => (
             <g key={point.key}>
               <circle cx={x(index)} cy={y(point.bytesIn)} r="2.5" fill="var(--accent)">
-                <title>{`${point.label}: ↓ ${bytes(point.bytesIn)} · ↑ ${bytes(point.bytesOut)}`}</title>
+                <title>{`${point.label}: ↓ ${bytes(point.bytesOut)} · ↑ ${bytes(point.bytesIn)}`}</title>
               </circle>
               <circle cx={x(index)} cy={y(point.bytesOut)} r="2.5" fill="var(--primary)">
-                <title>{`${point.label}: ↓ ${bytes(point.bytesIn)} · ↑ ${bytes(point.bytesOut)}`}</title>
+                <title>{`${point.label}: ↓ ${bytes(point.bytesOut)} · ↑ ${bytes(point.bytesIn)}`}</title>
               </circle>
               {index % labelEvery === 0 || index === points.length - 1 ? (
                 <text
@@ -258,11 +258,11 @@ export function ClientUsagePage({ kind }: { kind: "pppoe" | "hotspot" }) {
             </article>
             <article className="rounded-xl border border-border bg-surface p-4">
               <p className="text-xs text-muted-foreground">Download</p>
-              <p className="mt-1 text-xl font-semibold sm:text-2xl">{bytes(report.rangeBytesIn)}</p>
+              <p className="mt-1 text-xl font-semibold sm:text-2xl">{bytes(report.rangeBytesOut)}</p>
             </article>
             <article className="rounded-xl border border-border bg-surface p-4">
               <p className="text-xs text-muted-foreground">Upload</p>
-              <p className="mt-1 text-xl font-semibold sm:text-2xl">{bytes(report.rangeBytesOut)}</p>
+              <p className="mt-1 text-xl font-semibold sm:text-2xl">{bytes(report.rangeBytesIn)}</p>
             </article>
             <article className="rounded-xl border border-border bg-surface p-4">
               <p className="text-xs text-muted-foreground">Combined</p>
@@ -324,7 +324,7 @@ export function ClientUsagePage({ kind }: { kind: "pppoe" | "hotspot" }) {
                           />
                         </div>
                         <p className="mt-1 text-xs text-muted-foreground">
-                          ↓ {bytes(client.bytesIn)} · ↑ {bytes(client.bytesOut)}
+                          ↓ {bytes(client.bytesOut)} · ↑ {bytes(client.bytesIn)}
                           {kind === "hotspot" ? ` · ${client.sessions ?? 0} sessions` : ""}
                           {client.routerName ? ` · ${client.routerName}` : ""}
                         </p>

@@ -416,23 +416,74 @@ def save_client_restrictions(cursor, payload, actor_id):
 
 
 def assign_suspense(cursor, payment_id, payload, actor_id):
-    """Director attributes an unmatched payment to a client. Runs inside the
+    """Director stages an unmatched payment's attribution — a client AND the
+    subscriber whose line it credits. Nothing enters the pool here; a
+    second director approves it through suspense/approve. Runs inside the
     caller's transaction wrapper."""
     client_id = str(payload.get("clientId") or payload.get("client_id") or "")
+    subscriber_id = str(payload.get("subscriberId") or payload.get("subscriber_id") or "")
     if not client_id:
         return None, "clientId is required."
-    result = gateway_store.assign_unmatched(cursor, payment_id, client_id, actor_id)
-    if not result:
-        return None, "That payment is no longer unmatched."
+    if not subscriber_id:
+        return None, "subscriberId is required — attribution must credit a subscriber's line."
+    result, error = gateway_store.request_assignment(
+        cursor, payment_id, client_id, subscriber_id, actor_id)
+    if error:
+        return None, error
+    gateway_notify.send(
+        cursor,
+        gateway_notify.notice(
+            "company", "unmatched_payment", "Suspense attribution staged",
+            f"Payment {payment_id[:8]} → {client_id[:8]} "
+            f"awaits a second director.",
+        ),
+    )
+    return {"staged": result}, None
+
+
+def approve_suspense(cursor, payment_id, actor_id):
+    """Second director confirms the staged attribution — the collection
+    books and the subscriber's line renews, same as an auto-matched C2B."""
+    result, error = gateway_store.approve_assignment(cursor, payment_id, actor_id)
+    if error:
+        return None, error
+    import gateway_callbacks
+
+    credited = gateway_callbacks._fulfil_c2b_credit(
+        cursor, result["client_id"], result["subscriber_id"],
+        result["amount"], result.get("mpesa_receipt"), result.get("package_id"))
     gateway_notify.send(
         cursor,
         gateway_notify.notice(
             "client", "payment_credited", "A pooled payment was credited to you",
             f"KES {result['balance']} pool balance after attribution.",
-            client_id=client_id,
+            client_id=result["client_id"],
         ),
     )
-    return {"assigned": result}, None
+    if not credited:
+        gateway_notify.send(
+            cursor,
+            gateway_notify.notice(
+                "company", "unmatched_payment",
+                "Approved attribution needs service credit",
+                f"Payment {payment_id[:8]} pooled but renew failed for "
+                f"{result['subscriber_id'][:8]}.",
+                client_id=result["client_id"],
+            ),
+        )
+    return {"assigned": result, "credited": credited}, None
+
+
+def reject_suspense(cursor, payment_id, actor_id):
+    """Drop a staged attribution — the payment stays in plain suspense."""
+    result, error = gateway_store.reject_assignment(cursor, payment_id, actor_id)
+    if error:
+        return None, error
+    return {"rejected": result}, None
+
+
+def subscriber_options(cursor, client_id):
+    return {"subscribers": gateway_store.subscriber_directory(cursor, client_id)}
 
 
 def export_csv(cursor, kind, query):

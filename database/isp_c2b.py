@@ -68,7 +68,10 @@ def route(path):
 
 
 def client_for_secret(cursor, supplied):
-    """Resolve an enabled ISP by callback secret — None when unknown/disabled."""
+    """Resolve an enabled own-Daraja ISP by callback secret — None when
+    unknown, disabled, or pooled (company-gateway clients already credit
+    through the company's C2B, and this endpoint must never become a second,
+    unaccounted crediting path for them)."""
     if not supplied:
         return None
     cursor.execute(
@@ -76,6 +79,7 @@ def client_for_secret(cursor, supplied):
         SELECT client_id, c2b_secret_enc, c2b_enabled
         FROM isp_payout_settings
         WHERE c2b_secret_enc IS NOT NULL AND c2b_secret_enc <> ''
+          AND gateway_mode = 'own_daraja'
         """
     )
     for row in cursor.fetchall() or []:
@@ -111,19 +115,30 @@ def ensure_secret(cursor, client_id):
 
 
 def set_enabled(cursor, client_id, enabled):
+    """Toggle optional own-shortcode auto-credit.
+
+    Returns False when enabling is refused: the feature is only for ISPs on
+    their own Daraja — pooled (company_gateway) collections already credit
+    through the company's C2B, and a second secret-gated credit path would
+    renew lines without any money reaching the pool."""
     ensure_schema(cursor)
     cursor.execute(
         "INSERT INTO isp_payout_settings (client_id) VALUES (%s) "
         "ON DUPLICATE KEY UPDATE client_id = client_id",
         (client_id,),
     )
-    secret = ensure_secret(cursor, client_id) if enabled else None
+    if enabled:
+        cursor.execute(
+            "SELECT gateway_mode FROM isp_payout_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        if ((cursor.fetchone() or {}).get("gateway_mode") or "") != "own_daraja":
+            return False
+        ensure_secret(cursor, client_id)
     cursor.execute(
         "UPDATE isp_payout_settings SET c2b_enabled = %s WHERE client_id = %s",
         (1 if enabled else 0, client_id),
     )
-    if enabled and secret is None:
-        secret = ensure_secret(cursor, client_id)
     return bool(enabled)
 
 
@@ -391,7 +406,11 @@ def recent_activity(cursor, client_id, limit=25):
     return rows
 
 
-def health(cursor, client_id, payment_row=None):
+def health(cursor, client_id, payment_row=None, reveal_secret=False):
+    """C2B health view. The callback secret is embedded in the URLs — it is
+    the only credential guarding the confirmation endpoint, so it is shown
+    to the account owner's session only (reveal_secret); staff-opened
+    sessions get masked URLs and can never forge a confirmation."""
     ensure_schema(cursor)
     base = gateway_store.public_base(cursor)
     cursor.execute(
@@ -412,11 +431,12 @@ def health(cursor, client_id, payment_row=None):
     payment = payment_row or {}
     account_type = payment.get("account_type") or ""
     short_code = payment.get("short_code") or ""
+    shown_secret = secret if reveal_secret else "••••••••"
     confirmation = (
-        f"{base}/api/daraja/isp/{secret}/c2b/confirmation" if base and secret else ""
+        f"{base}/api/daraja/isp/{shown_secret}/c2b/confirmation" if base and secret else ""
     )
     validation = (
-        f"{base}/api/daraja/isp/{secret}/c2b/validation" if base and secret else ""
+        f"{base}/api/daraja/isp/{shown_secret}/c2b/validation" if base and secret else ""
     )
     mode = settings.get("gateway_mode") or "none"
     checks = [
@@ -521,7 +541,7 @@ def register(cursor, client_id, payment_row, open_secret_fn):
     """Register validation/confirmation URLs on the ISP's own shortcode."""
     import daraja_client
 
-    health_body = health(cursor, client_id, payment_row)
+    health_body = health(cursor, client_id, payment_row, reveal_secret=True)
     if not health_body.get("enabled"):
         return None, "Turn on optional manual Paybill recognition before registering URLs."
     if not health_body.get("confirmationUrl") or not health_body.get("validationUrl"):
@@ -586,4 +606,4 @@ def register(cursor, client_id, payment_row, open_secret_fn):
         """,
         (health_body["confirmationUrl"], health_body["validationUrl"], client_id),
     )
-    return {"c2b": health(cursor, client_id, payment_row), "result": result}, None
+    return {"c2b": health(cursor, client_id, payment_row, reveal_secret=True), "result": result}, None

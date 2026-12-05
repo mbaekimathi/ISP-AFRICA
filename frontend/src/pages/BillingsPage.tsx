@@ -14,14 +14,16 @@ import {
   ListOrdered,
   MailCheck,
   ReceiptText,
+  Settings,
   Smartphone,
   TriangleAlert,
   Wallet,
   Wifi,
   X,
 } from "lucide-react";
+import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { DestructiveButton, GhostButton, SecondaryButton } from "@/components/ui/Buttons";
+import { DestructiveButton, GhostButton, PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -277,13 +279,22 @@ function TransactionRow({
       )}
     >
       {selecting ? (
-        <input
-          type="checkbox"
-          className="h-4 w-4 shrink-0 accent-[rgb(var(--primary-rgb))]"
-          checked={checked}
-          onChange={(event) => onToggle(item.id, event.target.checked)}
-          aria-label={`Select ${item.customer || paymentMode(item)} ${item.createdAt}`}
-        />
+        item.kind === "gateway" ? (
+          <span
+            className="flex h-4 w-4 shrink-0 items-center justify-center text-[10px] text-muted-foreground"
+            title="Pooled collections are company settlement records — they can't be cleared here."
+          >
+            —
+          </span>
+        ) : (
+          <input
+            type="checkbox"
+            className="h-4 w-4 shrink-0 accent-[rgb(var(--primary-rgb))]"
+            checked={checked}
+            onChange={(event) => onToggle(item.id, event.target.checked)}
+            aria-label={`Select ${item.customer || paymentMode(item)} ${item.createdAt}`}
+          />
+        )
       ) : null}
       <span
         className={cn(
@@ -381,6 +392,10 @@ export function BillingsPage() {
   const [resetPanel, setResetPanel] = useState<"all" | "selected" | null>(null);
   const [pendingReset, setPendingReset] = useState<PendingReset | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [minStk, setMinStk] = useState("0");
+  const [settingsBusy, setSettingsBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState("");
   const pageHeaderRef = useRef<HTMLDivElement>(null);
   const [headerOffset, setHeaderOffset] = useState(0);
 
@@ -481,6 +496,40 @@ export function BillingsPage() {
     }
   }
 
+  function openClientSettings() {
+    setSettingsOpen(true);
+    setSettingsError("");
+    apiRequest<{ settings: { minStkAmount: string } }>("/api/billings/client-settings")
+      .then((body) => setMinStk(body.settings?.minStkAmount ?? "0"))
+      .catch((error: unknown) => {
+        setSettingsError(error instanceof Error ? error.message : "Client settings could not be loaded.");
+      });
+  }
+
+  async function saveClientSettings() {
+    if (settingsBusy) return;
+    setSettingsBusy(true);
+    setSettingsError("");
+    try {
+      const body = await apiRequest<{ settings: { minStkAmount: string } }>("/api/billings/client-settings", {
+        method: "POST",
+        body: JSON.stringify({ minStkAmount: minStk }),
+      });
+      setMinStk(body.settings?.minStkAmount ?? "0");
+      setSettingsOpen(false);
+      const floor = Number(body.settings?.minStkAmount ?? 0);
+      setNotice(
+        floor > 0
+          ? `Client payments through the pay link and recharge page now start at ${money(floor)}.`
+          : "Client payments no longer have a minimum amount.",
+      );
+    } catch (cause) {
+      setSettingsError(cause instanceof Error ? cause.message : "The setting could not be saved.");
+    } finally {
+      setSettingsBusy(false);
+    }
+  }
+
   async function cancelReset() {
     if (resetBusy) return;
     setResetBusy(true);
@@ -545,6 +594,12 @@ export function BillingsPage() {
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
             Account statement for payments, invoices, and hotspot sales.
           </p>
+        </div>
+        <div className="page-header-actions">
+          <SecondaryButton type="button" onClick={openClientSettings}>
+            <Settings className="h-4 w-4" aria-hidden="true" />
+            Client settings
+          </SecondaryButton>
         </div>
       </div>
 
@@ -775,8 +830,8 @@ export function BillingsPage() {
                 </h3>
                 <p className="mt-1 text-xs leading-5 text-muted-foreground">
                   {resetPanel === "all"
-                    ? "Every payment, invoice, M-Pesa request, hotspot sale, and gateway collection on this account is permanently deleted."
-                    : "The selected records are permanently deleted — a payment linked to an invoice removes both."}{" "}
+                    ? "Every payment, invoice, M-Pesa request, and hotspot sale on this account is permanently deleted. Pooled gateway collections are kept — they are company settlement records."
+                    : "The selected records are permanently deleted — a payment linked to an invoice removes both. Pooled gateway collections are kept — they are company settlement records."}{" "}
                   A confirmation link is emailed to the ISP account email. Nothing is deleted until that link is
                   confirmed.
                 </p>
@@ -913,6 +968,71 @@ export function BillingsPage() {
           Outstanding balances stay visible until matching payments clear them on this statement.
         </p>
       ) : null}
+
+      <Dialog.Root open={settingsOpen} onOpenChange={(next) => { if (!next && !settingsBusy) setSettingsOpen(false); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            <div className="flex items-start gap-3.5">
+              <span
+                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
+                aria-hidden="true"
+              >
+                <Settings className="h-5 w-5" />
+              </span>
+              <div className="min-w-0">
+                <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
+                  Client settings
+                </Dialog.Title>
+                <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
+                  Rules for the payment page clients open from their pay link and the Wi-Fi recharge page.
+                </Dialog.Description>
+              </div>
+            </div>
+            <form
+              className="grid gap-4"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void saveClientSettings();
+              }}
+              noValidate
+            >
+              <label className="grid gap-1.5 text-sm font-medium">
+                Minimum M-Pesa payment (KSh)
+                <input
+                  type="number"
+                  className="field"
+                  min={0}
+                  step="0.01"
+                  inputMode="decimal"
+                  value={minStk}
+                  onChange={(event) => setMinStk(event.target.value)}
+                />
+                <span className="text-xs font-normal text-muted-foreground">
+                  Clients cannot send an STK push below this amount on their payment page. Set 0 for no minimum.
+                </span>
+              </label>
+              {settingsError ? (
+                <p className="notice" role="alert">
+                  {settingsError}
+                </p>
+              ) : null}
+              <div className="flex items-center justify-end gap-2">
+                <GhostButton
+                  type="button"
+                  disabled={settingsBusy}
+                  onClick={() => setSettingsOpen(false)}
+                >
+                  Cancel
+                </GhostButton>
+                <PrimaryButton type="submit" disabled={settingsBusy} aria-busy={settingsBusy}>
+                  Save settings
+                </PrimaryButton>
+              </div>
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

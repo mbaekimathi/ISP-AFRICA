@@ -182,10 +182,49 @@ class RemoteAccessTests(unittest.TestCase):
         self.assertEqual(remote_access._rewrite_location("http://10.10.0.247/login", prefix), "/api/pppoe/remote/tok/login")
         self.assertEqual(remote_access._rewrite_location("/status", prefix), "/api/pppoe/remote/tok/status")
         cookie = remote_access._rewrite_cookie("a=1; Path=/; Domain=10.10.0.247; Secure", prefix)
-        self.assertIn("Path=/api/pppoe/remote/tok/", cookie)
+        # Path=/ so the CPE session cookie also rides on absolute-path requests.
+        self.assertIn("Path=/", cookie)
         self.assertNotIn("Domain=", cookie)
         html = remote_access._inject_base(b"<html><head></head><body>x</body></html>", "text/html", prefix)
         self.assertIn(b'<base href="/api/pppoe/remote/tok/">', html)
+
+    def test_self_refs_rewrite_to_proxy_prefix(self):
+        prefix = "/api/pppoe/remote/tok/"
+        text = remote_access._rewrite_self_refs(
+            '<a href="http://10.10.0.247/login">x</a><img src="http://10.10.0.247:80/i.png">'
+            '<a href="http://10.10.0.247:8080/other">y</a><a href="http://10.10.0.2470/z">z</a>',
+            prefix,
+            "10.10.0.247",
+            80,
+        )
+        self.assertIn('href="/api/pppoe/remote/tok/login"', text)
+        self.assertIn('src="/api/pppoe/remote/tok/i.png"', text)
+        # A different port is not the proxied web UI — left untouched.
+        self.assertIn('href="http://10.10.0.247:8080/other"', text)
+        self.assertIn('href="http://10.10.0.2470/z"', text)
+        text = remote_access._rewrite_self_refs(
+            '<a href="http://10.10.0.247:8080/login">x</a>', prefix, "10.10.0.247", 8080
+        )
+        self.assertIn('href="/api/pppoe/remote/tok/login"', text)
+
+    def test_request_token_uses_referer_for_absolute_paths(self):
+        class FakeHandler:
+            path = "/login"
+            headers = {"Referer": "http://dashboard.example/api/pppoe/remote/tok99/"}
+
+        token, upstream = remote_access._request_token(FakeHandler(), "/login")
+        self.assertEqual(token, "tok99")
+        self.assertEqual(upstream, "/login")
+
+        class NoReferer:
+            path = "/api/billings/transactions"
+            headers = {}
+
+        self.assertEqual(remote_access._request_token(NoReferer(), "/api/billings/transactions"), (None, None))
+        self.assertEqual(
+            remote_access._request_token(NoReferer(), "/api/pppoe/remote/tok7/status"),
+            ("tok7", "/status"),
+        )
 
     def test_basic_auth_header_encoding(self):
         expected = base64.b64encode(b"admin:secret").decode()

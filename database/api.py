@@ -3147,6 +3147,7 @@ def ensure_schema():
             for column, definition in (
                 ("cpe_user", "cpe_user VARCHAR(64) NOT NULL DEFAULT 'telecomadmin'"),
                 ("cpe_secret", "cpe_secret VARCHAR(255) NOT NULL DEFAULT ''"),
+                ("min_stk_amount", "min_stk_amount DECIMAL(10,2) NOT NULL DEFAULT 0"),
             ):
                 cursor.execute("SHOW COLUMNS FROM isp_company_settings LIKE %s", (column,))
                 if cursor.fetchone() is None:
@@ -5174,10 +5175,12 @@ class Handler(BaseHTTPRequestHandler):
             }, None
         if method == "POST" and path == "/api/daraja/callback":
             expected = os.environ.get("ISP_DARAJA_CALLBACK_TOKEN", "").strip()
-            if expected:
-                supplied = str((query.get("key") or [""])[0])
-                if not supplied or not hmac.compare_digest(supplied, expected):
-                    raise ApiError(403, "That callback was not recognised.")
+            supplied = str((query.get("key") or [""])[0])
+            # Fails closed: an unconfigured token means no callback may write
+            # receipts or revive failed requests — the endpoint only records
+            # Daraja proof, so a forged body must never get through.
+            if not expected or not supplied or not hmac.compare_digest(supplied, expected):
+                raise ApiError(403, "That callback was not recognised.")
             return {"callback": pppoe_store.record_daraja_callback(cursor, payload)}, None
         routed_isp = isp_c2b.route(path) if method == "POST" else None
         if routed_isp:
@@ -5415,9 +5418,13 @@ class Handler(BaseHTTPRequestHandler):
             raise ApiError(404, "That payment link was not found.")
         return row
 
-    def public_pay_page(self, row, link):
+    def public_pay_page(self, row, link, minimum=None):
         from html import escape as esc
 
+        minimum = Decimal(str(minimum or 0))
+        min_hint = (
+            f'<p class="hint">Smallest payment: KSh {esc(portal_server.ksh(minimum))}.</p>' if minimum > 0 else ""
+        )
         name = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip() or "Customer"
         package = str(row.get("package_name") or "Internet package").strip()
         try:
@@ -5460,11 +5467,13 @@ border:1px solid #991b1b;border-radius:10px;padding:10px 12px}} .ok{{margin-top:
 <input id="phone" inputmode="tel" autocomplete="tel" value="{esc(phone)}">
 <label for="amount">Amount (KSh)</label>
 <input id="amount" inputmode="decimal" value="{esc(amount)}">
+{min_hint}
 <button id="pay" type="button">Pay with M-Pesa</button>
 <div id="msg" aria-live="polite"></div>
 <p class="hint">Keep this page open after you approve the prompt. Your line reconnects once payment is confirmed.</p>
 <script>
 const BASE={json.dumps(link)};
+const MIN={int(minimum * 100)};
 let cid=null,paying=false;
 async function poll(){{
  if(!cid)return;
@@ -5477,6 +5486,8 @@ async function poll(){{
  setTimeout(poll,2500);
 }}
 document.getElementById('pay').onclick=async function(){{
+ const paid=Math.round(parseFloat(String(document.getElementById('amount').value||'0').replace(/,/g,''))*100)||0;
+ if(MIN&&paid<MIN){{document.getElementById('msg').innerHTML='<div class=err>The smallest payment is KSh '+(MIN/100)+'.</div>';return;}}
  if(paying)return; paying=true; this.disabled=true; this.textContent='Sending M-Pesa prompt…';
  document.getElementById('msg').innerHTML='';
  try{{
@@ -5502,8 +5513,15 @@ document.getElementById('pay').onclick=async function(){{
 
         link = pppoe_notify.payment_link(cursor, row["id"]) or f"/api/public/pay/{token}"
         if method == "GET" and not action:
-            return PreviewPage(self.public_pay_page(row, link))
+            return PreviewPage(self.public_pay_page(row, link, portal_server.min_stk_amount(cursor, row["client_id"])))
         if method == "POST" and action == "stk":
+            minimum = portal_server.min_stk_amount(cursor, row["client_id"])
+            try:
+                requested = Decimal(str(payload.get("amount") or row.get("price") or row.get("package_price") or "0"))
+            except InvalidOperation:
+                requested = Decimal("0")
+            if minimum and requested < minimum:
+                raise ApiError(400, f"The smallest payment is KSh {portal_server.ksh(minimum)}.")
             started = pppoe_store.start_subscriber_stk(
                 cursor,
                 row["client_id"],
@@ -8711,7 +8729,9 @@ document.getElementById('pay').onclick=async function(){{
                 "/",
                 "Recharge page",
                 "What a blocked customer sees — they pick a package and pay with M-Pesa to get back online.",
-                portal_server.pay_page(subscriber, offers, payment),
+                portal_server.pay_page(
+                    subscriber, offers, payment, portal_server.min_stk_amount(cursor, client_id)
+                ),
             ),
             (
                 "paused",
@@ -10145,24 +10165,32 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute("SELECT mode FROM isp_payment_preferences WHERE client_id = %s", (client_id,))
         preference = cursor.fetchone()
         rows = self.payment_rows(cursor, client_id)
+        owner_view = not session_opened_by(cursor, token)
         return {
             "mode": preference["mode"] if preference else None,
             "own": public_payment(rows.get("own")),
             "company": public_payment(rows.get("company")),
-            "c2b": isp_c2b.health(cursor, client_id, rows.get("own")),
+            "c2b": isp_c2b.health(cursor, client_id, rows.get("own"), reveal_secret=owner_view),
         }
 
     def read_isp_c2b(self, cursor, token):
         client_id = self.require_payment_client(cursor, token)
         row = self.payment_rows(cursor, client_id).get("own")
-        return {"c2b": isp_c2b.health(cursor, client_id, row)}
+        owner_view = not session_opened_by(cursor, token)
+        return {"c2b": isp_c2b.health(cursor, client_id, row, reveal_secret=owner_view)}
 
     def save_isp_c2b(self, cursor, payload, token):
         client_id = require_owner_client(cursor, token, "payment settings")
         enabled = bool(payload.get("enabled"))
-        isp_c2b.set_enabled(cursor, client_id, enabled)
+        turned_on = isp_c2b.set_enabled(cursor, client_id, enabled)
+        if enabled and not turned_on:
+            raise ApiError(
+                400,
+                "Manual Paybill recognition is only for ISPs collecting on their own Daraja — "
+                "pooled collections already credit through the company gateway.",
+            )
         row = self.payment_rows(cursor, client_id).get("own")
-        return {"c2b": isp_c2b.health(cursor, client_id, row)}
+        return {"c2b": isp_c2b.health(cursor, client_id, row, reveal_secret=True)}
 
     def register_isp_c2b(self, cursor, token):
         client_id = require_owner_client(cursor, token, "payment settings")
@@ -10766,6 +10794,8 @@ document.getElementById('pay').onclick=async function(){{
                 "batches": lambda: gateway_api.batches(cursor, query),
                 "ledger": lambda: gateway_api.ledger(cursor, query),
                 "suspense": lambda: gateway_api.suspense(cursor),
+                "suspense/subscribers": lambda: gateway_api.subscriber_options(
+                    cursor, (query.get("client") or [""])[0]),
                 "pending-changes": lambda: gateway_api.pending_changes(cursor),
                 "audit": lambda: gateway_api.audit(cursor, query),
                 "notifications": lambda: gateway_api.notifications(cursor, query),
@@ -10782,15 +10812,23 @@ document.getElementById('pay').onclick=async function(){{
             handler = handlers.get(leaf)
             if handler:
                 return handler()
-        if method == "POST" and leaf == "suspense/assign":
-            # Attribute an unmatched payment — multi-statement, so one
-            # transaction wraps the claim + ledger + audit.
+        if method == "POST" and leaf in ("suspense/assign", "suspense/approve", "suspense/reject"):
+            # Suspense attribution is maker-checker: assign only stages it,
+            # a different director approves before money joins the pool.
+            # Multi-statement, so one transaction wraps stage/approve/reject.
             connection = cursor.connection
             connection.autocommit(False)
             try:
                 payment_id = str(payload.get("paymentId") or "")
-                result, error = gateway_api.assign_suspense(
-                    cursor, payment_id, payload, employee_id)
+                if leaf == "suspense/assign":
+                    result, error = gateway_api.assign_suspense(
+                        cursor, payment_id, payload, employee_id)
+                elif leaf == "suspense/approve":
+                    result, error = gateway_api.approve_suspense(
+                        cursor, payment_id, employee_id)
+                else:
+                    result, error = gateway_api.reject_suspense(
+                        cursor, payment_id, employee_id)
                 if error:
                     raise ApiError(400, error)
                 connection.commit()

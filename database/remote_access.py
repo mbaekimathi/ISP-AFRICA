@@ -25,7 +25,7 @@ SESSION_SECONDS = max(300, int(__import__("os").environ.get("ISP_REMOTE_ACCESS_S
 PORT_MIN = routeros_api.REMOTE_ACCESS_PORT_MIN
 PORT_MAX = routeros_api.REMOTE_ACCESS_PORT_MAX
 PREFIX = "/api/pppoe/remote/"
-CPE_WEB_PORTS = (80, 8080, 8888)
+CPE_WEB_PORTS = (80, 8080, 8888, 8081, 8000)
 HOP_BY_HOP = {
     "connection",
     "keep-alive",
@@ -35,6 +35,7 @@ HOP_BY_HOP = {
     "trailers",
     "transfer-encoding",
     "upgrade",
+    "expect",
     "content-encoding",
     "content-length",
     "host",
@@ -188,19 +189,20 @@ def _pick_cpe_port(tunnel_ip, api_password, cpe_ip, requested_port):
     return int(requested_port), last or {}
 
 
-def _failure_message(diag, cpe_ip, cpe_port):
+def _failure_message(diag, cpe_ip):
     if not diag.get("pppActive") and not diag.get("pingOk"):
         return (
             f"The MikroTik cannot reach {cpe_ip}. Confirm the PPPoE session is still online "
             "and the framed IP matches this client."
         )
     if diag.get("pingOk") and not diag.get("webOk"):
+        ports = ", ".join(str(item) for item in CPE_WEB_PORTS)
         return (
-            f"{cpe_ip} answers ping but its web UI did not answer on port {cpe_port}. "
-            "Enable WAN/remote HTTP on the CPE, or try the router's real web port."
+            f"{cpe_ip} answers ping but its web UI did not answer on ports {ports}. "
+            "Enable WAN/remote HTTP on the CPE."
         )
     return (
-        f"The management path to {cpe_ip}:{cpe_port} did not open. "
+        f"The management path to {cpe_ip} did not open. "
         "Confirm the CPE is online and its web UI allows the ISP side."
     )
 
@@ -286,7 +288,7 @@ def open_session(
             f"diag={diag} via={proxy_host}:{proxy_port}",
             flush=True,
         )
-        raise RemoteAccessError(502, _failure_message(diag, str(cpe), cpe_port))
+        raise RemoteAccessError(502, _failure_message(diag, str(cpe)))
 
     now = time.time()
     row = {
@@ -336,7 +338,9 @@ def _rewrite_cookie(value, prefix):
         item = part.strip()
         lower = item.lower()
         if lower.startswith("path="):
-            bits.append(f"Path={prefix}")
+            # Path=/ so CPE session cookies also ride on absolute-path
+            # requests that escape the proxy prefix (Referer-routed below).
+            bits.append("Path=/")
         elif lower.startswith("domain="):
             continue
         elif lower.startswith("secure") or lower.startswith("samesite="):
@@ -346,7 +350,20 @@ def _rewrite_cookie(value, prefix):
     return "; ".join(bits)
 
 
-def _inject_base(body, content_type, prefix):
+def _rewrite_self_refs(text, prefix, cpe_ip, cpe_port):
+    """Absolute http(s)://<cpe-ip> links in the page still resolve through the proxy."""
+    if not cpe_ip:
+        return text
+    root = prefix.rstrip("/")
+    ip = re.escape(str(cpe_ip))
+    if int(cpe_port or 0) == 80:
+        pattern = rf"https?://{ip}(?::80)?(?![0-9.:])"
+    else:
+        pattern = rf"https?://{ip}:{int(cpe_port)}(?![0-9.:])"
+    return re.sub(pattern, root, text)
+
+
+def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
     if "text/html" not in (content_type or "").lower():
         return body
     try:
@@ -356,6 +373,7 @@ def _inject_base(body, content_type, prefix):
             text = body.decode("latin-1")
         except UnicodeDecodeError:
             return body
+    text = _rewrite_self_refs(text, prefix, cpe_ip, cpe_port)
     base = f'<base href="{prefix}">'
     if re.search(r"<base\s", text, flags=re.I):
         text = re.sub(r"<base\s[^>]*>", base, text, count=1, flags=re.I)
@@ -366,17 +384,32 @@ def _inject_base(body, content_type, prefix):
     return text.encode("utf-8")
 
 
+def _request_token(handler, path):
+    """Session token + upstream path for this browser request.
+
+    Requests under the proxy prefix map directly. Router pages also fire
+    absolute-path requests (form posts like /login, JS fetches) that escape
+    the prefix — those still carry the session URL as Referer, so route them
+    to that CPE instead of letting them hit the dashboard API (which would
+    fail them as unreadable JSON).
+    """
+    if path.startswith(PREFIX):
+        token, _, suffix = path[len(PREFIX) :].partition("/")
+        return token or None, "/" + suffix
+    referer = urlsplit(handler.headers.get("Referer") or "").path
+    if referer.startswith(PREFIX):
+        token, _, _ = referer[len(PREFIX) :].partition("/")
+        return token or None, path
+    return None, None
+
+
 def proxy_request(handler):
     """Stream one browser request through an open remote-access session."""
     parsed = urlsplit(handler.path)
     path = parsed.path or "/"
-    if not path.startswith(PREFIX):
-        return False
-    rest = path[len(PREFIX) :]
-    token, _, suffix = rest.partition("/")
+    token, upstream_path = _request_token(handler, path)
     if not token:
-        handler.send_error(404, "Remote access session not found.")
-        return True
+        return False
     row = get_session(token)
     if not row:
         handler.send_error(410, "That remote access session has expired. Open it again from the dashboard.")
@@ -388,7 +421,6 @@ def proxy_request(handler):
             live["expires_at"] = min(live["created_at"] + SESSION_SECONDS * 2, time.time() + SESSION_SECONDS)
 
     prefix = f"{PREFIX}{token}/"
-    upstream_path = "/" + suffix
     if parsed.query:
         upstream_path += "?" + parsed.query
 
@@ -417,7 +449,7 @@ def proxy_request(handler):
         upstream = conn.getresponse()
         payload = upstream.read()
         content_type = upstream.getheader("Content-Type") or ""
-        payload = _inject_base(payload, content_type, prefix)
+        payload = _inject_base(payload, content_type, prefix, row["cpe_ip"], row["cpe_port"])
         handler.send_response(upstream.status, upstream.reason)
         for key, value in upstream.getheaders():
             lower = key.lower()

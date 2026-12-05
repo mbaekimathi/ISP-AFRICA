@@ -729,7 +729,7 @@ export function HotspotClientPage() {
           <header className="border-b border-border px-4 py-3 sm:px-5">
             <h2 className="text-sm font-semibold">Usage</h2>
             <p className="text-xs tabular-nums text-muted-foreground">
-              {bytes(detail.usage.bytesIn)} down · {bytes(detail.usage.bytesOut)} up · last 14 days
+              {bytes(detail.usage.bytesOut)} down · {bytes(detail.usage.bytesIn)} up · last 14 days
             </p>
           </header>
           <div className="grid gap-4 p-4 sm:p-5">

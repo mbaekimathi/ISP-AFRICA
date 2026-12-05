@@ -218,11 +218,41 @@ class MiniCursor:
             rows = [r for r in d.table("isp_payout_settings") if r["client_id"] == args[0]]
             self._result = [_clone(rows[0])] if rows else []
         elif flat.startswith("UPDATE gateway_payments SET client_id"):
-            (client_id, pid) = args
+            (client_id, subscriber_id, pid) = args
             for p in d.table("gateway_payments"):
                 if p["id"] == pid and p["status"] == "unmatched":
-                    p.update(client_id=client_id, status="confirmed", confirmed_at="now")
+                    p.update(client_id=client_id, subscriber_id=subscriber_id,
+                             status="confirmed", confirmed_at="now")
                     self.rowcount = 1
+        elif "FROM gateway_suspense_assignments" in flat and "status = 'pending'" in flat:
+            rows = [a for a in d.table("gateway_suspense_assignments")
+                    if a.get("status") == "pending"]
+            if "payment_id = %s" in flat:
+                rows = [a for a in rows if a["payment_id"] == args[0]]
+            self._result = [_clone(r) for r in rows]
+        elif flat.startswith("INSERT INTO gateway_suspense_assignments"):
+            d.table("gateway_suspense_assignments").append(
+                {"id": args[0], "payment_id": args[1], "client_id": args[2],
+                 "subscriber_id": args[3], "requested_by": args[4],
+                 "status": "pending", "decided_by": None,
+                 "created_at": "now", "decided_at": None})
+            self.rowcount = 1
+        elif flat.startswith("UPDATE gateway_suspense_assignments"):
+            for a in d.table("gateway_suspense_assignments"):
+                if a["id"] == args[-1]:
+                    a["status"] = "approved" if "'approved'" in flat else "rejected"
+                    a["decided_by"] = args[0]
+                    a["decided_at"] = "now"
+                    self.rowcount = 1
+        elif "FROM pppoe_subscribers" in flat:
+            rows = [s for s in d.table("pppoe_subscribers")
+                    if not s.get("deleted")]
+            if "client_id = %s" in flat:
+                cid = args[0] if "id = %s AND client_id" not in flat else args[1]
+                rows = [s for s in rows if s.get("client_id") == cid]
+            if "WHERE id = %s" in flat or "id = %s AND" in flat:
+                rows = [s for s in rows if s["id"] == args[0]]
+            self._result = [_clone(r) for r in rows]
         elif flat.startswith("INSERT INTO gateway_ledger_entries"):
             if len(args) == 6:  # payout-side entry: (id, client, payout_id, kind, amount, balance)
                 lid, client, payout, kind, amount, balance = args
@@ -391,35 +421,134 @@ class CustodyTests(unittest.TestCase):
 
 
 class SuspenseTests(unittest.TestCase):
-    def test_assign_credits_client_once(self):
+    def seed(self):
+        """A pooled client with a live subscriber, plus an unmatched payment."""
         db = MiniDb()
+        db.insert("isp_payout_settings", **settings_row("c9"))
+        db.insert("pppoe_subscribers", id="sub-1", client_id="c9",
+                  pppoe_username="alice", package_id="pkg-1", deleted=0,
+                  first_name="Alice", last_name="Wanjiku")
         db.insert("gateway_payments", **payment("u-1", cid=None, status="unmatched"))
-        result = gateway_store.assign_unmatched(db.cursor(), "u-1", "c9", "emp-1")
+        return db
+
+    def test_assign_credits_client_once(self):
+        db = self.seed()
+        result, error = gateway_store.assign_unmatched(
+            db.cursor(), "u-1", "c9", "emp-1", subscriber_id="sub-1")
+        self.assertIsNone(error)
         self.assertEqual(result["payment_id"], "u-1")
+        self.assertEqual(result["subscriber_id"], "sub-1")
+        self.assertEqual(result["package_id"], "pkg-1")
         payout_row = db.table("gateway_payments")[0]
         self.assertEqual(payout_row["status"], "confirmed")
         self.assertEqual(payout_row["client_id"], "c9")
+        self.assertEqual(payout_row["subscriber_id"], "sub-1")
         entry = db.table("gateway_ledger_entries")[0]
         self.assertEqual(entry["client_id"], "c9")
         self.assertEqual(entry["type"], "collection")
         # A second assign can't happen — the payment left 'unmatched'.
-        self.assertIsNone(gateway_store.assign_unmatched(db.cursor(), "u-1", "c9", "emp-1"))
+        result, error = gateway_store.assign_unmatched(
+            db.cursor(), "u-1", "c9", "emp-1", subscriber_id="sub-1")
+        self.assertIsNone(result)
+        self.assertIn("unmatched", error)
+
+    def test_assign_rejects_unpooled_client(self):
+        db = self.seed()
+        db.insert("isp_payout_settings", **settings_row("c7", gateway_mode="own_daraja"))
+        db.insert("pppoe_subscribers", id="sub-7", client_id="c7",
+                  pppoe_username="bob", package_id="pkg-1", deleted=0)
+        result, error = gateway_store.assign_unmatched(
+            db.cursor(), "u-1", "c7", "emp-1", subscriber_id="sub-7")
+        self.assertIsNone(result)
+        self.assertIn("pooled", error)
+        self.assertEqual(db.table("gateway_payments")[0]["status"], "unmatched")
+
+    def test_assign_rejects_foreign_subscriber(self):
+        db = self.seed()
+        db.insert("isp_payout_settings", **settings_row("c7"))
+        db.insert("pppoe_subscribers", id="sub-7", client_id="c7",
+                  pppoe_username="bob", package_id="pkg-1", deleted=0)
+        # sub-7 belongs to c7 — staging it under c9 must fail.
+        result, error = gateway_store.request_assignment(
+            db.cursor(), "u-1", "c9", "sub-7", "emp-1")
+        self.assertIsNone(result)
+        self.assertIn("subscriber", error.lower())
+        self.assertEqual(db.table("gateway_suspense_assignments"), [])
 
     def test_assign_unknown_payment(self):
-        db = MiniDb()
-        self.assertIsNone(gateway_store.assign_unmatched(db.cursor(), "nope", "c9", "emp-1"))
+        db = self.seed()
+        result, error = gateway_store.assign_unmatched(
+            db.cursor(), "nope", "c9", "emp-1", subscriber_id="sub-1")
+        self.assertIsNone(result)
+        self.assertIn("unmatched", error)
+
+    def test_maker_checker_flow(self):
+        db = self.seed()
+        # Stage — no ledger entry, payment stays unmatched.
+        result, error = gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-1")
+        self.assertIsNone(error)
+        self.assertIn("staged", result)
+        self.assertEqual(db.table("gateway_payments")[0]["status"], "unmatched")
+        self.assertEqual(db.table("gateway_ledger_entries"), [])
+        # The staging director cannot self-approve.
+        result, error = gateway_api.approve_suspense(db.cursor(), "u-1", "emp-1")
+        self.assertIsNone(result)
+        self.assertIn("different director", error)
+        # A second director approves — collection books.
+        result, error = gateway_api.approve_suspense(db.cursor(), "u-1", "emp-2")
+        self.assertIsNone(error)
+        self.assertIn("assigned", result)
+        self.assertEqual(db.table("gateway_payments")[0]["status"], "confirmed")
+        self.assertEqual(db.table("gateway_ledger_entries")[0]["type"], "collection")
+        self.assertTrue(any(a["action"] == "payment.assign_staged"
+                            for a in db.table("gateway_audit_log")))
+        self.assertTrue(any(a["action"] == "payment.assign_approved"
+                            for a in db.table("gateway_audit_log")))
+        # Client was notified.
+        self.assertTrue(any(n["audience"] == "client" for n in db.table("gateway_notifications")))
+
+    def test_reject_returns_payment_to_plain_suspense(self):
+        db = self.seed()
+        gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-1")
+        result, error = gateway_api.reject_suspense(db.cursor(), "u-1", "emp-2")
+        self.assertIsNone(error)
+        self.assertIn("rejected", result)
+        self.assertEqual(db.table("gateway_payments")[0]["status"], "unmatched")
+        self.assertEqual(db.table("gateway_ledger_entries"), [])
+        # After rejection a fresh stage is possible.
+        result, error = gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-1")
+        self.assertIsNone(error)
+        self.assertIn("staged", result)
+
+    def test_second_stage_blocked_while_pending(self):
+        db = self.seed()
+        gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-1")
+        result, error = gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-2")
+        self.assertIsNone(result)
+        self.assertIn("already staged", error)
+
+    def test_suspense_lists_staged_attribution(self):
+        db = self.seed()
+        gateway_api.assign_suspense(
+            db.cursor(), "u-1", {"clientId": "c9", "subscriberId": "sub-1"}, "emp-1")
+        rows = gateway_store.suspense_payments(db.cursor())
+        self.assertEqual(rows[0]["pending"]["clientId"], "c9")
+        self.assertEqual(rows[0]["pending"]["requestedBy"], "emp-1")
 
     def test_assign_endpoint_validates(self):
-        db = MiniDb()
-        db.insert("gateway_payments", **payment("u-1", cid=None, status="unmatched"))
+        db = self.seed()
         result, error = gateway_api.assign_suspense(db.cursor(), "u-1", {}, "emp-1")
         self.assertIsNone(result)
         self.assertIn("clientId", error)
         result, error = gateway_api.assign_suspense(
             db.cursor(), "u-1", {"clientId": "c9"}, "emp-1")
-        self.assertIn("assigned", result)
-        # Client was notified.
-        self.assertTrue(any(n["audience"] == "client" for n in db.table("gateway_notifications")))
+        self.assertIsNone(result)
+        self.assertIn("subscriberId", error)
 
 
 class SettingsTests(unittest.TestCase):

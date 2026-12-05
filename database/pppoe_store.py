@@ -1380,6 +1380,42 @@ def save_remote_access_credentials(cursor, client_id, payload):
     return {"credentials": remote_access_credentials(cursor, client_id)}
 
 
+def client_payment_settings(cursor, client_id):
+    """Self-service payment rules — the smallest amount the client pay link
+    and the recharge portal accept per M-Pesa prompt. Zero means no floor."""
+    try:
+        cursor.execute(
+            "SELECT min_stk_amount FROM isp_company_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        saved = cursor.fetchone() or {}
+    except Exception:
+        saved = {}
+    return {"minStkAmount": str(saved.get("min_stk_amount") or "0")}
+
+
+def save_client_payment_settings(cursor, client_id, payload):
+    raw = (payload or {}).get("minStkAmount")
+    if raw in (None, ""):
+        amount = Decimal("0")
+    else:
+        try:
+            amount = Decimal(str(raw)).quantize(Decimal("0.01"))
+        except InvalidOperation:
+            raise PppoeError(400, "Enter the minimum M-Pesa payment amount.") from None
+    if amount < 0 or amount > Decimal("99999999.99"):
+        raise PppoeError(400, "The minimum amount must be between 0 and 99,999,999.")
+    cursor.execute(
+        """
+        INSERT INTO isp_company_settings (client_id, company_name, min_stk_amount)
+        VALUES (%s, '', %s)
+        ON DUPLICATE KEY UPDATE min_stk_amount = VALUES(min_stk_amount)
+        """,
+        (client_id, format(amount, ".2f")),
+    )
+    return {"settings": client_payment_settings(cursor, client_id)}
+
+
 def cpe_credentials(cursor, client_id, payload):
     """CPE admin login: an explicit entry wins, then the ISP's saved account
     credentials (isp_company_settings), then the fleet defaults."""
@@ -1389,9 +1425,9 @@ def cpe_credentials(cursor, client_id, payload):
     return user or saved["cpeUser"], password or saved["cpePassword"]
 
 
-def remote_access_status(cursor, client_id, subscriber_id):
+def remote_access_status(cursor, client_id, subscriber_id, row=None):
     """Tunnel + CPE readiness for the remote-access page (no live CPE probe)."""
-    row = require_owned(cursor, client_id, subscriber_id)
+    row = row or require_owned(cursor, client_id, subscriber_id)
     target = remote_access_target(cursor, row)
     connection = pppoe_service.connection_label(
         int(row.get("open_sessions") or 0),
@@ -1667,10 +1703,12 @@ def subscriber_detail(cursor, client_id, subscriber_id):
         "uptime": (current or {}).get("uptime") or "",
         "router": row["router_name"],
         "lastSeen": (current or {}).get("lastSeen"),
-        "rates": live_rates(cursor, row) if body["connection"] == "online" else None,
+        # Live rates and LAN gadgets ride the /status poll instead — keeping
+        # router I/O out of this handler is what lets the page paint fast.
+        "rates": None,
     }
-    body["devices"] = device_rows(cursor, row, body["live"]["rates"])
-    body["remoteAccess"] = remote_access_status(cursor, client_id, subscriber_id)
+    body["devices"] = device_rows(cursor, row)
+    body["remoteAccess"] = remote_access_status(cursor, client_id, subscriber_id, row)
     body["parent"] = None
     if row.get("parent_id"):
         cursor.execute(
@@ -1770,8 +1808,14 @@ def session_device(cursor, row):
     return host, secret
 
 
-def live_rates(cursor, row):
-    """Best-effort instantaneous throughput for the subscriber's dynamic PPPoE interface."""
+def live_view(cursor, row, timeout=4):
+    """One router read of sessions + rates + LAN gadgets for this subscriber.
+
+    None when the NAS has no usable API credentials or the management tunnel
+    can't be reached, so callers fall back to accounting data instead of
+    stalling. Everything travels on a single API session — the reads the
+    client page used to pay for three times over.
+    """
     username = row.get("pppoe_username")
     if not username:
         return None
@@ -1779,9 +1823,13 @@ def live_rates(cursor, row):
     if not host or not secret:
         return None
     try:
-        # Best-effort: a reachable router answers well under half a second, so
-        # cap the wait instead of letting a dead tunnel stall the response.
-        return routeros_api.subscriber_rates(host, routeros_api.open_password(secret), username, timeout=2)
+        return routeros_api.subscriber_live(
+            host,
+            routeros_api.open_password(secret),
+            username,
+            saved_access=str(row.get("access_interface") or "").strip(),
+            timeout=timeout,
+        )
     except Exception:
         return None
 
@@ -1836,13 +1884,16 @@ def rates_for(gadget, session_rates):
     return {"downBps": down, "upBps": up}
 
 
-def device_rows(cursor, row, session_rates=None):
+def device_rows(cursor, row, view=None):
     """Per-device view of a subscriber's sessions, keyed by the dialing MAC.
 
-    Live sessions come straight from the NAS (real uptime + byte counters);
-    radacct provides per-device history and lifetime totals. When the router
-    is reachable it is the authority on which devices are online — a stale
-    open radacct row is not enough to mark a device connected.
+    Live sessions come from `view`, the subscriber_live snapshot the caller
+    fetched from the NAS (real uptime + byte counters, LAN gadgets, and
+    interface rates); radacct provides per-device history and lifetime
+    totals. When the router is reachable it is the authority on which
+    devices are online — a stale open radacct row is not enough to mark a
+    device connected. `view=None` means the router was not read, so
+    accounting state alone decides online flags.
 
     Gadgets behind the subscriber's router are merged in from the LAN side
     (DHCP leases, ARP, bridge and hotspot hosts). With an access interface
@@ -1878,40 +1929,25 @@ def device_rows(cursor, row, session_rates=None):
         (username,),
     )
     rows = cursor.fetchall()
+    # `view` is the caller's subscriber_live snapshot — the router decides
+    # which devices are online; without it the accounting fallback applies.
     live = {}
     lan = {}
-    # Prefer the saved VLAN/port; otherwise learn it from the live PPPoE
-    # session so gadgets behind this client's CPE still show up. A bridge
-    # service interface is narrowed to the dialing CPE's bridge port so
-    # hotspot guests on the same bridge are not listed as this customer.
-    saved_access = str(row.get("access_interface") or "").strip()
-    access_hint = saved_access
     peer_mac = ""
-    router_seen = False
-    host, secret = session_device(cursor, row)
-    if host and secret:
-        try:
-            password = routeros_api.open_password(secret)
-            for session in routeros_api.live_sessions(host, password, username):
-                live[routeros_api.norm_mac(session["mac"])] = session
-                if not peer_mac and session.get("mac"):
-                    peer_mac = session["mac"]
-                if not access_hint and session.get("interface"):
-                    access_hint = str(session["interface"]).strip()
-            # Only read LAN hosts when we have a port hint or a live CPE MAC
-            # to resolve against — an unscoped read would pull the whole NAS.
-            if saved_access or access_hint or peer_mac:
-                for gadget in routeros_api.lan_gadgets(
-                    host,
-                    password,
-                    access_hint,
-                    peer_mac="" if saved_access else peer_mac,
-                ):
-                    lan[routeros_api.norm_mac(gadget["mac"])] = gadget
-            router_seen = True
-        except Exception:
-            live = {}
-            lan = {}
+    router_seen = view is not None
+    for session in (view or {}).get("sessions") or []:
+        key = routeros_api.norm_mac(session.get("mac"))
+        if not key:
+            continue
+        live[key] = session
+        if not peer_mac:
+            peer_mac = session["mac"]
+    for gadget in (view or {}).get("gadgets") or []:
+        key = routeros_api.norm_mac(gadget.get("mac"))
+        if key:
+            lan[key] = gadget
+    session_rates = (view or {}).get("rates")
+    saved_access = str(row.get("access_interface") or "").strip()
     # List unknown LAN neighbors only when the port was explicitly saved, or
     # when a live session yielded a safely scoped (non-empty) LAN read.
     lan_scoped = bool(saved_access) or (bool(peer_mac) and bool(lan))
@@ -2200,10 +2236,10 @@ def general_usage(cursor, client_id, service, query):
     range_in = 0
     range_out = 0
     for row in cursor.fetchall():
-        download = int(row["bytes_in"] or 0)
-        upload = int(row["bytes_out"] or 0)
-        range_in += download
-        range_out += upload
+        bytes_in = int(row["bytes_in"] or 0)
+        bytes_out = int(row["bytes_out"] or 0)
+        range_in += bytes_in
+        range_out += bytes_out
         clients.append(
             {
                 "id": row["id"],
@@ -2211,8 +2247,8 @@ def general_usage(cursor, client_id, service, query):
                 "lastName": row["last_name"],
                 "username": row["pppoe_username"],
                 "routerName": row["router_name"],
-                "bytesIn": download,
-                "bytesOut": upload,
+                "bytesIn": bytes_in,
+                "bytesOut": bytes_out,
             }
         )
     cursor.execute(
@@ -4127,28 +4163,47 @@ def reset_transactions(cursor, client_id, mode, parsed_ids=None):
     """Erase billing ledger rows for one client.
 
     Only the records the Billings statement lists go: payments,
-    invoices, STK requests, hotspot sales, and gateway collections,
-    plus the gateway ledger entries those collections produced.
-    Deleting a payment also removes the invoice it settled so the
-    invoice does not resurface as an unpaid row. Vouchers and access
-    state are untouched — this clears billing history, never service.
+    invoices, STK requests, and hotspot sales. Deleting a payment
+    also removes the invoice it settled so the invoice does not
+    resurface as an unpaid row. In-flight prompts stay: a pending
+    row deleted mid-payment would confirm into the pool with nothing
+    left to credit. Pooled collections are company custody — the
+    gateway_payments/gateway_ledger_entries rows belong to settlement,
+    and the ledger is append-only, so a billing reset never touches
+    them. Vouchers and access state are untouched — this clears
+    billing history, never service.
     """
     counts = {"payments": 0, "invoices": 0, "stk": 0, "purchases": 0, "gateway": 0, "ledger": 0}
     if mode == "all":
         for table, key in (
             ("pppoe_payments", "payments"),
             ("pppoe_invoices", "invoices"),
-            ("pppoe_stk_requests", "stk"),
-            ("hotspot_purchases", "purchases"),
-            ("gateway_payments", "gateway"),
         ):
             cursor.execute(f"DELETE FROM {table} WHERE client_id = %s", (client_id,))
             counts[key] = cursor.rowcount
-        cursor.execute(
-            "DELETE FROM gateway_ledger_entries WHERE client_id = %s AND payment_id IS NOT NULL",
-            (client_id,),
-        )
-        counts["ledger"] = cursor.rowcount
+        # In-flight prompts are failed, not deleted — fulfil can still claim a
+        # 'failed' row, so a payment that lands late still credits the line.
+        for table, key, has_error in (
+            ("pppoe_stk_requests", "stk", True),
+            ("hotspot_purchases", "purchases", False),
+        ):
+            cursor.execute(
+                f"DELETE FROM {table} WHERE client_id = %s AND status NOT IN ('pending', 'processing')",
+                (client_id,),
+            )
+            counts[key] = cursor.rowcount
+            if has_error:
+                cursor.execute(
+                    f"UPDATE {table} SET status = 'failed', last_error = 'Cleared by billing reset.' "
+                    "WHERE client_id = %s AND status IN ('pending', 'processing')",
+                    (client_id,),
+                )
+            else:
+                cursor.execute(
+                    f"UPDATE {table} SET status = 'failed' "
+                    "WHERE client_id = %s AND status = 'pending'",
+                    (client_id,),
+                )
         return counts
 
     grouped = {}
@@ -4185,26 +4240,33 @@ def reset_transactions(cursor, client_id, mode, parsed_ids=None):
         )
         counts["invoices"] = cursor.rowcount
 
-    for prefix, table, key in (
-        ("stk", "pppoe_stk_requests", "stk"),
-        ("hot", "hotspot_purchases", "purchases"),
-        ("gw", "gateway_payments", "gateway"),
+    # 'gw' handles (pooled collections) are deliberately ignored — those rows
+    # are company custody, not ISP billing records.
+    for prefix, table, key, has_error in (
+        ("stk", "pppoe_stk_requests", "stk", True),
+        ("hot", "hotspot_purchases", "purchases", False),
     ):
         ids = grouped.get(prefix) or []
         if not ids:
             continue
         marks = ", ".join(["%s"] * len(ids))
         cursor.execute(
-            f"DELETE FROM {table} WHERE client_id = %s AND id IN ({marks})",
+            f"DELETE FROM {table} WHERE client_id = %s AND status NOT IN ('pending', 'processing') AND id IN ({marks})",
             (client_id, *ids),
         )
         counts[key] = cursor.rowcount
-        if prefix == "gw" and counts[key]:
+        if has_error:
             cursor.execute(
-                f"DELETE FROM gateway_ledger_entries WHERE client_id = %s AND payment_id IN ({marks})",
+                f"UPDATE {table} SET status = 'failed', last_error = 'Cleared by billing reset.' "
+                f"WHERE client_id = %s AND status IN ('pending', 'processing') AND id IN ({marks})",
                 (client_id, *ids),
             )
-            counts["ledger"] += cursor.rowcount
+        else:
+            cursor.execute(
+                f"UPDATE {table} SET status = 'failed' "
+                f"WHERE client_id = %s AND status = 'pending' AND id IN ({marks})",
+                (client_id, *ids),
+            )
 
     return counts
 
@@ -4502,10 +4564,10 @@ def hotspot_usage(cursor, client_id, query):
     range_in = 0
     range_out = 0
     for row in cursor.fetchall():
-        download = int(row["bytes_in"] or 0)
-        upload = int(row["bytes_out"] or 0)
-        range_in += download
-        range_out += upload
+        bytes_in = int(row["bytes_in"] or 0)
+        bytes_out = int(row["bytes_out"] or 0)
+        range_in += bytes_in
+        range_out += bytes_out
         clients.append(
             {
                 "id": row["username"],
@@ -4514,8 +4576,8 @@ def hotspot_usage(cursor, client_id, query):
                 "username": row["code"] or row["username"],
                 "routerName": row["router_name"],
                 "sessions": int(row["sessions"] or 0),
-                "bytesIn": download,
-                "bytesOut": upload,
+                "bytesIn": bytes_in,
+                "bytesOut": bytes_out,
             }
         )
     cursor.execute(
@@ -5325,6 +5387,10 @@ def dispatch(cursor, method, path, payload, token, query):
         raise PppoeError(404, "That hotspot client was not found.")
     if path == "/api/billings/transactions" and method == "GET":
         return list_transactions(cursor, client_id_from(cursor, token), query), None
+    if path == "/api/billings/client-settings" and method == "GET":
+        return {"settings": client_payment_settings(cursor, client_id_from(cursor, token))}, None
+    if path == "/api/billings/client-settings" and method == "POST":
+        return save_client_payment_settings(cursor, client_id_from(cursor, token), payload or {}), None
     if not path.startswith("/api/pppoe"):
         return None
     client_id = client_id_from(cursor, token)
@@ -5377,8 +5443,9 @@ def dispatch(cursor, method, path, payload, token, query):
         row = require_owned(cursor, client_id, subscriber_id)
         live = current_session(cursor, row["pppoe_username"])
         label = pppoe_service.connection_label(int(row["open_sessions"] or 0), int(row["any_sessions"] or 0) > 0, row["tunnel_status"])
-        rates = live_rates(cursor, row) if label == "online" else None
-        devices = device_rows(cursor, row, rates)
+        view = live_view(cursor, row)
+        rates = (view or {}).get("rates") if label == "online" else None
+        devices = device_rows(cursor, row, view)
         status = effective_subscriber_status(row["status"], row.get("start_date"), row.get("expiry_date"))
         billing = effective_billing_status(row.get("billing_status"), row.get("next_due_date"))
         return {"connection": label, "live": live, "status": status, "billingStatus": billing, "rates": rates, "devices": devices}, None
