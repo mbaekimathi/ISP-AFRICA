@@ -48,8 +48,9 @@ export function GatewaySettingsPage() {
   usePageMeta("Gateway settings — ISP CENTRIC", "Choose where gateway payouts go and how often collected money is sent to you.");
   const [settings, setSettings] = useState<PayoutSettings | null>(null);
   const [readOnly, setReadOnly] = useState(false);
+  const [destType, setDestType] = useState<"phone" | "paybill" | "till">("phone");
   const [destinationValue, setDestinationValue] = useState("");
-  const [shortcodeKind, setShortcodeKind] = useState<"paybill" | "till" | "">("");
+  const [accountRef, setAccountRef] = useState("");
   const [password, setPassword] = useState("");
   const [unlocked, setUnlocked] = useState(false);
   const [error, setError] = useState("");
@@ -72,6 +73,8 @@ export function GatewaySettingsPage() {
     setEveryNTx(body.settings?.settle_every_n_tx ? String(body.settings.settle_every_n_tx) : "");
     setPeriods(body.settings?.settle_schedule ?? []);
     setMinPayout(body.settings?.min_payout_override ?? "");
+    setDestType(body.settings?.destination_type ?? "phone");
+    setAccountRef(body.settings?.account_reference ?? "");
     setLoaded(true);
   }, []);
 
@@ -122,9 +125,10 @@ export function GatewaySettingsPage() {
           setEveryNTx(result.settings.settle_every_n_tx ? String(result.settings.settle_every_n_tx) : "");
           setPeriods(result.settings.settle_schedule ?? []);
           setMinPayout(result.settings.min_payout_override ?? "");
+          setDestType(result.settings.destination_type ?? "phone");
+          setAccountRef(result.settings.account_reference ?? "");
         }
         setDestinationValue("");
-        setShortcodeKind("");
         setNotice(
           result.outcome === "destination-pending"
             ? "Saved — the new payout destination applies after the 24-hour review window."
@@ -139,8 +143,11 @@ export function GatewaySettingsPage() {
   }
 
   const destinationDigits = destinationValue.replace(/\D/g, "");
-  const detectedPhone = /^(?:254[17]\d{8}|0[17]\d{8}|[17]\d{8})$/.test(destinationDigits);
-  const needsShortcodeKind = Boolean(destinationDigits) && !detectedPhone;
+  const destinationValid =
+    !destinationValue.trim() ||
+    (destType === "phone"
+      ? /^(?:254[17]\d{8}|0[17]\d{8}|[17]\d{8})$/.test(destinationDigits)
+      : /^\d{4,10}$/.test(destinationDigits));
   const completePeriods = periods.filter((period) => period.day && period.time);
   const needsEveryNTx = settleMode === "transactions" && !(Number(everyNTx) >= 1);
   const needsPeriod = settleMode === "scheduled" && !completePeriods.length;
@@ -254,34 +261,69 @@ export function GatewaySettingsPage() {
                     ) : null}
                   </div>
                 </div>
+                <FormField id="gw-ledger-dest-type" label="Send payouts to">
+                  <select
+                    id="gw-ledger-dest-type"
+                    className="field"
+                    value={destType}
+                    disabled={readOnly || pending}
+                    onChange={(event) =>
+                      setDestType(event.target.value as "phone" | "paybill" | "till")
+                    }
+                  >
+                    <option value="phone">M-Pesa phone number</option>
+                    <option value="paybill">Paybill</option>
+                    <option value="till">Buy Goods till</option>
+                  </select>
+                </FormField>
                 <FormField
                   id="gw-ledger-destination"
-                  label="Phone, paybill, or till number"
-                  hint="Enter your M-Pesa phone number, paybill, or till — payouts go there automatically. Leave empty to keep the current destination."
+                  label={
+                    destType === "phone"
+                      ? "M-Pesa phone number"
+                      : destType === "paybill"
+                        ? "Paybill number"
+                        : "Buy Goods till number"
+                  }
+                  hint={
+                    !destinationValid
+                      ? destType === "phone"
+                        ? "Enter a valid Kenyan mobile number (07… or 2547…)."
+                        : "Enter the shortcode digits only."
+                      : "Payouts go there automatically. Leave empty to keep the current destination."
+                  }
                 >
                   <input
                     id="gw-ledger-destination"
                     className="field"
                     inputMode="tel"
-                    placeholder="e.g. 0712 345 678 or 654321"
+                    placeholder={
+                      destType === "phone"
+                        ? "e.g. 0712 345 678"
+                        : destType === "paybill"
+                          ? "e.g. 400200"
+                          : "e.g. 6543210"
+                    }
                     value={destinationValue}
                     disabled={readOnly || pending}
                     onChange={(event) => setDestinationValue(event.target.value)}
                   />
                 </FormField>
-                {needsShortcodeKind ? (
-                  <FormField id="gw-ledger-shortcode-kind" label="That number is a">
-                    <select
-                      id="gw-ledger-shortcode-kind"
+                {destType === "paybill" ? (
+                  <FormField
+                    id="gw-ledger-account-ref"
+                    label="Account reference"
+                    hint="The account number the payout is marked against on the paybill. Leave empty to use your ISP account code."
+                  >
+                    <input
+                      id="gw-ledger-account-ref"
                       className="field"
-                      value={shortcodeKind}
+                      placeholder="e.g. your account number on the paybill"
+                      maxLength={13}
+                      value={accountRef}
                       disabled={readOnly || pending}
-                      onChange={(event) => setShortcodeKind(event.target.value as "paybill" | "till")}
-                    >
-                      <option value="">Choose one</option>
-                      <option value="paybill">Paybill</option>
-                      <option value="till">Till (Buy Goods)</option>
-                    </select>
+                      onChange={(event) => setAccountRef(event.target.value)}
+                    />
                   </FormField>
                 ) : null}
               </div>
@@ -458,7 +500,7 @@ export function GatewaySettingsPage() {
                     disabled={
                       pending ||
                       !password ||
-                      (needsShortcodeKind && !shortcodeKind) ||
+                      !destinationValid ||
                       needsEveryNTx ||
                       needsPeriod
                     }
@@ -478,9 +520,10 @@ export function GatewaySettingsPage() {
                       }
                       if (destinationValue.trim()) {
                         body.destination = {
-                          type: detectedPhone ? "phone" : shortcodeKind,
+                          type: destType,
                           value: destinationValue.trim(),
-                          accountReference: "",
+                          accountReference:
+                            destType === "paybill" ? accountRef.trim() : "",
                         };
                       }
                       save(body);
