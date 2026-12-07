@@ -165,10 +165,16 @@ export function buildWinboxScript(device: ScriptDevice, apiPassword: string) {
         ? []
         : [
             // Bounce a dead peer and re-apply the endpoint so CGNAT / hostname
-            // IP changes recover without a manual WinBox paste.
-            `:do { /system script add name=isp-centric-watch policy=read,write,test source={ :do { /interface enable [find where name=isp-centric] } on-error={} ; :local ok [/ping ${serverTunnel} count=2 interval=1s] ; :if (\$ok < 1) do={ :do { /interface wireguard peers disable [find where interface=isp-centric] } on-error={} ; :delay 1s ; :do { /interface wireguard peers enable [find where interface=isp-centric] } on-error={} ; :do { /interface wireguard peers set [find where interface=isp-centric] endpoint-address="${endpoint}" endpoint-port=${port} } on-error={} } } } on-error={};`,
+            // IP changes recover without a manual WinBox paste. The bounce is
+            // gated on a stale WireGuard handshake — a live session is never
+            // reset just because a ping was missed (ICMP may be filtered or
+            // the CPU busy), so the watchdog cannot drop a healthy tunnel.
+            // Mirrored in database/routeros_api.py watchdog_source(), which
+            // pushes this script to already-onboarded routers via reconcile —
+            // keep both in sync.
+            `:do { /system script add name=isp-centric-watch policy=read,write,test source={ :do { /interface enable [find where name=isp-centric] } on-error={} ; :local stale true ; :do { :local hs [/interface wireguard peers get [find where interface=isp-centric] last-handshake] ; :if ([:typeof \$hs] = "time") do={ :if ((\$hs > 0s) and (\$hs < 00:04:00)) do={ :set stale false } } } on-error={} ; :local ok [/ping ${serverTunnel} count=3 interval=1s] ; :if ((\$ok < 1) and \$stale) do={ :do { /interface wireguard peers disable [find where interface=isp-centric] } on-error={} ; :delay 1s ; :do { /interface wireguard peers enable [find where interface=isp-centric] } on-error={} ; :do { /interface wireguard peers set [find where interface=isp-centric] endpoint-address="${endpoint}" endpoint-port=${port} } on-error={} } } } on-error={};`,
             ':do { /system scheduler add name=isp-centric-watch interval=2m on-event=isp-centric-watch } on-error={};',
-            ':put "[ISP CENTRIC OK] Watchdog recovers the tunnel every 2 minutes";',
+            ':put "[ISP CENTRIC OK] Watchdog checks the tunnel every 2 minutes and only restarts a dead peer";',
           ]),
       ':if ([:len [/interface wireguard find where name="isp-centric"]] > 0) do={:put "[ISP CENTRIC OK] Summary: interface"} else={:put "[ISP CENTRIC FAIL] Summary: interface"};',
       local

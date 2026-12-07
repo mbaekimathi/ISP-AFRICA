@@ -365,7 +365,12 @@ class ByteReader:
 
     def read(self, size):
         while len(self.buffer) < size:
-            chunk = self.sock.recv(4096)
+            try:
+                chunk = self.sock.recv(4096)
+            except OSError as error:
+                # Connect already succeeded — the tunnel is up; the session
+                # dropped or timed out. Never report this as a dead tunnel.
+                raise RouterError("The management session was interrupted.") from error
             if not chunk:
                 raise RouterError("The router closed the API connection.")
             self.buffer += chunk
@@ -406,7 +411,10 @@ def attributes(words):
 
 
 def talk(sock, reader, words):
-    sock.sendall(encode_sentence(words))
+    try:
+        sock.sendall(encode_sentence(words))
+    except OSError as error:
+        raise RouterError("The management session was interrupted.") from error
     rows = []
     trap = None
     while True:
@@ -2827,6 +2835,91 @@ def inspect_access(host, password, radius_address="", timeout=4, port=API_PORT, 
         "read_failed": bool(failed_reads[0]),
         "pppoe_missing": [name for name, ok in checks.items() if not ok],
     }
+
+
+WATCHDOG_NAME = "isp-centric-watch"
+
+
+def watchdog_source(server_tunnel, endpoint, endpoint_port):
+    """Body of the on-router tunnel watchdog. Mirrors the source embedded in
+    frontend/src/lib/winboxScript.ts — keep both in sync. The peer bounce is
+    gated on a stale WireGuard handshake so a missed ping can never reset a
+    cryptographically-live session."""
+    return (
+        ":do { /interface enable [find where name=isp-centric] } on-error={} ;"
+        " :local stale true ;"
+        " :do {"
+        " :local hs [/interface wireguard peers get [find where interface=isp-centric] last-handshake] ;"
+        ' :if ([:typeof $hs] = "time") do={ :if (($hs > 0s) and ($hs < 00:04:00)) do={ :set stale false } }'
+        " } on-error={} ;"
+        f" :local ok [/ping {server_tunnel} count=3 interval=1s] ;"
+        " :if (($ok < 1) and $stale) do={"
+        " :do { /interface wireguard peers disable [find where interface=isp-centric] } on-error={} ;"
+        " :delay 1s ;"
+        " :do { /interface wireguard peers enable [find where interface=isp-centric] } on-error={} ;"
+        f' :do {{ /interface wireguard peers set [find where interface=isp-centric] endpoint-address="{endpoint}" endpoint-port={endpoint_port} }} on-error={{}}'
+        " }"
+    )
+
+
+def ensure_tunnel_watchdog(host, password, endpoint, endpoint_port, server_tunnel, timeout=8, port=API_PORT, opener=None):
+    """Install or refresh the on-router tunnel watchdog.
+
+    Only ever touches the /system script and /system scheduler rows named
+    isp-centric-watch — interfaces, PPPoE, hotspot, and subscriber config are
+    never modified, so this is safe to run on a live router."""
+    connect = opener or socket.create_connection
+    try:
+        sock = connect((host, port), timeout)
+    except OSError as error:
+        raise RouterError("The management tunnel did not answer.") from error
+    changed = False
+    try:
+        sock.settimeout(timeout)
+        reader = ByteReader(sock)
+        login(sock, reader, password)
+        scripts = talk(sock, reader, ["/system/script/print"])
+        current = next((row for row in scripts if row.get("name") == WATCHDOG_NAME), None)
+        want = watchdog_source(server_tunnel, endpoint, endpoint_port)
+        # Freshness is detected by the handshake gate token, not by string
+        # equality — RouterOS may normalize the stored source (braces, spacing).
+        if current is None or "last-handshake" not in (current.get("source") or ""):
+            if _row_id(current or {}):
+                talk(sock, reader, ["/system/script/remove", f"=.id={_row_id(current)}"])
+            talk(
+                sock,
+                reader,
+                [
+                    "/system/script/add",
+                    f"=name={WATCHDOG_NAME}",
+                    "=policy=read,write,test",
+                    f"=source={want}",
+                ],
+            )
+            changed = True
+        schedulers = talk(sock, reader, ["/system/scheduler/print"])
+        entry = next((row for row in schedulers if row.get("name") == WATCHDOG_NAME), None)
+        if entry is None:
+            talk(
+                sock,
+                reader,
+                ["/system/scheduler/add", f"=name={WATCHDOG_NAME}", "=interval=2m", f"=on-event={WATCHDOG_NAME}"],
+            )
+            changed = True
+        else:
+            fixes = []
+            if (entry.get("on-event") or "") != WATCHDOG_NAME:
+                fixes.append(f"=on-event={WATCHDOG_NAME}")
+            if (entry.get("interval") or "") not in {"2m", "00:02:00"}:
+                fixes.append("=interval=2m")
+            if (entry.get("disabled") or "").lower() in {"true", "yes"}:
+                fixes.append("=disabled=no")
+            if fixes and _row_id(entry):
+                talk(sock, reader, ["/system/scheduler/set", f"=.id={_row_id(entry)}", *fixes])
+                changed = True
+    finally:
+        sock.close()
+    return changed
 
 
 MAC_ADDRESS = re.compile(r"^[0-9A-F]{2}(?::[0-9A-F]{2}){5}$")

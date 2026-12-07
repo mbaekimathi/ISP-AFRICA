@@ -52,6 +52,25 @@ Startup (`ensure_schema`) runs `provision_pending_onboardings` to create the
 missing `pppoe_subscribers` row for submitted tickets filed before
 provisioning-at-submit — without it those clients never reach `/clients`.
 
+## Tunnel health
+
+`tunnel_status` / `isp_mikrotik_health_events` ("Management tunnel" → the
+MIKROTIK DOWN notification) are only written through `_probe_failed()`: a
+device goes down after `ISP_TUNNEL_DOWN_AFTER` (default 3) failed probes
+spanning `ISP_TUNNEL_DOWN_SECONDS` (default 120). Single live-read failures
+and the every-10s list poll (`probe_mikrotik_tunnels`, TCP connect to
+`tunnel_ip:8728`, `ISP_TUNNEL_LIST_PROBE_TIMEOUT` default 2.0s) feed the
+counter but never alert on their own. `_record_tunnel_down/_up` own the
+status flag + event insert/close; mid-session socket drops surface as
+`RouterError("The management session was interrupted.")` — never as a dead
+tunnel. On the MikroTik, the `isp-centric-watch` scheduler (2 min) only
+bounces the WG peer when `last-handshake` is stale (>4 min) AND ping to the
+server tunnel IP fails. The source lives in two places that must stay in
+sync: `winboxScript.ts` (WinBox paste) and `routeros_api.watchdog_source()`
+— `reconcile_device` pushes it via `ensure_tunnel_watchdog` at most every
+`ISP_WATCHDOG_REFRESH_SECONDS` (default 1800), so onboarded routers pick up
+watchdog updates without a re-paste.
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API

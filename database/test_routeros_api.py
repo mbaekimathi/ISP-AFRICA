@@ -960,6 +960,59 @@ class RouterOsApiTests(unittest.TestCase):
         self.assertNotIn(b"/ip/dhcp-server/set", sent)
         self.assertNotIn(b"/ppp/active/", sent)
 
+    def test_watchdog_refresh_replaces_ping_only_script(self):
+        done = sentence("!done")
+        old_source = (
+            ":do { /interface enable [find where name=isp-centric] } on-error={} ;"
+            " :local ok [/ping 10.88.0.1 count=2 interval=1s] ;"
+            " :if ($ok < 1) do={ :do { /interface wireguard peers disable [find where interface=isp-centric] } on-error={} }"
+        )
+        sock = ScriptedSocket(
+            [
+                done,
+                sentence("!re", "=.id=*4", "=name=isp-centric-watch", f"=source={old_source}") + done,
+                done,
+                done,
+                done,
+                done,
+            ]
+        )
+        changed = routeros_api.ensure_tunnel_watchdog(
+            "10.88.0.5", "secret-password", "vpn.example.net", 51820, "10.88.0.1",
+            opener=lambda _address, _timeout: sock,
+        )
+        self.assertTrue(changed)
+        sent = b"".join(sock.sent)
+        self.assertIn(b"/system/script/remove", sent)
+        self.assertIn(b"/system/script/add", sent)
+        self.assertIn(b"last-handshake", sent)
+        self.assertIn(b"count=3", sent)
+        self.assertIn(b"/system/scheduler/add", sent)
+
+    def test_watchdog_refresh_is_a_noop_when_current(self):
+        done = sentence("!done")
+        new_source = routeros_api.watchdog_source("10.88.0.1", "vpn.example.net", 51820)
+        sock = ScriptedSocket(
+            [
+                done,
+                sentence("!re", "=.id=*4", "=name=isp-centric-watch", f"=source={new_source}") + done,
+                sentence(
+                    "!re", "=.id=*9", "=name=isp-centric-watch",
+                    "=interval=2m", "=on-event=isp-centric-watch", "=disabled=false",
+                )
+                + done,
+            ]
+        )
+        changed = routeros_api.ensure_tunnel_watchdog(
+            "10.88.0.5", "secret-password", "vpn.example.net", 51820, "10.88.0.1",
+            opener=lambda _address, _timeout: sock,
+        )
+        self.assertFalse(changed)
+        sent = b"".join(sock.sent)
+        self.assertNotIn(b"/system/script/add", sent)
+        self.assertNotIn(b"/system/script/remove", sent)
+        self.assertNotIn(b"/system/scheduler/set", sent)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7659,17 +7659,8 @@ document.getElementById('pay').onclick=async function(){{
             password = routeros_api.open_password(row["api_secret"])
             return routeros_api.probe_wan(row["tunnel_ip"], password, unique)
         except routeros_api.RouterError as error:
-            if str(error) == "The management tunnel did not answer.":
-                cursor.execute(
-                    "UPDATE isp_mikrotik_devices SET tunnel_status = 'down' WHERE id = %s AND client_id = %s",
-                    (device_id, client_id),
-                )
-                self.sync_router_health(
-                    cursor,
-                    client_id,
-                    device_id,
-                    [("Management tunnel", "The management tunnel did not answer.")],
-                )
+            if str(error) == "The management tunnel did not answer." and _probe_failed(device_id):
+                _record_tunnel_down(cursor, client_id, device_id)
             return unknown
 
     def read_job(self, cursor, job_id, token):
@@ -9070,10 +9061,10 @@ document.getElementById('pay').onclick=async function(){{
         except routeros_api.RouterError as error:
             message = str(error)
             if message == "The management tunnel did not answer.":
-                cursor.execute(
-                    "UPDATE isp_mikrotik_devices SET tunnel_status = 'down' WHERE id = %s AND client_id = %s",
-                    (device_id, client_id),
-                )
+                # One failed read is a blip, not an outage — the debounced
+                # probes own the health event and the push notification.
+                if _probe_failed(device_id):
+                    _record_tunnel_down(cursor, client_id, device_id)
                 if os.environ.get("ISP_ENV", "development") != "production" and password == routeros_api.DEV_PASSWORD:
                     live = routeros_api.sample_router(row["name"])
                     live["apiReady"] = True
@@ -9101,12 +9092,7 @@ document.getElementById('pay').onclick=async function(){{
                         "checkedAt": checked_at,
                         "interfaces": [],
                     }
-                health = self.sync_router_health(
-                    cursor,
-                    client_id,
-                    device_id,
-                    [("Management tunnel", message)],
-                )
+                health = self.sync_router_health(cursor, client_id, device_id, [])
                 return {
                     "reachable": False,
                     "apiReady": True,
@@ -12174,34 +12160,76 @@ def _mark_tunnel(connect, device, status):
     with connect() as db:
         with db.cursor() as cursor:
             if status == "up":
-                cursor.execute(
-                    "UPDATE isp_mikrotik_devices SET tunnel_status = 'up', last_seen_at = CURRENT_TIMESTAMP WHERE id = %s AND client_id = %s AND tunnel_status <> 'up'",
-                    (device["id"], device["client_id"]),
-                )
-                if cursor.rowcount:
-                    cursor.execute(
-                        "UPDATE isp_mikrotik_health_events SET ended_at = CURRENT_TIMESTAMP WHERE client_id = %s AND device_id = %s AND subject = 'Management tunnel' AND ended_at IS NULL",
-                        (device["client_id"], device["id"]),
-                    )
+                _record_tunnel_up(cursor, device["client_id"], device["id"])
             else:
-                cursor.execute(
-                    "UPDATE isp_mikrotik_devices SET tunnel_status = 'down' WHERE id = %s AND client_id = %s AND tunnel_status <> 'down'",
-                    (device["id"], device["client_id"]),
-                )
-                if cursor.rowcount:
-                    cursor.execute(
-                        """
-                        INSERT INTO isp_mikrotik_health_events (id, client_id, device_id, subject, reason, started_at)
-                        VALUES (%s, %s, %s, 'Management tunnel', 'The management tunnel did not answer.', CURRENT_TIMESTAMP)
-                        """,
-                        (str(uuid.uuid4()), device["client_id"], device["id"]),
-                    )
-                    notify_push_now()
+                _record_tunnel_down(cursor, device["client_id"], device["id"])
 
 
 _PROBE_FAILURES = {}
 _PROBE_DOWN_AFTER = max(2, int(os.environ.get("ISP_TUNNEL_DOWN_AFTER", "3")))
-_LIST_PROBE_TIMEOUT = max(0.4, float(os.environ.get("ISP_TUNNEL_LIST_PROBE_TIMEOUT", "1.2")))
+# A flap only counts as an outage once failures span this long — a WireGuard
+# re-handshake, watchdog peer bounce, or busy router clears in seconds and
+# must not page the operator.
+_PROBE_DOWN_SECONDS = max(45, int(os.environ.get("ISP_TUNNEL_DOWN_SECONDS", "120")))
+_LIST_PROBE_TIMEOUT = max(0.4, float(os.environ.get("ISP_TUNNEL_LIST_PROBE_TIMEOUT", "2.0")))
+
+# Re-verify the on-router isp-centric-watch script at most this often per
+# device — routers onboarded before the handshake-gated watchdog get it
+# pushed automatically instead of needing a WinBox re-paste.
+_WATCHDOG_CHECKED = {}
+_WATCHDOG_REFRESH = max(300, int(os.environ.get("ISP_WATCHDOG_REFRESH_SECONDS", "1800")))
+
+
+def _probe_failed(device_id):
+    """True only after _PROBE_DOWN_AFTER failures spanning _PROBE_DOWN_SECONDS.
+
+    List polls run every ~10s while a dashboard is open, so a pure count trips
+    on a sub-minute blip; requiring a sustained window filters real flaps."""
+    now = time.monotonic()
+    entry = _PROBE_FAILURES.get(device_id)
+    if entry is None:
+        _PROBE_FAILURES[device_id] = [1, now]
+        return False
+    entry[0] += 1
+    return entry[0] >= _PROBE_DOWN_AFTER and now - entry[1] >= _PROBE_DOWN_SECONDS
+
+
+def _record_tunnel_down(cursor, client_id, device_id):
+    """Mark the tunnel down and open the outage event once — independent of
+    which probe path got here first."""
+    cursor.execute(
+        "UPDATE isp_mikrotik_devices SET tunnel_status = 'down' WHERE id = %s AND client_id = %s AND tunnel_status <> 'down'",
+        (device_id, client_id),
+    )
+    cursor.execute(
+        """
+        SELECT id FROM isp_mikrotik_health_events
+        WHERE client_id = %s AND device_id = %s AND subject = 'Management tunnel' AND ended_at IS NULL
+        LIMIT 1
+        """,
+        (client_id, device_id),
+    )
+    if cursor.fetchone():
+        return
+    cursor.execute(
+        """
+        INSERT INTO isp_mikrotik_health_events (id, client_id, device_id, subject, reason, started_at)
+        VALUES (%s, %s, %s, 'Management tunnel', 'The management tunnel did not answer.', CURRENT_TIMESTAMP)
+        """,
+        (str(uuid.uuid4()), client_id, device_id),
+    )
+    notify_push_now()
+
+
+def _record_tunnel_up(cursor, client_id, device_id):
+    cursor.execute(
+        "UPDATE isp_mikrotik_devices SET tunnel_status = 'up', last_seen_at = CURRENT_TIMESTAMP WHERE id = %s AND client_id = %s AND tunnel_status <> 'up'",
+        (device_id, client_id),
+    )
+    cursor.execute(
+        "UPDATE isp_mikrotik_health_events SET ended_at = CURRENT_TIMESTAMP WHERE client_id = %s AND device_id = %s AND subject = 'Management tunnel' AND ended_at IS NULL",
+        (client_id, device_id),
+    )
 
 
 def _tcp_reachable(host, port=8728, timeout=_LIST_PROBE_TIMEOUT):
@@ -12284,40 +12312,14 @@ def probe_mikrotik_tunnels(cursor, client_id, rows):
         if results[device_id]:
             _PROBE_FAILURES.pop(device_id, None)
             if (row.get("tunnel_status") or "") != "up":
-                cursor.execute(
-                    """
-                    UPDATE isp_mikrotik_devices
-                    SET tunnel_status = 'up', last_seen_at = CURRENT_TIMESTAMP
-                    WHERE id = %s AND client_id = %s AND tunnel_status <> 'up'
-                    """,
-                    (device_id, client_id),
-                )
-                if cursor.rowcount:
-                    cursor.execute(
-                        "UPDATE isp_mikrotik_health_events SET ended_at = CURRENT_TIMESTAMP WHERE client_id = %s AND device_id = %s AND subject = 'Management tunnel' AND ended_at IS NULL",
-                        (client_id, device_id),
-                    )
+                _record_tunnel_up(cursor, client_id, device_id)
                 row["tunnel_status"] = "up"
                 row["last_seen_at"] = datetime.now()
             continue
-        _PROBE_FAILURES[device_id] = _PROBE_FAILURES.get(device_id, 0) + 1
-        if _PROBE_FAILURES[device_id] < _PROBE_DOWN_AFTER:
+        if not _probe_failed(device_id):
             continue
-        if (row.get("tunnel_status") or "") != "down":
-            cursor.execute(
-                "UPDATE isp_mikrotik_devices SET tunnel_status = 'down' WHERE id = %s AND client_id = %s AND tunnel_status <> 'down'",
-                (device_id, client_id),
-            )
-            if cursor.rowcount:
-                cursor.execute(
-                    """
-                    INSERT INTO isp_mikrotik_health_events (id, client_id, device_id, subject, reason, started_at)
-                    VALUES (%s, %s, %s, 'Management tunnel', 'The management tunnel did not answer.', CURRENT_TIMESTAMP)
-                    """,
-                    (str(uuid.uuid4()), client_id, device_id),
-                )
-                notify_push_now()
-            row["tunnel_status"] = "down"
+        _record_tunnel_down(cursor, client_id, device_id)
+        row["tunnel_status"] = "down"
 
 
 def reconcile_device(connect, device):
@@ -12346,12 +12348,21 @@ def reconcile_device(connect, device):
         except routeros_api.RouterError as error:
             if str(error) != "The management tunnel did not answer.":
                 # The router answered but rejected us — a credential or RouterOS
-                # problem, not a dead tunnel. Leave tunnel_status alone.
+                # problem, not a dead tunnel. The transport clearly works.
+                _PROBE_FAILURES.pop(device["id"], None)
+                _mark_tunnel(connect, device, "up")
                 print(f"event=reconcile device={device['name']} api-error={error}", flush=True)
                 return
+        except OSError as error:
+            # The TCP connect succeeded but the session dropped — the tunnel
+            # transport is alive; the router's API is just busy. Must not
+            # escape: it would abort the whole reconcile round.
+            _PROBE_FAILURES.pop(device["id"], None)
+            _mark_tunnel(connect, device, "up")
+            print(f"event=reconcile device={device['name']} api-busy={error}", flush=True)
+            return
     if state is None:
-        _PROBE_FAILURES[device["id"]] = _PROBE_FAILURES.get(device["id"], 0) + 1
-        if _PROBE_FAILURES[device["id"]] >= _PROBE_DOWN_AFTER:
+        if _probe_failed(device["id"]):
             _mark_tunnel(connect, device, "down")
         return
     _PROBE_FAILURES.pop(device["id"], None)
@@ -12362,6 +12373,20 @@ def reconcile_device(connect, device):
         # session. Leave the state for the next loop instead.
         return
     changes = []
+    endpoint = os.environ.get("ISP_WG_ENDPOINT", "").strip()
+    if endpoint and time.monotonic() - _WATCHDOG_CHECKED.get(device["id"], 0) >= _WATCHDOG_REFRESH:
+        try:
+            if routeros_api.ensure_tunnel_watchdog(
+                device["tunnel_ip"],
+                password,
+                endpoint,
+                int(os.environ.get("ISP_WG_PORT") or 51820),
+                wg_host.HOST_IP,
+            ):
+                changes.append("watchdog")
+            _WATCHDOG_CHECKED[device["id"]] = time.monotonic()
+        except routeros_api.RouterError as error:
+            print(f"event=reconcile device={device['name']} change=watchdog error={error}", flush=True)
     if device.get("pppoe_enforced") and not state["pppoe"]:
         try:
             secret = ""
