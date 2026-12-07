@@ -658,13 +658,30 @@ class ListTests(unittest.TestCase):
         self.assertEqual(out["mode"], "company_gateway")
         self.assertEqual(out["destination"]["value"], "254700999888")
 
-    def test_pending_changes_masks_and_shapes(self):
+    def test_pending_changes_shows_full_destination(self):
+        # The director approves payouts from this view — a masked number
+        # could not be checked against what the client reported.
         db = MiniDb()
         db.insert("isp_payout_settings", **settings_row(pending_change='{"x":1}'))
         rows = gateway_api.pending_changes(db.cursor())["pending"]
         self.assertEqual(len(rows), 1)
         self.assertIn("current", rows[0])
-        self.assertNotEqual(rows[0]["current"]["destination_value"], "254700999888")
+        self.assertEqual(rows[0]["current"]["destination_value"], "254700999888")
+
+    def test_clients_shows_full_destination(self):
+        db = MiniDb()
+        db.insert("isp_payout_settings", **settings_row())
+        out = gateway_api.clients(db.cursor())
+        self.assertEqual(out["clients"][0]["destination_value"], "254700999888")
+
+    def test_payouts_shows_full_destination(self):
+        db = MiniDb()
+        db.insert("settlement_batches", id="b-1", client_id="c1", status="processing")
+        db.insert("gateway_payouts", id="po-1", batch_id="b-1", client_id="c1",
+                  destination_type="phone", destination_value="254700999888",
+                  amount=Decimal("480"), status="queued", created_at="c")
+        out = gateway_api.payouts(db.cursor(), {})
+        self.assertEqual(out["payouts"][0]["destination_value"], "254700999888")
 
     def test_export_payouts_csv(self):
         db = MiniDb()

@@ -2,10 +2,11 @@
 
 Guards run in api.py (require_director / require_payment_client /
 require_owner_client); the functions here take the already-resolved account
-id and return plain data. Nothing in this module returns secrets — masked
-destinations only — and nothing moves money except assign_unmatched, which
-turns suspense into a confirmed collection under the same locks the rest of
-the pipeline uses.
+id and return plain data. Nothing in this module returns secrets — payout
+destinations are shown in full so the director can verify where money goes,
+while payer phones stay masked — and nothing moves money except
+assign_unmatched, which turns suspense into a confirmed collection under the
+same locks the rest of the pipeline uses.
 """
 
 import csv
@@ -69,7 +70,8 @@ def payouts(cursor, query):
     client_id = (query.get("client") or [None])[0]
     status = (query.get("status") or [None])[0]
     return {"payouts": gateway_store.list_payouts(
-        cursor, client_id=client_id, status=status, limit=limit, offset=offset)}
+        cursor, client_id=client_id, status=status, limit=limit, offset=offset,
+        mask=False)}
 
 
 def batches(cursor, query):

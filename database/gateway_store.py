@@ -1482,8 +1482,6 @@ def client_custody(cursor, client_id=None):
             (row["client_id"],),
         )
         row["batches"] = {item["status"]: item["n"] for item in cursor.fetchall()}
-        row["destination_value"] = mask_msisdn(row["destination_value"]) \
-            if row.get("destination_type") == "phone" else row.get("destination_value")
         row["name"] = " ".join(
             part for part in (row.pop("first_name", ""), row.pop("last_name", "")) if part
         ) or None
@@ -1827,7 +1825,9 @@ def suspense_payments(cursor, limit=200):
 
 def pending_destination_changes(cursor):
     """Destination changes inside their cooling-off window — surfaced to the
-    director so a fraudulent change can be spotted before money moves."""
+    director so a fraudulent change can be spotted before money moves. Full
+    numbers: the director approves payouts, so the destination must be
+    verifiable, not recognisable."""
     cursor.execute(
         """
         SELECT client_id, destination_type, destination_value, account_reference,
@@ -1838,8 +1838,6 @@ def pending_destination_changes(cursor):
     )
     rows = list(cursor.fetchall())
     for row in rows:
-        if row.get("destination_type") == "phone":
-            row["destination_value"] = mask_msisdn(row["destination_value"])
         row["current"] = {
             "destination_type": row.pop("destination_type"),
             "destination_value": row.pop("destination_value"),
