@@ -3,6 +3,7 @@ import {
   ArrowUpRight,
   Banknote,
   CalendarRange,
+  ChevronDown,
   CircleAlert,
   CircleCheck,
   Eraser,
@@ -10,6 +11,7 @@ import {
   Filter,
   Inbox,
   Landmark,
+  Layers,
   ListChecks,
   ListOrdered,
   MailCheck,
@@ -20,9 +22,10 @@ import {
   Wallet,
   Wifi,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DestructiveButton, GhostButton, PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
@@ -154,7 +157,7 @@ function MetaChip({ children, className }: { children: ReactNode; className?: st
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-md border border-border bg-surface-muted/80 px-1.5 py-px text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground",
+        "inline-flex items-center gap-1 rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground",
         className,
       )}
     >
@@ -214,41 +217,52 @@ function MetricChip({
   );
 }
 
-function SegmentedControl<T extends string>({
+function FilterSelect<T extends string>({
+  id,
   label,
+  icon: Icon,
   value,
   options,
   onChange,
 }: {
+  id: string;
   label: string;
+  icon?: LucideIcon;
   value: T;
   options: Array<{ value: T; label: string }>;
   onChange: (value: T) => void;
 }) {
   return (
     <div className="grid gap-1.5">
-      <span className="text-xs font-medium text-muted-foreground">{label}</span>
-      <div
-        role="group"
-        aria-label={label}
-        className="inline-flex w-full flex-wrap items-center gap-0.5 rounded-xl border border-border bg-surface-muted/60 p-0.5 sm:w-max"
-      >
-        {options.map((option) => (
-          <button
-            key={option.value}
-            type="button"
-            aria-pressed={value === option.value}
-            onClick={() => onChange(option.value)}
-            className={cn(
-              "min-h-9 flex-1 rounded-lg px-3 py-1.5 text-xs font-semibold transition duration-fast ease-out sm:flex-none sm:px-3.5",
-              value === option.value
-                ? "bg-surface text-foreground shadow-xs ring-1 ring-border"
-                : "text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {option.label}
-          </button>
-        ))}
+      <label htmlFor={id} className="text-xs font-medium text-muted-foreground">
+        {label}
+      </label>
+      <div className="relative">
+        {Icon ? (
+          <Icon
+            className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+            aria-hidden="true"
+          />
+        ) : null}
+        <select
+          id={id}
+          className={cn(
+            "field h-10 min-h-10 w-full appearance-none py-0 pr-9 text-sm",
+            Icon ? "pl-9" : "pl-3",
+          )}
+          value={value}
+          onChange={(event) => onChange(event.target.value as T)}
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown
+          className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+          aria-hidden="true"
+        />
       </div>
     </div>
   );
@@ -271,83 +285,80 @@ function TransactionRow({
   const time = timeOf(item.createdAt);
 
   return (
-    <li
-      className={cn(
-        "group grid items-center gap-3 px-4 py-3.5 transition hover:bg-surface-muted/70 sm:gap-4 sm:px-5",
-        selecting ? "grid-cols-[auto_auto_minmax(0,1fr)_auto]" : "grid-cols-[auto_minmax(0,1fr)_auto]",
-        checked && "bg-primary/[0.06] hover:bg-primary/[0.08]",
-      )}
-    >
+    <tr className={cn(checked && "bg-primary/[0.06] hover:bg-primary/[0.08]")}>
       {selecting ? (
-        item.kind === "gateway" ? (
+        <td className="w-10 px-4 py-3">
+          {item.kind === "gateway" ? (
+            <span
+              className="flex h-4 w-4 items-center justify-center text-[10px] text-muted-foreground"
+              title="Pooled collections are company settlement records — they can't be cleared here."
+            >
+              —
+            </span>
+          ) : (
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-[rgb(var(--primary-rgb))]"
+              checked={checked}
+              onChange={(event) => onToggle(item.id, event.target.checked)}
+              aria-label={`Select ${item.customer || paymentMode(item)} ${item.createdAt}`}
+            />
+          )}
+        </td>
+      ) : null}
+      <td className="whitespace-nowrap px-5 py-3">
+        <p className="font-medium">{dayHeading(dayKey(item.createdAt))}</p>
+        <p className="mt-0.5 text-xs tabular text-muted-foreground" title={item.createdAt}>
+          {time || item.createdAt}
+        </p>
+      </td>
+      <td className="max-w-56 px-5 py-3">
+        <p className="truncate font-semibold tracking-tight">{item.customer || paymentMode(item)}</p>
+        {item.detail ? (
+          <p className="mt-0.5 truncate text-xs text-muted-foreground" title={item.detail}>
+            {item.detail}
+          </p>
+        ) : null}
+      </td>
+      <td className="whitespace-nowrap px-5 py-3">
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          <Icon
+            className={cn("h-3.5 w-3.5", dead ? "text-destructive" : credit ? "text-success" : "text-warning")}
+            aria-hidden="true"
+          />
+          <span className="text-foreground">{paymentMode(item)}</span>
+        </span>
+      </td>
+      <td className="whitespace-nowrap px-5 py-3">
+        <MetaChip>{item.service}</MetaChip>
+      </td>
+      <td className="max-w-40 px-5 py-3">
+        {item.reference ? (
           <span
-            className="flex h-4 w-4 shrink-0 items-center justify-center text-[10px] text-muted-foreground"
-            title="Pooled collections are company settlement records — they can't be cleared here."
+            className="inline-flex max-w-full items-center truncate rounded-md border border-dashed border-border px-1.5 py-0.5 font-mono text-[10px] text-foreground/75"
+            title={item.reference}
           >
-            —
+            {item.reference}
           </span>
         ) : (
-          <input
-            type="checkbox"
-            className="h-4 w-4 shrink-0 accent-[rgb(var(--primary-rgb))]"
-            checked={checked}
-            onChange={(event) => onToggle(item.id, event.target.checked)}
-            aria-label={`Select ${item.customer || paymentMode(item)} ${item.createdAt}`}
-          />
-        )
-      ) : null}
-      <span
-        className={cn(
-          "flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-1 ring-inset transition duration-fast ease-out group-hover:scale-105",
-          dead
-            ? "bg-destructive-soft/70 text-destructive ring-destructive/20"
-            : credit
-              ? "bg-success-soft/80 text-success ring-success/20"
-              : "bg-warning-soft/80 text-warning ring-warning/25",
+          <span className="text-muted-foreground">—</span>
         )}
-        aria-hidden="true"
-      >
-        <Icon className="h-4 w-4" />
-      </span>
-
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-2">
-          <p className="truncate text-sm font-semibold tracking-tight">{item.customer || paymentMode(item)}</p>
-          <StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge>
-        </div>
-        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          <span className="tabular" title={item.createdAt}>
-            {time || item.createdAt}
-          </span>
-          <MetaChip>{paymentMode(item)}</MetaChip>
-          <MetaChip>{item.service}</MetaChip>
-          {item.reference ? (
-            <span
-              className="inline-flex max-w-40 items-center truncate rounded-md border border-dashed border-border px-1.5 py-px font-mono text-[10px] text-foreground/75 sm:max-w-56"
-              title={item.reference}
-            >
-              {item.reference}
-            </span>
-          ) : null}
-        </div>
-        {item.detail ? <p className="mt-1 truncate text-xs text-muted-foreground">{item.detail}</p> : null}
-      </div>
-
-      <div className="text-right">
-        <p
+      </td>
+      <td className="whitespace-nowrap px-5 py-3">
+        <StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge>
+      </td>
+      <td className="whitespace-nowrap px-5 py-3 text-right">
+        <span
           className={cn(
-            "text-sm font-semibold tabular tracking-tight sm:text-[15px]",
+            "font-semibold tabular tracking-tight",
             dead ? "text-destructive line-through decoration-destructive/40" : credit ? "text-success" : "text-warning",
           )}
         >
           {credit ? "+" : "−"}
           {money(item.amount)}
-        </p>
-        <p className="mt-0.5 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-          {credit ? "In" : "Out"}
-        </p>
-      </div>
-    </li>
+        </span>
+      </td>
+    </tr>
   );
 }
 
@@ -355,18 +366,31 @@ function TransactionSkeletonRows() {
   return (
     <>
       {Array.from({ length: 6 }, (_, index) => (
-        <li key={index} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3.5 sm:gap-4 sm:px-5" aria-hidden="true">
-          <div className="skeleton h-10 w-10 rounded-full" />
-          <div className="min-w-0 space-y-2">
-            <div className="skeleton h-3.5 w-2/5" />
-            <div className="flex items-center gap-1.5">
-              <div className="skeleton h-3 w-10" />
-              <div className="skeleton h-4 w-14 rounded-md" />
-              <div className="skeleton h-4 w-16 rounded-md" />
-            </div>
-          </div>
-          <div className="skeleton h-3.5 w-16 justify-self-end" />
-        </li>
+        <tr key={index} aria-hidden="true">
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-4 w-24" />
+            <div className="skeleton mt-1.5 h-3 w-10" />
+          </td>
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-4 w-36" />
+            <div className="skeleton mt-1.5 h-3 w-24" />
+          </td>
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-4 w-16" />
+          </td>
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-4 w-14 rounded-md" />
+          </td>
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-4 w-24 rounded-md" />
+          </td>
+          <td className="px-5 py-3.5">
+            <div className="skeleton h-5 w-16 rounded-full" />
+          </td>
+          <td className="px-5 py-3.5 text-right">
+            <div className="skeleton ml-auto h-4 w-16" />
+          </td>
+        </tr>
       ))}
     </>
   );
@@ -396,18 +420,6 @@ export function BillingsPage() {
   const [minStk, setMinStk] = useState("0");
   const [settingsBusy, setSettingsBusy] = useState(false);
   const [settingsError, setSettingsError] = useState("");
-  const pageHeaderRef = useRef<HTMLDivElement>(null);
-  const [headerOffset, setHeaderOffset] = useState(0);
-
-  useEffect(() => {
-    const el = pageHeaderRef.current;
-    if (!el) return;
-    const update = () => setHeaderOffset(el.offsetHeight);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
 
   const range = useMemo(() => {
     if (mode === "day") return day ? { from: day, to: day } : { from: "", to: "" };
@@ -549,25 +561,6 @@ export function BillingsPage() {
   const outstandingDue = report ? Number(report.outstanding) > 0 : false;
   const accountClear = report ? Number(report.outstanding) <= 0 : false;
 
-  const grouped = useMemo(() => {
-    const map = new Map<string, { rows: Transaction[]; inSum: number; outSum: number }>();
-    for (const item of transactions) {
-      const key = dayKey(item.createdAt);
-      let bucket = map.get(key);
-      if (!bucket) {
-        bucket = { rows: [], inSum: 0, outSum: 0 };
-        map.set(key, bucket);
-      }
-      bucket.rows.push(item);
-      const amount = Number(item.amount);
-      if (Number.isFinite(amount)) {
-        if (isCredit(item)) bucket.inSum += amount;
-        else if (item.status !== "failed" && item.status !== "void") bucket.outSum += amount;
-      }
-    }
-    return Array.from(map.entries());
-  }, [transactions]);
-
   const periodLabel = useMemo(() => {
     if (mode === "day") return day || "Day";
     if (mode === "month") return month || "Month";
@@ -588,7 +581,7 @@ export function BillingsPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <div className="page-header" ref={pageHeaderRef}>
+      <div className="page-header">
         <div className="page-header-text">
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Billings</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
@@ -733,7 +726,7 @@ export function BillingsPage() {
       </section>
 
       <section className="card mt-4 overflow-hidden" style={{ animation: "port-rise 420ms var(--ease-out) both" }}>
-        <div className="flex flex-wrap items-center gap-2.5 border-b border-border px-4 py-3 sm:px-5">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-border bg-surface-muted/40 px-4 py-3 sm:px-5">
           <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
             <Filter className="h-3.5 w-3.5" />
           </span>
@@ -745,14 +738,28 @@ export function BillingsPage() {
           </p>
         </div>
         <form
-          className="flex flex-wrap items-end gap-x-6 gap-y-4 px-4 py-4 sm:px-5"
+          className="grid grid-cols-1 gap-x-5 gap-y-4 px-4 py-4 sm:grid-cols-2 sm:px-5 lg:grid-cols-4 lg:items-end"
           onSubmit={(event) => event.preventDefault()}
         >
-          <SegmentedControl label="Service" value={service} options={serviceFilters} onChange={setService} />
-          <SegmentedControl label="Period" value={mode} options={periodFilters} onChange={setMode} />
+          <FilterSelect
+            id="billing-service"
+            label="Service"
+            icon={Layers}
+            value={service}
+            options={serviceFilters}
+            onChange={setService}
+          />
+          <FilterSelect
+            id="billing-period"
+            label="Period"
+            icon={CalendarRange}
+            value={mode}
+            options={periodFilters}
+            onChange={setMode}
+          />
 
           {mode === "day" ? (
-            <label className="grid w-44 gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
               Day
               <input
                 type="date"
@@ -763,7 +770,7 @@ export function BillingsPage() {
             </label>
           ) : null}
           {mode === "month" ? (
-            <label className="grid w-44 gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
               Month
               <input
                 type="month"
@@ -774,7 +781,7 @@ export function BillingsPage() {
             </label>
           ) : null}
           {mode === "year" ? (
-            <label className="grid w-28 gap-1.5 text-xs font-medium text-muted-foreground">
+            <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
               Year
               <input
                 type="number"
@@ -789,7 +796,7 @@ export function BillingsPage() {
           ) : null}
           {mode === "period" ? (
             <>
-              <label className="grid w-40 gap-1.5 text-xs font-medium text-muted-foreground">
+              <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
                 From
                 <input
                   type="date"
@@ -798,7 +805,7 @@ export function BillingsPage() {
                   onChange={(event) => setFrom(event.target.value)}
                 />
               </label>
-              <label className="grid w-40 gap-1.5 text-xs font-medium text-muted-foreground">
+              <label className="grid gap-1.5 text-xs font-medium text-muted-foreground">
                 To
                 <input
                   type="date"
@@ -852,7 +859,7 @@ export function BillingsPage() {
           </div>
         ) : null}
 
-        <div className="panel overflow-hidden">
+        <div className="card overflow-hidden">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface-muted/40 px-4 py-3 sm:px-5">
             <span
               className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
@@ -924,39 +931,55 @@ export function BillingsPage() {
               />
             </div>
           ) : !report && !message ? (
-            <ul className="divide-y divide-border">
-              <TransactionSkeletonRows />
-              <li className="sr-only">Loading transactions…</li>
-            </ul>
+            <div className="overflow-x-auto">
+              <table className="data-table min-w-[62rem]">
+                <thead>
+                  <tr>
+                    {selecting ? <th className="w-10 px-4 py-3" aria-label="Select" /> : null}
+                    <th className="px-5 py-3 font-medium">Date</th>
+                    <th className="px-5 py-3 font-medium">Customer</th>
+                    <th className="px-5 py-3 font-medium">Method</th>
+                    <th className="px-5 py-3 font-medium">Service</th>
+                    <th className="px-5 py-3 font-medium">Reference</th>
+                    <th className="px-5 py-3 font-medium">Status</th>
+                    <th className="px-5 py-3 text-right font-medium">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <TransactionSkeletonRows />
+                  <tr className="sr-only">
+                    <td colSpan={selecting ? 8 : 7}>Loading transactions…</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           ) : (
-            <div className="divide-y divide-border">
-              {grouped.map(([key, bucket]) => (
-                <div key={key}>
-                  <div
-                    className="sticky z-10 flex items-center justify-between gap-3 border-b border-border/70 bg-surface-muted/90 px-4 py-2 backdrop-blur-md sm:px-5"
-                    style={{ top: `calc(var(--header-height) + ${headerOffset}px + 0.5rem)` }}
-                  >
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                      {dayHeading(key)}
-                    </p>
-                    <p className="flex shrink-0 items-center gap-2.5 text-[11px] font-semibold tabular">
-                      {bucket.inSum > 0 ? <span className="text-success">+{money(bucket.inSum)}</span> : null}
-                      {bucket.outSum > 0 ? <span className="text-warning">−{money(bucket.outSum)}</span> : null}
-                    </p>
-                  </div>
-                  <ul className="divide-y divide-border/80">
-                    {bucket.rows.map((item) => (
-                      <TransactionRow
-                        key={item.id}
-                        item={item}
-                        selecting={selecting}
-                        checked={selected.has(item.id)}
-                        onToggle={toggleSelected}
-                      />
-                    ))}
-                  </ul>
-                </div>
-              ))}
+            <div className="overflow-x-auto">
+              <table className="data-table min-w-[62rem]">
+                <thead>
+                  <tr>
+                    {selecting ? <th className="w-10 px-4 py-3" aria-label="Select" /> : null}
+                    <th className="px-5 py-3 font-medium">Date</th>
+                    <th className="px-5 py-3 font-medium">Customer</th>
+                    <th className="px-5 py-3 font-medium">Method</th>
+                    <th className="px-5 py-3 font-medium">Service</th>
+                    <th className="px-5 py-3 font-medium">Reference</th>
+                    <th className="px-5 py-3 font-medium">Status</th>
+                    <th className="px-5 py-3 text-right font-medium">Amount</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {transactions.map((item) => (
+                    <TransactionRow
+                      key={item.id}
+                      item={item}
+                      selecting={selecting}
+                      checked={selected.has(item.id)}
+                      onToggle={toggleSelected}
+                    />
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </div>

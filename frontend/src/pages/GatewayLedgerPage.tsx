@@ -470,18 +470,36 @@ export function GatewayLedgerPage() {
                 <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><BellRing className="h-4 w-4" /></span>
                 <h2 className="text-sm font-semibold">Gateway notices</h2>
               </header>
-              <div className="divide-y divide-border">
-                {notices === null ? <p className="px-5 py-8 text-sm text-muted-foreground">Loading…</p> : null}
-                {notices !== null && notices.length === 0 ? (
-                  <p className="px-5 py-8 text-sm text-muted-foreground">No gateway notices yet.</p>
-                ) : null}
-                {(notices ?? []).map((row) => (
-                  <div key={row.id} className="px-5 py-4">
-                    <p className="text-sm font-medium">{row.subject}</p>
-                    <p className="mt-0.5 text-xs text-muted-foreground">{row.detail}</p>
-                    <p className="mt-1 text-[11px] tabular text-muted-foreground">{row.kind} · {row.created_at}</p>
-                  </div>
-                ))}
+              <div className="overflow-x-auto">
+                <table className="data-table min-w-[44rem]">
+                  <thead>
+                    <tr>
+                      <th className="px-5 py-3 font-medium">When</th>
+                      <th className="px-5 py-3 font-medium">Kind</th>
+                      <th className="px-5 py-3 font-medium">Notice</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {notices === null ? <LoadingRow cols={3} /> : null}
+                    {notices !== null && notices.length === 0 ? (
+                      <tr><td colSpan={3} className="px-5 py-10 text-center text-muted-foreground">No gateway notices yet.</td></tr>
+                    ) : null}
+                    {(notices ?? []).map((row) => (
+                      <tr key={row.id}>
+                        <td className="whitespace-nowrap px-5 py-3 tabular">{row.created_at}</td>
+                        <td className="whitespace-nowrap px-5 py-3">
+                          <span className="inline-flex items-center rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                            {row.kind}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3">
+                          <p className="font-medium">{row.subject}</p>
+                          {row.detail ? <p className="mt-0.5 text-xs text-muted-foreground">{row.detail}</p> : null}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             </section>
           ) : null}
