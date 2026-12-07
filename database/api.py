@@ -4824,6 +4824,39 @@ def active_session_summary(cursor):
     }
 
 
+def client_session_summary(cursor, client_id):
+    """Session counts scoped to one ISP account — its own sign-ins (including
+    staff delegate sessions) plus subscribers currently live on RADIUS."""
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS live,
+               SUM(opened_by IS NOT NULL) AS delegated
+        FROM isp_sessions
+        WHERE account_kind = 'client' AND account_id = %s
+          AND created_at >= DATE_SUB(NOW(), INTERVAL %s SECOND)
+        """,
+        (client_id, SESSION_SECONDS),
+    )
+    row = cursor.fetchone() or {}
+    sessions = int(row.get("live") or 0)
+    staff = int(row.get("delegated") or 0)
+    subscribers = None
+    try:
+        cursor.execute(
+            """
+            SELECT COUNT(*) AS live
+            FROM radacct a
+            JOIN pppoe_subscribers s ON s.pppoe_username = a.username
+            WHERE a.acctstoptime IS NULL AND s.client_id = %s AND s.deleted = 0
+            """,
+            (client_id,),
+        )
+        subscribers = int(cursor.fetchone()["live"] or 0)
+    except pymysql.MySQLError:
+        pass
+    return {"sessions": sessions, "staff": staff, "subscribers": subscribers}
+
+
 def api_request_stats():
     now = time.time()
     with REQUEST_LOCK:
@@ -5154,6 +5187,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.mark_company_notifications_read(cursor, payload, token.get("isp_employee_session")), None
         if method == "GET" and path == "/api/director/system":
             return {"system": self.system_health(cursor, token.get("isp_employee_session"))}, None
+        if method == "GET" and path == "/api/client/system":
+            return {"system": self.client_system_health(cursor, token.get("isp_client_session"))}, None
         if method == "POST" and path == "/api/director/clients/enter":
             require_reviewer(cursor, token.get("isp_employee_session"))
             employee_id = session_account_id(cursor, token.get("isp_employee_session"), "employee")
@@ -6779,8 +6814,7 @@ document.getElementById('pay').onclick=async function(){{
             },
         }
 
-    def system_health(self, cursor, token):
-        require_director(cursor, token, "system performance")
+    def system_snapshot(self, cursor):
         started = time.perf_counter()
         cursor.execute("SELECT 1 AS ok")
         cursor.fetchone()
@@ -6789,7 +6823,6 @@ document.getElementById('pay').onclick=async function(){{
             "SHOW GLOBAL STATUS WHERE Variable_name IN ('Threads_connected', 'Uptime')"
         )
         status_rows = {row["Variable_name"]: row["Value"] for row in cursor.fetchall()}
-        sessions = active_session_summary(cursor)
         disk = shutil.disk_usage(os.environ.get("ISP_DISK_PATH", "/"))
         db_status = "ok"
         if db_ms >= 2000:
@@ -6812,13 +6845,24 @@ document.getElementById('pay').onclick=async function(){{
                 "threads": int(status_rows.get("Threads_connected") or 0),
                 "uptimeSeconds": int(status_rows.get("Uptime") or 0),
             },
-            "sessions": sessions,
             "api": api_request_stats(),
             "host": {"uptimeSeconds": host_uptime()},
             "uplink": uplink_probe(),
         }
         sync_system_health_events(cursor, system_health_observations(snapshot))
         snapshot["drops"] = list_system_health_drops(cursor)
+        return snapshot
+
+    def system_health(self, cursor, token):
+        require_director(cursor, token, "system performance")
+        snapshot = self.system_snapshot(cursor)
+        snapshot["sessions"] = active_session_summary(cursor)
+        return snapshot
+
+    def client_system_health(self, cursor, token):
+        client_id = self.require_client(cursor, token)
+        snapshot = self.system_snapshot(cursor)
+        snapshot["sessions"] = client_session_summary(cursor, client_id)
         return snapshot
 
     def dashboard_summary(self, cursor, token):

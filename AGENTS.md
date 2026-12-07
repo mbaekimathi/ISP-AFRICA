@@ -71,6 +71,20 @@ sync: `winboxScript.ts` (WinBox paste) and `routeros_api.watchdog_source()`
 `ISP_WATCHDOG_REFRESH_SECONDS` (default 1800), so onboarded routers pick up
 watchdog updates without a re-paste.
 
+## Performance
+
+`GET /api/client/system` is the client-scoped twin of `GET /api/director/system`
+— both reuse `system_snapshot()` (host CPU/memory/disk/DB/API/uplink + persisted
+`isp_system_health_events` drops), but the client version swaps the global
+`active_session_summary` for `client_session_summary` (that account's sign-ins +
+its live PPPoE subscribers only — never the staff `people` list). The
+`/account/settings` page (`AccountSettingsPage.tsx`) polls it every 8s and reads
+each router's `/api/mikrotiks/:id/live` in a staggered round-robin (~45s/device,
+2 in flight) plus `/health?range=days` for the 7-day downtime bars. Shared
+metric UI (`MetricCard`, `Sparkline`, tone helpers, `HealthDrop`) lives in
+`components/performance/MetricCard.tsx`, also used by the director
+`SystemPerformancePage`.
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API

@@ -21,6 +21,7 @@ import { EmployeeReviewsPage } from "@/pages/employee/EmployeeReviewsPage";
 import { EmployeeSignUpPage } from "@/pages/employee/EmployeeSignUpPage";
 import { SystemPerformancePage } from "@/pages/employee/SystemPerformancePage";
 import { AccountPage } from "@/pages/AccountPage";
+import { AccountSettingsPage } from "@/pages/AccountSettingsPage";
 import { BillingsPage } from "@/pages/BillingsPage";
 import { BillingResetConfirmPage } from "@/pages/BillingResetConfirmPage";
 import { GatewayLedgerPage } from "@/pages/GatewayLedgerPage";
@@ -109,7 +110,7 @@ const clientPages = (
     <Route path="billings/gateway" element={<GatewayLedgerPage />} />
     <Route path="billings/gateway/settings" element={<GatewaySettingsPage />} />
     <Route path="account" element={<AccountPage />} />
-    <Route path="account/settings" element={<SectionPage title="Account settings" />} />
+    <Route path="account/settings" element={<AccountSettingsPage />} />
     <Route path="account/settings/isp-company" element={<IspCompanyPage />} />
     <Route path="account/settings/isp-company/company" element={<IspCompanyPage />} />
     <Route path="account/settings/isp-company/profile" element={<Navigate to="/account/settings/isp-company" replace />} />
