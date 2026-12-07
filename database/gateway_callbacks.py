@@ -262,7 +262,7 @@ def fulfil_stk_credit(cursor, checkout_id):
         )
         request = cursor.fetchone()
         if request:
-            cycle_days = pppoe_store.sync_paid_package(
+            pppoe_store.sync_paid_package(
                 cursor,
                 request["client_id"],
                 request["subscriber_id"],
@@ -278,7 +278,6 @@ def fulfil_stk_credit(cursor, checkout_id):
                     "mpesaReference": (receipt or request.get("mpesa_code") or checkout_id)[:40],
                     "packageId": request.get("package_id"),
                     "packagePrice": format(request["package_price"], ".2f") if request.get("package_price") is not None else None,
-                    "cycleDays": cycle_days,
                 },
             )
             cursor.execute(

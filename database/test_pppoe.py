@@ -84,7 +84,7 @@ class VoucherCursor:
                     count += 1
             self.rowcount = count
         elif flat.startswith("INSERT INTO pppoe_vouchers"):
-            vid, client_id, subscriber_id, stk_id, package_id, package_name, code, amount, checkout = args
+            vid, client_id, subscriber_id, stk_id, package_id, package_name, code, amount, checkout, days = args
             self.vouchers[vid] = {
                 "id": vid,
                 "subscriber_id": subscriber_id,
@@ -92,6 +92,7 @@ class VoucherCursor:
                 "code": code,
                 "amount": amount,
                 "checkout_id": checkout,
+                "days": days,
                 "status": "issued",
             }
         elif flat.startswith("SELECT id FROM pppoe_vouchers WHERE code"):
@@ -102,12 +103,13 @@ class VoucherCursor:
                 for v in self.vouchers.values()
                 if v["checkout_id"] == args[0]
             ]
-        elif flat.startswith("SELECT v.code, v.client_id, v.amount, v.status, v.issued_at, v.used_at"):
+        elif flat.startswith("SELECT v.code, v.client_id, v.amount, v.days, v.status, v.issued_at, v.used_at"):
             self._result = [
                 {
                     "code": v["code"],
                     "client_id": "client-1",
                     "amount": v["amount"],
+                    "days": v.get("days"),
                     "status": v["status"],
                     "issued_at": None,
                     "used_at": None,
@@ -709,8 +711,10 @@ class RenewHealTests(unittest.TestCase):
         updates = cursor.ran("UPDATE pppoe_subscriptions SET next_due_date")
         self.assertEqual(len(updates), 1)
         self.assertEqual(cursor.ran("UPDATE pppoe_subscribers SET status = 'active'"), [["sub-1"]])
-        # A full-price payment on a healed 30-day cycle buys 30 days.
-        self.assertEqual(body["daysPurchased"], 30)
+        # A full-price payment on a healed monthly cycle buys the calendar
+        # month counted from the payment day.
+        expected = (pppoe_service.add_months(date.today(), 1) - date.today()).days
+        self.assertEqual(body["daysPurchased"], expected)
         plan.assert_called_once()
         self.assertTrue(plan.call_args[0][2])
         self.assertEqual(cursor.connection.commits, 1)
@@ -719,6 +723,7 @@ class RenewHealTests(unittest.TestCase):
         row = subless_row(
             subscription_id="bill-1",
             price="1000.00",
+            billing_cycle="custom",
             cycle_days=30,
             grace_days=3,
             billing_status="expired",
@@ -767,7 +772,8 @@ class RenewHealTests(unittest.TestCase):
         inserts = cursor.ran("INSERT INTO pppoe_subscriptions")
         self.assertEqual(inserts[0][2], "pkg-gone")
         self.assertEqual(inserts[0][3], "300.00")
-        self.assertEqual(body["daysPurchased"], 30)
+        expected = (pppoe_service.add_months(date.today(), 1) - date.today()).days
+        self.assertEqual(body["daysPurchased"], expected)
 
     def test_require_owned_uses_left_joins(self):
         cursor = RenewCursor(subless_row())

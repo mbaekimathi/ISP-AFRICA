@@ -21,6 +21,16 @@ function shiftDay(day: string, days: number) {
   return `${value.getFullYear()}-${month}-${date}`;
 }
 
+function cycleDaysFromAnchor(cycle: string, customDays: number, anchor: string) {
+  if (cycle === "weekly") return 7;
+  if (cycle === "custom") return Math.max(1, customDays);
+  const months = cycle === "quarterly" ? 3 : 1;
+  const start = new Date(`${anchor}T00:00:00`);
+  const end = new Date(start.getFullYear(), start.getMonth() + months, start.getDate());
+  if (end.getDate() !== start.getDate()) end.setDate(0);
+  return Math.max(1, Math.round((end.getTime() - start.getTime()) / 86400000));
+}
+
 export function PppoeCustomerTransactionsPage() {
   const { subscriberId = "" } = useParams();
   const [search] = useSearchParams();
@@ -191,9 +201,10 @@ export function PppoeCustomerTransactionsPage() {
   );
   const paidAmount = Number(amount);
   const packagePrice = Number(subscriber.billing.price);
-  const purchasedDays =
-    packagePrice > 0 && paidAmount > 0 ? Math.max(1, Math.ceil((paidAmount * subscriber.billing.cycleDays) / packagePrice)) : 0;
   const anchorDay = paidUp ? (subscriber.billing.nextDueDate as string) : startDate || today;
+  const periodDays = cycleDaysFromAnchor(subscriber.billing.billingCycle, subscriber.billing.cycleDays, anchorDay);
+  const purchasedDays =
+    packagePrice > 0 && paidAmount > 0 ? Math.max(1, Math.ceil((paidAmount * periodDays) / packagePrice)) : 0;
   const dueDate = purchasedDays > 0 ? shiftDay(anchorDay, purchasedDays) : null;
   const newExpiry = dueDate ? shiftDay(dueDate, subscriber.billing.graceDays) : null;
 

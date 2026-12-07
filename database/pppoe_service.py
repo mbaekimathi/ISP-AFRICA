@@ -357,7 +357,7 @@ def validate_pppoe_provisioning(payload, context, today=None):
     if initial is None:
         issue(errors, "initialPayment", "Enter an initial payment with up to two decimal places, or leave it empty.")
     try:
-        grace = int(payload.get("graceDays") if payload.get("graceDays") not in (None, "") else 3)
+        grace = int(payload.get("graceDays") if payload.get("graceDays") not in (None, "") else 0)
     except (TypeError, ValueError):
         grace = -1
     if not 0 <= grace <= 30:

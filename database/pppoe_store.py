@@ -130,7 +130,7 @@ def ensure_schema(cursor):
           start_date DATE NULL,
           next_due_date DATE NULL,
           expiry_date DATE NULL,
-          grace_days INT NOT NULL DEFAULT 3,
+          grace_days INT NOT NULL DEFAULT 0,
           auto_renew TINYINT NOT NULL DEFAULT 1,
           billing_status ENUM('pending','paid','overdue','suspended','cancelled') NOT NULL DEFAULT 'pending',
           discount DECIMAL(10,2) NOT NULL DEFAULT 0,
@@ -141,6 +141,14 @@ def ensure_schema(cursor):
         )
         """
     )
+    cursor.execute("SHOW COLUMNS FROM pppoe_subscriptions LIKE 'grace_days'")
+    column = cursor.fetchone() or {}
+    if str(column.get("Default") or "0") != "0":
+        # One-time cleanup for rows created under the old 3-day default:
+        # expiry carried the grace, so recompute it from the due date. The
+        # ALTER below commits this UPDATE (DDL flushes pending writes).
+        cursor.execute("UPDATE pppoe_subscriptions SET grace_days = 0, expiry_date = next_due_date WHERE grace_days = 3")
+        cursor.execute("ALTER TABLE pppoe_subscriptions MODIFY COLUMN grace_days INT NOT NULL DEFAULT 0")
     cursor.execute("SHOW COLUMNS FROM pppoe_subscriptions LIKE 'ending_notice_on'")
     if cursor.fetchone() is None:
         cursor.execute("ALTER TABLE pppoe_subscriptions ADD COLUMN ending_notice_on DATE NULL")
@@ -214,6 +222,7 @@ def ensure_schema(cursor):
           package_name VARCHAR(80) NOT NULL DEFAULT '',
           code VARCHAR(20) NOT NULL,
           amount DECIMAL(10,2) NOT NULL,
+          days INT NULL,
           checkout_id VARCHAR(64) NULL,
           status ENUM('issued','used','void') NOT NULL DEFAULT 'issued',
           issued_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -225,6 +234,9 @@ def ensure_schema(cursor):
         )
         """
     )
+    cursor.execute("SHOW COLUMNS FROM pppoe_vouchers LIKE 'days'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE pppoe_vouchers ADD COLUMN days INT NULL")
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS pppoe_events (
@@ -758,11 +770,15 @@ def issue_voucher(cursor, client_id, subscriber_id, payload):
             break
         code = voucher_code()
     voucher_id = str(uuid.uuid4())
+    try:
+        days = int(payload["days"])
+    except (KeyError, TypeError, ValueError):
+        days = None
     cursor.execute(
         """
         INSERT INTO pppoe_vouchers
-          (id, client_id, subscriber_id, stk_request_id, package_id, package_name, code, amount, checkout_id)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+          (id, client_id, subscriber_id, stk_request_id, package_id, package_name, code, amount, checkout_id, days)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             voucher_id,
@@ -774,6 +790,7 @@ def issue_voucher(cursor, client_id, subscriber_id, payload):
             code,
             format(amount, ".2f"),
             checkout_id,
+            days,
         ),
     )
     return {"id": voucher_id, "code": code, "status": "issued"}
@@ -793,7 +810,7 @@ def voucher_detail(cursor, code, client_id=None):
     params = (str(code or "").strip().upper()[:20], client_id) if client_id else (str(code or "").strip().upper()[:20],)
     cursor.execute(
         f"""
-        SELECT v.code, v.client_id, v.amount, v.status, v.issued_at, v.used_at,
+        SELECT v.code, v.client_id, v.amount, v.days, v.status, v.issued_at, v.used_at,
                COALESCE(NULLIF(v.package_name, ''), p.name, 'Subscription') AS package_name,
                s.first_name, s.last_name, s.pppoe_username,
                sub.next_due_date, sub.expiry_date, sub.cycle_days, sub.price AS package_price,
@@ -811,7 +828,9 @@ def voucher_detail(cursor, code, client_id=None):
     if not row:
         return None
     price = row.get("quoted_price") if row.get("quoted_price") is not None else row.get("package_price")
-    days = pppoe_service.days_purchased(row.get("amount"), price, row.get("cycle_days") or 30)
+    days = row.get("days")
+    if days is None:
+        days = pppoe_service.days_purchased(row.get("amount"), price, row.get("cycle_days") or 30)
     row["days_purchased"] = days
     return row
 
@@ -1135,7 +1154,9 @@ def subscriber_used_percent(row):
     if not expiry:
         return None, ""
     cycle = max(1, int(row.get("cycle_days") or 30))
-    period_start = expiry - timedelta(days=cycle)
+    # expiry carries the grace days, so the paid window starts grace days
+    # before expiry minus the cycle length.
+    period_start = expiry - timedelta(days=cycle + int(row.get("grace_days") or 0))
     start = as_day(row.get("sub_start"))
     if start and start > period_start:
         period_start = start
@@ -1199,7 +1220,7 @@ def list_subscribers(cursor, client_id, query, service="pppoe"):
         raise PppoeError(400, "Enter a valid page size.") from error
     sql = f"""
         SELECT s.*, sub.billing_status, sub.expiry_date, sub.price, sub.next_due_date,
-               sub.cycle_days, sub.start_date AS sub_start,
+               sub.cycle_days, sub.grace_days, sub.start_date AS sub_start,
                p.name AS package_name, p.link_kind AS package_link_kind, p.download_mbps, p.upload_mbps,
                p.data_allowance_amount, p.data_allowance_unit,
                d.name AS router_name, d.tunnel_status,
@@ -2870,7 +2891,7 @@ def renew(cursor, client_id, subscriber_id, payload):
         row["price"] = price
         row["cycle_days"] = cycle
         row["billing_cycle"] = "monthly"
-        row["grace_days"] = 3
+        row["grace_days"] = 0
         row["next_due_date"] = None
         row["expiry_date"] = None
         row["sub_start"] = None
@@ -2889,18 +2910,8 @@ def renew(cursor, client_id, subscriber_id, payload):
     # the same number of days the customer was shown while typing.
     quoted = pppoe_service.money(payload.get("packagePrice"), "package price")
     price = quoted if quoted and quoted > 0 else Decimal(row["price"] or 0)
-    period = int(row["cycle_days"] or 30)
-    try:
-        override = int(payload.get("cycleDays")) if payload.get("cycleDays") is not None else None
-    except (TypeError, ValueError):
-        override = None
-    if override and override > 0:
-        period = override
-    if price <= 0 or period <= 0:
+    if price <= 0:
         raise PppoeError(400, "This subscription has no package price to bill against.")
-    days = pppoe_service.days_purchased(amount, price, period)
-    if days <= 0:
-        raise PppoeError(400, "Enter the verified payment amount before renewal.")
     anchor = None
     if payload.get("startDate"):
         anchor = as_day(payload.get("startDate"))
@@ -2921,6 +2932,13 @@ def renew(cursor, client_id, subscriber_id, payload):
             anchor = today
         elif anchor is None or anchor < today:
             anchor = today
+    # The period is the real length of the cycle the payment lands in —
+    # months measured from the anchor — so every payment channel credits the
+    # same surfing days for the same amount.
+    period = pppoe_service.cycle_days(row.get("billing_cycle") or "monthly", int(row["cycle_days"] or 30), anchor)
+    days = pppoe_service.days_purchased(amount, price, period)
+    if days <= 0:
+        raise PppoeError(400, "Enter the verified payment amount before renewal.")
     due = anchor + timedelta(days=days)
     expiry = due + timedelta(days=int(row["grace_days"] or 0))
     begin(cursor)

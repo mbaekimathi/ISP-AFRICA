@@ -38,7 +38,7 @@ const empty = {
   initialPayment: "0",
   discount: "0",
   discountReason: "",
-  graceDays: "3",
+  graceDays: "0",
   autoRenew: true,
   staticIp: "",
   linkLabel: "",

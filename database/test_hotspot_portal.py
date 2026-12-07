@@ -1,7 +1,7 @@
 import json
 import sys
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -10,6 +10,7 @@ from unittest import mock
 
 import api
 import portal_server
+import pppoe_service
 import pppoe_store
 import routeros_api
 
@@ -622,7 +623,9 @@ class PortalHelperTests(unittest.TestCase):
             }
         ]
         html = portal_server.pay_page(row, offers, {"account_type": "paybill", "short_code": "123456"}).decode()
-        self.assertIn('"days": 30', html)
+        # Month-validity packages quote the calendar month counted from today.
+        expected = (pppoe_service.add_months(date.today(), 1) - date.today()).days
+        self.assertIn(f'"days": {expected}', html)
         self.assertIn('"cents": 100000', html)
 
     def test_thankyou_page_marks_spent_voucher(self):

@@ -31,7 +31,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
@@ -651,8 +651,14 @@ def paused_page(row):
 
 def offer_cycle_days(offer, fallback=30):
     """Days one full package payment covers — used by the live pay calculator."""
-    if offer.get("validity_amount") is not None and offer.get("validity_unit"):
-        return pppoe_service.validity_cycle_days(offer["validity_amount"], offer["validity_unit"], fallback)
+    unit = str(offer.get("validity_unit") or "").lower()
+    if offer.get("validity_amount") is not None and unit:
+        if unit in {"month", "months"}:
+            # Billing runs on calendar months, so the quoted day count must too.
+            today = date.today()
+            months = max(1, int(offer["validity_amount"] or 1))
+            return max(1, (pppoe_service.add_months(today, months) - today).days)
+        return pppoe_service.validity_cycle_days(offer["validity_amount"], unit, fallback)
     period = str(offer.get("period") or "")
     match = re.match(r"^(\d+)\s*day", period, re.I)
     if match:
@@ -2776,7 +2782,7 @@ class PortalHandler(BaseHTTPRequestHandler):
             db.close()
         self._send(json.dumps({"checkoutId": checkout}).encode(), 200, "application/json")
 
-    def paid_body(self, cursor, db, request):
+    def paid_body(self, cursor, db, request, days=None):
         """Paid-state response carrying the single-use voucher for this payment."""
         body = {"state": "paid"}
         try:
@@ -2790,6 +2796,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     "packageId": request["package_id"],
                     "packageName": request.get("package_name") or "",
                     "amount": format(request["amount"], ".2f"),
+                    "days": days,
                 },
             )
             db.commit()
@@ -2920,7 +2927,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                         return self._send(self.paid_body(cursor, db, request), 200, "application/json")
                     return self._send(b'{"state":"pending"}', 200, "application/json")
                 try:
-                    cycle_days = pppoe_store.sync_paid_package(
+                    pppoe_store.sync_paid_package(
                         cursor,
                         request["client_id"],
                         request["subscriber_id"],
@@ -2940,7 +2947,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     )
                     receipt = ((cursor.fetchone() or {}).get("mpesa_receipt")
                                or request.get("mpesa_code"))
-                    pppoe_store.renew(
+                    renewed = pppoe_store.renew(
                         cursor,
                         request["client_id"],
                         request["subscriber_id"],
@@ -2949,7 +2956,6 @@ class PortalHandler(BaseHTTPRequestHandler):
                             "mpesaReference": (receipt or checkout_id)[:40],
                             "packageId": request.get("package_id"),
                             "packagePrice": format(request["package_price"], ".2f") if request.get("package_price") is not None else None,
-                            "cycleDays": cycle_days,
                         },
                     )
                     cursor.execute(
@@ -2989,7 +2995,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                     except Exception:
                         db.rollback()
                     return self._send(b'{"state":"pending"}', 200, "application/json")
-                return self._send(self.paid_body(cursor, db, request), 200, "application/json")
+                return self._send(self.paid_body(cursor, db, request, renewed.get("daysPurchased")), 200, "application/json")
         finally:
             db.close()
 
