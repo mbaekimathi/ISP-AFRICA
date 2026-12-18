@@ -11,6 +11,7 @@ import { employeeHomePath } from "@/lib/employees";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,}$/;
 
 export function EmployeeLoginPage() {
   usePageMeta("Employee login — ISP CENTRIC", "Sign in as an ISP CENTRIC employee with a 6-digit code and password.");
@@ -35,7 +36,7 @@ export function EmployeeLoginPage() {
     event.preventDefault();
     const nextErrors: { loginCode?: string; password?: string } = {};
     if (!codePattern.test(loginCode)) nextErrors.loginCode = "Enter the 6-digit login code.";
-    if (!codePattern.test(password)) nextErrors.password = "Enter the 6-digit password.";
+    if (!passwordPattern.test(password)) nextErrors.password = "Enter your password — numbers only, at least 6 digits.";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -57,7 +58,7 @@ export function EmployeeLoginPage() {
         <p className="mt-6 text-xs font-semibold uppercase tracking-[0.16em] text-accent">Employees</p>
         <h1 className="mt-2 text-2xl font-semibold tracking-tight sm:text-3xl">Employee login</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          Sign in with your 6-digit login code and 6-digit password. A role is available only after approval and allocation.
+          Sign in with your 6-digit login code and numeric password. A role is available only after approval and allocation.
         </p>
         {registered ? (
           <p className="mt-4 notice" role="status">
@@ -79,18 +80,18 @@ export function EmployeeLoginPage() {
               onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
             />
           </FormField>
-          <FormField id="employee-password" label="Password" error={errors.password} hint="6 digits.">
+          <FormField id="employee-password" label="Password" error={errors.password} hint="Numbers only — minimum 6 digits.">
             <PasswordInput
               id="employee-password"
               name="password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="current-password"
-              maxLength={6}
+              maxLength={64}
               value={password}
               aria-invalid={Boolean(errors.password)}
               aria-describedby={errors.password ? "employee-password-error" : "employee-password-hint"}
-              onChange={(event) => setPassword(event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => setPassword(event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
           {errors.form ? (

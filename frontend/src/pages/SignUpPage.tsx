@@ -35,6 +35,7 @@ const emptyValues: SignUpValues = {
 };
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,64}$/;
 
 function validate(values: SignUpValues) {
   const errors: SignUpErrors = {};
@@ -51,13 +52,13 @@ function validate(values: SignUpValues) {
     errors.phone = "Enter a phone number with 10 to 15 digits.";
   }
   if (!codePattern.test(values.loginCode)) errors.loginCode = "Enter a 6-digit login code.";
-  if (!codePattern.test(values.password)) errors.password = "Use a 6-digit password.";
+  if (!passwordPattern.test(values.password)) errors.password = "Use numbers only — at least 6 digits.";
   if (values.confirmPassword !== values.password) errors.confirmPassword = "Passwords do not match.";
   return errors;
 }
 
 export function SignUpPage() {
-  usePageMeta("Sign up — ISP CENTRIC", "Create an ISP CENTRIC account with a 6-digit login code and password.");
+  usePageMeta("Sign up — ISP CENTRIC", "Create an ISP CENTRIC account with a 6-digit login code and a numeric password.");
   const { user, ready, register } = useAuth();
   const navigate = useNavigate();
   const [values, setValues] = useState<SignUpValues>(emptyValues);
@@ -162,7 +163,7 @@ export function SignUpPage() {
         <Logo />
         <h1 className="mt-6 text-2xl font-semibold tracking-tight sm:text-3xl">Sign up</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          Create an account with your 6-digit login code and 6-digit password. It is saved in ISP-DB as pending. The username, email, phone number, and login code only need to be unique among ISP client accounts — an employee account may reuse them. The account opens only after approval.
+          Create an account with your 6-digit login code and a password of at least 6 digits (numbers only). It is saved in ISP-DB as pending. The username, email, phone number, and login code only need to be unique among ISP client accounts — an employee account may reuse them. The account opens only after approval.
         </p>
         <form className="mt-2 grid gap-4" onSubmit={onSubmit} noValidate>
           <p className="text-xs font-medium text-muted-foreground">Step {step + 1} of 2 · {step === 0 ? "Your details" : "Sign in"}</p>
@@ -247,18 +248,18 @@ export function SignUpPage() {
                 onChange={(event) => update("loginCode", event.target.value.replace(/\D/g, "").slice(0, 6))}
               />
             </FormField>
-          <FormField id="signup-password" label="Password" error={errors.password} hint="Must be 6 digits.">
+          <FormField id="signup-password" label="Password" error={errors.password} hint="Numbers only — minimum 6 digits.">
             <PasswordInput
               id="signup-password"
               name="new-password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
-              maxLength={6}
+              maxLength={64}
               value={values.password}
               aria-invalid={Boolean(errors.password)}
               aria-describedby={errors.password ? "signup-password-error" : "signup-password-hint"}
-              onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
           <FormField id="confirm-password" label="Confirm password" error={errors.confirmPassword}>
@@ -268,11 +269,11 @@ export function SignUpPage() {
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
-              maxLength={6}
+              maxLength={64}
               value={values.confirmPassword}
               aria-invalid={Boolean(errors.confirmPassword)}
               aria-describedby={errors.confirmPassword ? "confirm-password-error" : undefined}
-              onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
           </div>

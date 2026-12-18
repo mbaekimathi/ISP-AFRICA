@@ -12,6 +12,6 @@ export const pendingIntegrations = {
     loginRoute: "/login",
     signUpRoute: "/signup",
     message:
-      "Accounts are saved in ISP-DB. Sign-in uses the 6-digit login code and 6-digit password. The unique ISP client account opens when that database record is approved.",
+      "Accounts are saved in ISP-DB. Sign-in uses the 6-digit login code and a numeric password (minimum 6 digits). The unique ISP client account opens when that database record is approved.",
   },
 } as const;

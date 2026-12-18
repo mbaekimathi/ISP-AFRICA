@@ -36,6 +36,7 @@ const emptyValues: SignUpValues = {
 };
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,64}$/;
 
 function validate(values: SignUpValues) {
   const errors: SignUpErrors = {};
@@ -52,7 +53,7 @@ function validate(values: SignUpValues) {
     errors.phone = "Enter a phone number with 10 to 15 digits.";
   }
   if (!codePattern.test(values.loginCode)) errors.loginCode = "Enter a 6-digit login code.";
-  if (!codePattern.test(values.password)) errors.password = "Use a 6-digit password.";
+  if (!passwordPattern.test(values.password)) errors.password = "Use numbers only — at least 6 digits.";
   if (values.confirmPassword !== values.password) errors.confirmPassword = "Passwords do not match.";
   return errors;
 }
@@ -209,11 +210,11 @@ export function EmployeeSignUpPage() {
             <FormField id="emp-code" label="6-digit login code" error={codeFieldError} hint={codeHint}>
               <input id="emp-code" className="field tracking-[0.3em]" inputMode="numeric" autoComplete="off" maxLength={6} value={values.loginCode} aria-invalid={Boolean(codeFieldError)} data-valid={codeStatus === "available" || undefined} aria-describedby={codeFieldError ? "emp-code-error" : "emp-code-hint"} onChange={(event) => update("loginCode", event.target.value.replace(/\D/g, "").slice(0, 6))} />
             </FormField>
-            <FormField id="emp-password" label="Password" error={errors.password} hint="Must be 6 digits.">
-              <PasswordInput id="emp-password" className="field tracking-[0.3em]" inputMode="numeric" autoComplete="new-password" maxLength={6} value={values.password} aria-invalid={Boolean(errors.password)} aria-describedby={errors.password ? "emp-password-error" : "emp-password-hint"} onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 6))} />
+            <FormField id="emp-password" label="Password" error={errors.password} hint="Numbers only — minimum 6 digits.">
+              <PasswordInput id="emp-password" className="field tracking-[0.3em]" inputMode="numeric" autoComplete="new-password" maxLength={64} value={values.password} aria-invalid={Boolean(errors.password)} aria-describedby={errors.password ? "emp-password-error" : "emp-password-hint"} onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 64))} />
             </FormField>
             <FormField id="emp-confirm" label="Confirm password" error={errors.confirmPassword}>
-              <PasswordInput id="emp-confirm" className="field tracking-[0.3em]" inputMode="numeric" autoComplete="new-password" maxLength={6} value={values.confirmPassword} aria-invalid={Boolean(errors.confirmPassword)} aria-describedby={errors.confirmPassword ? "emp-confirm-error" : undefined} onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 6))} />
+              <PasswordInput id="emp-confirm" className="field tracking-[0.3em]" inputMode="numeric" autoComplete="new-password" maxLength={64} value={values.confirmPassword} aria-invalid={Boolean(errors.confirmPassword)} aria-describedby={errors.confirmPassword ? "emp-confirm-error" : undefined} onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 64))} />
             </FormField>
           </div>
           {errors.form ? (

@@ -266,7 +266,7 @@ export const faqs = [
   {
     question: "Can multiple staff members use the platform?",
     answer:
-      "You can create an account and sign in with a 6-digit login code and a 6-digit password. New accounts stay pending until they are approved. Only then can that ISP client open their unique account.",
+      "You can create an account and sign in with a 6-digit login code and a numeric password (minimum 6 digits). New accounts stay pending until they are approved. Only then can that ISP client open their unique account.",
   },
   {
     question: "How can I request a demo?",

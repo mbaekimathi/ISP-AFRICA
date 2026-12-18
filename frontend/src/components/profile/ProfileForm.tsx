@@ -18,6 +18,7 @@ type ProfileValues = Omit<ProfileSource, "photoDataUrl"> & {
 type ProfileErrors = Partial<Record<keyof ProfileValues | "photo" | "form", string>>;
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,64}$/;
 
 function validate(values: ProfileValues) {
   const errors: ProfileErrors = {};
@@ -35,7 +36,7 @@ function validate(values: ProfileValues) {
   }
   if (!codePattern.test(values.loginCode)) errors.loginCode = "Enter a 6-digit login code.";
   if (values.password) {
-    if (!codePattern.test(values.password)) errors.password = "Use a 6-digit password.";
+    if (!passwordPattern.test(values.password)) errors.password = "Use numbers only — at least 6 digits.";
     else if (values.confirmPassword !== values.password) errors.confirmPassword = "Passwords do not match.";
   } else if (values.confirmPassword) {
     errors.confirmPassword = "Enter the new password first.";
@@ -228,7 +229,7 @@ export function ProfileForm({
           />
         </FormField>
         <div className="grid gap-4 sm:grid-cols-2">
-          <FormField id={`${idPrefix}-password`} label="New password" error={errors.password} hint="Leave blank to keep the current password.">
+          <FormField id={`${idPrefix}-password`} label="New password" error={errors.password} hint="Leave blank to keep the current password. Numbers only — minimum 6 digits.">
             <input
               id={`${idPrefix}-password`}
               name="new-password"
@@ -236,11 +237,11 @@ export function ProfileForm({
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
-              maxLength={6}
+              maxLength={64}
               value={values.password}
               aria-invalid={Boolean(errors.password)}
               aria-describedby={errors.password ? `${idPrefix}-password-error` : `${idPrefix}-password-hint`}
-              onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
           <FormField id={`${idPrefix}-confirm`} label="Confirm new password" error={errors.confirmPassword}>
@@ -251,11 +252,11 @@ export function ProfileForm({
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="new-password"
-              maxLength={6}
+              maxLength={64}
               value={values.confirmPassword}
               aria-invalid={Boolean(errors.confirmPassword)}
               aria-describedby={errors.confirmPassword ? `${idPrefix}-confirm-error` : undefined}
-              onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
         </div>

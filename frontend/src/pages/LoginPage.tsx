@@ -11,6 +11,7 @@ import { clientHomePath } from "@/lib/accounts";
 import { useAuth } from "@/providers/AuthProvider";
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,}$/;
 
 export function LoginPage() {
   usePageMeta("Login — ISP CENTRIC", "Sign in to ISP CENTRIC with your 6-digit login code and password.");
@@ -35,7 +36,7 @@ export function LoginPage() {
     event.preventDefault();
     const nextErrors: { loginCode?: string; password?: string } = {};
     if (!codePattern.test(loginCode)) nextErrors.loginCode = "Enter the 6-digit login code.";
-    if (!codePattern.test(password)) nextErrors.password = "Enter the 6-digit password.";
+    if (!passwordPattern.test(password)) nextErrors.password = "Enter your password — numbers only, at least 6 digits.";
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -56,7 +57,7 @@ export function LoginPage() {
         <Logo />
         <h1 className="mt-6 text-2xl font-semibold tracking-tight sm:text-3xl">Login</h1>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
-          Sign in with the 6-digit login code and the 6-digit password from your account. ISP employees also sign in here
+          Sign in with the 6-digit login code and the numeric password from your account. ISP employees also sign in here
           with the code their ISP gave them.
         </p>
         {registered ? (
@@ -79,18 +80,18 @@ export function LoginPage() {
               onChange={(event) => setLoginCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
             />
           </FormField>
-          <FormField id="password" label="Password" error={errors.password} hint="6 digits.">
+          <FormField id="password" label="Password" error={errors.password} hint="Numbers only — minimum 6 digits.">
             <PasswordInput
               id="password"
               name="password"
               className="field tracking-[0.3em]"
               inputMode="numeric"
               autoComplete="current-password"
-              maxLength={6}
+              maxLength={64}
               value={password}
               aria-invalid={Boolean(errors.password)}
               aria-describedby={errors.password ? "password-error" : "password-hint"}
-              onChange={(event) => setPassword(event.target.value.replace(/\D/g, "").slice(0, 6))}
+              onChange={(event) => setPassword(event.target.value.replace(/\D/g, "").slice(0, 64))}
             />
           </FormField>
           {errors.form ? (

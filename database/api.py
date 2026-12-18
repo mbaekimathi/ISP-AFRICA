@@ -3566,8 +3566,10 @@ def clean_staff(payload):
     phone_digits = digits(phone)
     if len(phone_digits) < 10 or len(phone_digits) > 15:
         raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
-    if len(login_code) != 6 or not login_code.isdigit() or len(password) != 6 or not password.isdigit():
-        raise ApiError(400, "The login code and password must each be 6 digits.")
+    if len(login_code) != 6 or not login_code.isdigit():
+        raise ApiError(400, "The login code must be 6 digits.")
+    if not password.isdigit() or not 6 <= len(password) <= 64:
+        raise ApiError(400, "The password must be numbers only, at least 6 digits.")
     if photo and (not photo.startswith("data:image/jpeg") or len(photo) > 200_000):
         raise ApiError(400, "The profile photo could not be accepted.")
     return {
@@ -3601,8 +3603,10 @@ def clean_registration(payload):
     phone_digits = digits(phone)
     if len(phone_digits) < 10 or len(phone_digits) > 15:
         raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
-    if len(login_code) != 6 or not login_code.isdigit() or len(password) != 6 or not password.isdigit():
-        raise ApiError(400, "The login code and password must each be 6 digits.")
+    if len(login_code) != 6 or not login_code.isdigit():
+        raise ApiError(400, "The login code must be 6 digits.")
+    if not password.isdigit() or not 6 <= len(password) <= 64:
+        raise ApiError(400, "The password must be numbers only, at least 6 digits.")
     if photo and (not photo.startswith("data:image/jpeg") or len(photo) > 200_000):
         raise ApiError(400, "The profile photo could not be accepted.")
     return {
@@ -5593,8 +5597,10 @@ document.getElementById('pay').onclick=async function(){{
     def login(self, cursor, kind, payload):
         code = str(payload.get("loginCode", "")).strip()
         password = str(payload.get("password", ""))
-        if len(code) != 6 or not code.isdigit() or len(password) != 6 or not password.isdigit():
-            raise ApiError(400, "Enter the 6-digit login code and password.")
+        if len(code) != 6 or not code.isdigit():
+            raise ApiError(400, "Enter the 6-digit login code.")
+        if not password.isdigit() or len(password) < 6:
+            raise ApiError(400, "Enter your password — numbers only, at least 6 digits.")
         assert_login_allowed(kind, code)
         table = "isp_clients" if kind == "client" else "isp_employees"
         cursor.execute(f"SELECT * FROM {table} WHERE login_code = %s", (code,))

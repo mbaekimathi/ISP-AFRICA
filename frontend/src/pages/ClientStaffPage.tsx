@@ -24,6 +24,7 @@ import {
 import { useAuth } from "@/providers/AuthProvider";
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,64}$/;
 
 type Draft = {
   firstName: string;
@@ -56,7 +57,7 @@ function validate(draft: Draft, isEdit: boolean): DraftErrors {
   if (digits.length < 10 || digits.length > 15) errors.phone = "Enter a phone number with 10 to 15 digits.";
   if (!codePattern.test(draft.loginCode)) errors.loginCode = "Enter a 6-digit login code.";
   if (!isEdit || draft.password || draft.confirmPassword) {
-    if (!codePattern.test(draft.password)) errors.password = "Use a 6-digit password.";
+    if (!passwordPattern.test(draft.password)) errors.password = "Use numbers only — at least 6 digits.";
     if (draft.confirmPassword !== draft.password) errors.confirmPassword = "Passwords do not match.";
   }
   return errors;
@@ -510,7 +511,7 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                     id="staff-password"
                     label={editing ? "New password" : "Password"}
                     error={errors.password}
-                    hint={editing ? "Optional — keeps the current one if blank." : "6 digits."}
+                    hint={editing ? "Optional — keeps the current one if blank." : "Numbers only — minimum 6 digits."}
                   >
                     <input
                       id="staff-password"
@@ -519,11 +520,11 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                       className="field tracking-[0.3em]"
                       inputMode="numeric"
                       autoComplete="off"
-                      maxLength={6}
+                      maxLength={64}
                       value={draft.password}
                       aria-invalid={Boolean(errors.password)}
                       aria-describedby={errors.password ? "staff-password-error" : "staff-password-hint"}
-                      onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 6))}
+                      onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 64))}
                     />
                   </FormField>
                   <FormField id="staff-confirm-password" label="Confirm password" error={errors.confirmPassword}>
@@ -534,11 +535,11 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                       className="field tracking-[0.3em]"
                       inputMode="numeric"
                       autoComplete="off"
-                      maxLength={6}
+                      maxLength={64}
                       value={draft.confirmPassword}
                       aria-invalid={Boolean(errors.confirmPassword)}
                       aria-describedby={errors.confirmPassword ? "staff-confirm-password-error" : undefined}
-                      onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 6))}
+                      onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 64))}
                     />
                   </FormField>
                 </div>

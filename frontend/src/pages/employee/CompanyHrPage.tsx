@@ -22,6 +22,7 @@ import {
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 const codePattern = /^\d{6}$/;
+const passwordPattern = /^\d{6,64}$/;
 
 type Draft = {
   firstName: string;
@@ -66,7 +67,7 @@ function validate(draft: Draft, companyEmployees: PublicEmployee[] | null): Draf
   else if (loginCodeInUse(draft.loginCode, companyEmployees)) {
     errors.loginCode = "That login code is already in use by a company employee.";
   }
-  if (!codePattern.test(draft.password)) errors.password = "Use a 6-digit password.";
+  if (!passwordPattern.test(draft.password)) errors.password = "Use numbers only — at least 6 digits.";
   if (draft.confirmPassword !== draft.password) errors.confirmPassword = "Passwords do not match.";
   return errors;
 }
@@ -483,18 +484,18 @@ export function CompanyHrPage() {
                         onChange={(event) => update("loginCode", event.target.value.replace(/\D/g, "").slice(0, 6))}
                       />
                     </FormField>
-                    <FormField id="company-hr-password" label="Password" error={errors.password} hint="6 digits.">
+                    <FormField id="company-hr-password" label="Password" error={errors.password} hint="Numbers only — minimum 6 digits.">
                       <input
                         id="company-hr-password"
                         type="password"
                         className="field tracking-[0.3em]"
                         inputMode="numeric"
                         autoComplete="off"
-                        maxLength={6}
+                        maxLength={64}
                         value={draft.password}
                         aria-invalid={Boolean(errors.password)}
                         aria-describedby={errors.password ? "company-hr-password-error" : "company-hr-password-hint"}
-                        onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        onChange={(event) => update("password", event.target.value.replace(/\D/g, "").slice(0, 64))}
                       />
                     </FormField>
                     <FormField id="company-hr-confirm" label="Confirm password" error={errors.confirmPassword}>
@@ -504,11 +505,11 @@ export function CompanyHrPage() {
                         className="field tracking-[0.3em]"
                         inputMode="numeric"
                         autoComplete="off"
-                        maxLength={6}
+                        maxLength={64}
                         value={draft.confirmPassword}
                         aria-invalid={Boolean(errors.confirmPassword)}
                         aria-describedby={errors.confirmPassword ? "company-hr-confirm-error" : undefined}
-                        onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 6))}
+                        onChange={(event) => update("confirmPassword", event.target.value.replace(/\D/g, "").slice(0, 64))}
                       />
                     </FormField>
                   </div>
