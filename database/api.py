@@ -1524,6 +1524,7 @@ ISP_CLIENT_NOTIFICATION_TOGGLES = {
     "paymentReceived": "payment_received",
     "accountActivated": "account_activated",
     "accountPaused": "account_paused",
+    "accessAdjusted": "access_adjusted",
     "maintenance": "maintenance",
 }
 
@@ -1590,6 +1591,9 @@ ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES = {
     "accountActivated": "Welcome {name}. Your {package} account is now active until {expiry}.",
     "accountPaused": (
         "Hi {name}, your internet account has been paused. Contact support if you need it restored."
+    ),
+    "accessAdjusted": (
+        "Hi {name}, your {package} access was adjusted by {days} day(s) — it now runs until {expiry}."
     ),
     "maintenance": (
         "Hi {name}, maintenance is affecting service on {router}. "
@@ -3059,12 +3063,13 @@ def ensure_schema():
                   payment_received TINYINT NOT NULL DEFAULT 1,
                   account_activated TINYINT NOT NULL DEFAULT 1,
                   account_paused TINYINT NOT NULL DEFAULT 1,
+                  access_adjusted TINYINT NOT NULL DEFAULT 1,
                   maintenance TINYINT NOT NULL DEFAULT 1,
                   updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
                 )
                 """
             )
-            for column in ("account_created", "technician_assigned", "maintenance"):
+            for column in ("account_created", "technician_assigned", "access_adjusted", "maintenance"):
                 cursor.execute(f"SHOW COLUMNS FROM isp_client_notification_settings LIKE '{column}'")
                 if cursor.fetchone() is None:
                     cursor.execute(
@@ -9735,8 +9740,8 @@ document.getElementById('pay').onclick=async function(){{
                 """
                 INSERT INTO isp_client_notification_settings (
                   client_id, account_created, technician_assigned, subscription_ending, subscription_expired,
-                  payment_received, account_activated, account_paused, maintenance
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                  payment_received, account_activated, account_paused, access_adjusted, maintenance
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
                   account_created = VALUES(account_created),
                   technician_assigned = VALUES(technician_assigned),
@@ -9745,6 +9750,7 @@ document.getElementById('pay').onclick=async function(){{
                   payment_received = VALUES(payment_received),
                   account_activated = VALUES(account_activated),
                   account_paused = VALUES(account_paused),
+                  access_adjusted = VALUES(access_adjusted),
                   maintenance = VALUES(maintenance)
                 """,
                 (
@@ -9756,6 +9762,7 @@ document.getElementById('pay').onclick=async function(){{
                     client_fields["paymentReceived"],
                     client_fields["accountActivated"],
                     client_fields["accountPaused"],
+                    client_fields["accessAdjusted"],
                     client_fields["maintenance"],
                 ),
             )

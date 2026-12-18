@@ -52,6 +52,17 @@ Startup (`ensure_schema`) runs `provision_pending_onboardings` to create the
 missing `pppoe_subscribers` row for submitted tickets filed before
 provisioning-at-submit — without it those clients never reach `/clients`.
 
+## Date adjustments
+
+`POST /api/pppoe/subscribers/:id/adjust` (`pppoe_store.adjust_days`) shifts a
+subscription's `next_due_date`/`expiry_date` by ±days with no invoice or
+payment — goodwill/corrections, surfaced as the "Adjust dates" tab in the
+Record payment dialog on the customer transactions page. It replays the
+sweep's transitions immediately (active↔expired, suspended→paid on revive,
+pending→overdue), re-plans RADIUS + CoA only when surf access flips, logs a
+`pppoe_events` "adjust" row, and texts the client through the `accessAdjusted`
+client-notification key (toggle + template under Notification settings).
+
 ## Tunnel health
 
 `tunnel_status` / `isp_mikrotik_health_events` ("Management tunnel" → the

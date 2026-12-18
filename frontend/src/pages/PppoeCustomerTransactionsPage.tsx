@@ -4,7 +4,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, CalendarClock, Wallet } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import { FormField } from "@/components/ui/FormField";
+import { FormField, FormPicker } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { StkPaymentStatus, type StkPhase } from "@/components/ui/StkPaymentStatus";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -41,6 +41,8 @@ export function PppoeCustomerTransactionsPage() {
   const [reference, setReference] = useState("");
   const [startDate, setStartDate] = useState("");
   const [payOpen, setPayOpen] = useState(search.get("pay") === "1");
+  const [payTab, setPayTab] = useState<"recharge" | "adjust">("recharge");
+  const [adjustDays, setAdjustDays] = useState("");
   const [payError, setPayError] = useState("");
   const [stkPhase, setStkPhase] = useState<StkPhase | "idle">("idle");
   const [stkInfo, setStkInfo] = useState<{ checkoutId: string; phone: string; amount: string } | null>(null);
@@ -168,6 +170,21 @@ export function PppoeCustomerTransactionsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stkPhase]);
 
+  async function applyAdjust() {
+    setPayError("");
+    try {
+      const response = await apiRequest<{ subscriber?: Subscriber }>(`/api/pppoe/subscribers/${subscriberId}/adjust`, {
+        method: "POST",
+        body: JSON.stringify({ days: adjustDays.trim() }),
+      });
+      if (response.subscriber) setSubscriber(response.subscriber);
+      else load();
+      changePayOpen(false);
+    } catch (error) {
+      setPayError(error instanceof Error ? error.message : "The date adjustment could not be saved.");
+    }
+  }
+
   function changePayOpen(open: boolean) {
     setPayOpen(open);
     if (!open) {
@@ -177,6 +194,8 @@ export function PppoeCustomerTransactionsPage() {
       setStkReceipt("");
       setStkNote("");
       setPayError("");
+      setPayTab("recharge");
+      setAdjustDays("");
     }
   }
 
@@ -207,6 +226,9 @@ export function PppoeCustomerTransactionsPage() {
     packagePrice > 0 && paidAmount > 0 ? Math.max(1, Math.ceil((paidAmount * periodDays) / packagePrice)) : 0;
   const dueDate = purchasedDays > 0 ? shiftDay(anchorDay, purchasedDays) : null;
   const newExpiry = dueDate ? shiftDay(dueDate, subscriber.billing.graceDays) : null;
+  const adjustDelta = Number.parseInt(adjustDays, 10);
+  const adjustDue = adjustDelta && subscriber.billing.nextDueDate ? shiftDay(subscriber.billing.nextDueDate, adjustDelta) : null;
+  const adjustExpiry = adjustDelta && subscriber.billing.expiry ? shiftDay(subscriber.billing.expiry, adjustDelta) : null;
 
   const ledger = [
     ...subscriber.billing.invoices.map((invoice) => ({
@@ -305,15 +327,62 @@ export function PppoeCustomerTransactionsPage() {
           <Dialog.Content className="dialog-content">
             <div>
               <Dialog.Title className="text-base font-semibold text-foreground">
-                {stkPhase === "idle" ? "Record payment" : "M-Pesa payment"}
+                {stkPhase !== "idle" ? "M-Pesa payment" : payTab === "adjust" ? "Adjust dates" : "Record payment"}
               </Dialog.Title>
               <Dialog.Description className="mt-2 text-sm text-muted-foreground">
-                {stkPhase === "idle"
-                  ? `Extend access for ${subscriber.firstName} ${subscriber.lastName} or send an M-Pesa prompt to their phone.`
-                  : `Live status for ${subscriber.firstName} ${subscriber.lastName} — keep this window open.`}
+                {stkPhase !== "idle"
+                  ? `Live status for ${subscriber.firstName} ${subscriber.lastName} — keep this window open.`
+                  : payTab === "adjust"
+                    ? `Add or remove days on ${subscriber.firstName} ${subscriber.lastName}'s access — no payment is recorded and they get an SMS with the change.`
+                    : `Extend access for ${subscriber.firstName} ${subscriber.lastName} or send an M-Pesa prompt to their phone.`}
               </Dialog.Description>
             </div>
             {stkPhase === "idle" ? (
+              <>
+                <FormPicker
+                  label="Payment action"
+                  value={payTab}
+                  onChange={(id) => {
+                    setPayTab(id as "recharge" | "adjust");
+                    setPayError("");
+                  }}
+                  options={[
+                    { id: "recharge", label: "Recharge" },
+                    { id: "adjust", label: "Adjust dates" },
+                  ]}
+                />
+                {payTab === "adjust" ? (
+                  <form
+                    className="grid gap-3"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void applyAdjust();
+                    }}
+                  >
+                    <FormField id="adjust-days" label="Days to add or remove" hint="Use a negative number to take days away, e.g. -3.">
+                      <input
+                        id="adjust-days"
+                        type="number"
+                        step={1}
+                        className="field"
+                        value={adjustDays}
+                        onChange={(event) => setAdjustDays(event.target.value)}
+                        placeholder="e.g. 5 or -3"
+                      />
+                    </FormField>
+                    {adjustDelta ? (
+                      <p className="text-xs text-muted-foreground">
+                        {adjustDue ? `Due date moves to ${adjustDue}` : "No due date set"}
+                        {adjustExpiry ? ` · access until ${adjustExpiry}` : ""}
+                      </p>
+                    ) : null}
+                    {payError ? <p className="notice" role="alert">{payError}</p> : null}
+                    <div className="flex flex-wrap justify-end gap-2">
+                      <SecondaryButton type="button" onClick={() => changePayOpen(false)}>Cancel</SecondaryButton>
+                      <PrimaryButton type="submit" disabled={!adjustDelta}>Apply adjustment</PrimaryButton>
+                    </div>
+                  </form>
+                ) : (
               <form
                 className="grid gap-3"
                 onSubmit={(event) => {
@@ -344,6 +413,8 @@ export function PppoeCustomerTransactionsPage() {
                   <PrimaryButton type="submit">Record payment</PrimaryButton>
                 </div>
               </form>
+                )}
+              </>
             ) : (
               <>
                 <StkPaymentStatus

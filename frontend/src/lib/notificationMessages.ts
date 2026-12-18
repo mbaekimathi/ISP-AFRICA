@@ -21,6 +21,7 @@ export type IspClientNotificationKey =
   | "paymentReceived"
   | "accountActivated"
   | "accountPaused"
+  | "accessAdjusted"
   | "maintenance";
 
 export type IspHotspotNotificationKey =
@@ -182,6 +183,15 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     channel: "sms",
     placeholders: ["name", "package", "expiry", "ssid", "wifiPassword"],
     defaultMessage: "Welcome {name}. Your {package} account is now active until {expiry}.",
+  },
+  {
+    key: "accessAdjusted",
+    label: "Their access days are adjusted",
+    detail: "Message the PPPoE subscriber when staff add or remove days on their account without a payment.",
+    channel: "sms",
+    placeholders: ["name", "days", "package", "expiry"],
+    defaultMessage:
+      "Hi {name}, your {package} access was adjusted by {days} day(s) — it now runs until {expiry}.",
   },
   {
     key: "accountPaused",

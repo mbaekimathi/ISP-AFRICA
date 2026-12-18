@@ -3010,6 +3010,89 @@ def renew(cursor, client_id, subscriber_id, payload):
     return body
 
 
+def adjust_days(cursor, client_id, subscriber_id, payload):
+    """Shift the paid-through window by whole days — goodwill or a correction,
+    not money: no invoice, no ledger entry, just new dates plus a client SMS."""
+    row = require_owned(cursor, client_id, subscriber_id)
+    if row.get("subscription_id") is None:
+        raise PppoeError(400, "This account has no subscription to adjust — record a payment first.")
+    try:
+        days = int(str(payload.get("days") or "").strip())
+    except (TypeError, ValueError):
+        days = 0
+    if days == 0:
+        raise PppoeError(400, "Enter the days to add (e.g. 5) or remove (e.g. -3).")
+    if abs(days) > 3650:
+        raise PppoeError(400, "Adjust by at most 3650 days at a time.")
+    today = date.today()
+    was_surfing = subscription_can_surf(row, today)
+    due = as_day(row["next_due_date"])
+    expiry = as_day(row["expiry_date"])
+    if due is None and expiry is None:
+        raise PppoeError(400, "This account has no dates to adjust — record a payment first.")
+    new_due = due + timedelta(days=days) if due else None
+    new_expiry = expiry + timedelta(days=days) if expiry else None
+    # Mirror the sweep's transitions so the change applies immediately: a
+    # window pulled back past now expires the account, days pushed forward
+    # revive an expired one, and an unpaid first cycle past its due day is
+    # overdue — the same outcomes reconcile() would write.
+    old_status = row["status"]
+    status = old_status
+    billing = row["billing_status"]
+    if billing == "pending" and new_due and today > new_due:
+        billing = "overdue"
+    if status == "active" and new_expiry and today > new_expiry:
+        status = "expired"
+        if billing != "cancelled":
+            billing = "suspended"
+    elif status == "expired" and not (new_expiry and new_expiry < today):
+        status = "active"
+        if billing == "suspended":
+            billing = "paid"
+    begin(cursor)
+    try:
+        row["status"] = status
+        row["billing_status"] = billing
+        row["next_due_date"] = new_due
+        row["expiry_date"] = new_expiry
+        can_surf = subscription_can_surf(row, today)
+        apply_plan(cursor, row, can_surf)
+        cursor.execute(
+            "UPDATE pppoe_subscriptions SET next_due_date = %s, expiry_date = %s, billing_status = %s WHERE subscriber_id = %s",
+            (
+                new_due.isoformat() if new_due else None,
+                new_expiry.isoformat() if new_expiry else None,
+                billing,
+                subscriber_id,
+            ),
+        )
+        if status != old_status:
+            cursor.execute("UPDATE pppoe_subscribers SET status = %s WHERE id = %s", (status, subscriber_id))
+        direction = "added" if days > 0 else "removed"
+        log_event(
+            cursor,
+            client_id,
+            subscriber_id,
+            client_id,
+            "adjust",
+            f"{abs(days)} day{'s' if abs(days) != 1 else ''} {direction} — access until {new_expiry or 'open'}.",
+        )
+        finish(cursor)
+    except Exception as error:
+        abort(cursor)
+        raise PppoeError(400, "The date adjustment was not saved.") from error
+    try:
+        import pppoe_notify
+
+        pppoe_notify.notify_access_adjusted(cursor, subscriber_id, days)
+    except Exception as error:
+        print(f"event=pppoe-adjust-sms sub={subscriber_id} error={error}", flush=True)
+    body = subscriber_detail(cursor, client_id, subscriber_id)
+    body["coa"] = "unchanged" if was_surfing == can_surf else coa_for(cursor, row, row["pppoe_username"])
+    body["daysAdjusted"] = days
+    return body
+
+
 def activate(cursor, client_id, subscriber_id):
     row = require_owned(cursor, client_id, subscriber_id)
     if as_day(row["next_due_date"]) is None:
@@ -5482,6 +5565,7 @@ def dispatch(cursor, method, path, payload, token, query):
         return remote_access_test(cursor, client_id, subscriber_id), None
     actions = {
         "renew": lambda: renew(cursor, client_id, subscriber_id, payload),
+        "adjust": lambda: adjust_days(cursor, client_id, subscriber_id, payload),
         "suspend": lambda: set_status(cursor, client_id, subscriber_id, "suspended", "suspended", str(payload.get("reason") or "Suspended."), False),
         "reactivate": lambda: reactivate(cursor, client_id, subscriber_id, payload),
         "upgrade": lambda: upgrade(cursor, client_id, subscriber_id, payload),

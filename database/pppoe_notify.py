@@ -14,6 +14,7 @@ NOTIFY_SUBJECTS = {
     "subscriptionExpired": "Subscription expired",
     "stkPushed": "Payment prompt",
     "paymentReceived": "Payment received",
+    "accessAdjusted": "Access adjusted",
     "voucherActivated": "Voucher activated",
     "sessionEnding": "Session ending",
     "sessionExpired": "Session expired",
@@ -318,6 +319,23 @@ def notify_payment_credited(cursor, subscriber_id, amount, was_surfing):
     except Exception:
         extra = {"amount": str(amount or "0.00")}
     return notify_subscriber(cursor, row, "paymentReceived" if was_surfing else "accountActivated", extra)
+
+
+def notify_access_adjusted(cursor, subscriber_id, days):
+    """Staff moved the service window without a payment — tell the client how
+    many days were added or removed and where access now ends."""
+    try:
+        row = _subscriber_billing_row(cursor, subscriber_id)
+    except Exception as error:
+        _lookup_failure(cursor, subscriber_id, "Access adjusted", error)
+        return False
+    if not row:
+        return False
+    try:
+        signed = f"{int(days):+d}"
+    except (TypeError, ValueError):
+        signed = str(days or "0")
+    return notify_subscriber(cursor, row, "accessAdjusted", {"days": signed})
 
 
 def _subscriber_billing_row(cursor, subscriber_id):

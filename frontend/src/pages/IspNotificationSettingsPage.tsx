@@ -64,6 +64,7 @@ const clientDefaults: ClientNotificationSettings = {
   paymentReceived: true,
   accountActivated: true,
   accountPaused: true,
+  accessAdjusted: true,
   maintenance: true,
 };
 
