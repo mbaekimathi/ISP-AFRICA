@@ -1824,10 +1824,10 @@ def suspense_payments(cursor, limit=200):
 
 
 def pending_destination_changes(cursor):
-    """Destination changes inside their cooling-off window — surfaced to the
-    director so a fraudulent change can be spotted before money moves. Full
-    numbers: the director approves payouts, so the destination must be
-    verifiable, not recognisable."""
+    """Destination changes staged before immediate apply shipped — rows left
+    over from the old cooling-off window, surfaced to the director until the
+    settlement tick flushes them. Full numbers: the director approves
+    payouts, so the destination must be verifiable, not recognisable."""
     cursor.execute(
         """
         SELECT client_id, destination_type, destination_value, account_reference,
@@ -2199,10 +2199,10 @@ def _parse_schedule(schedule_text):
 
 
 def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client"):
-    """Owner-only payout settings. Destination changes stage into
-    pending_change with a 24h cooling-off (the settlement tick applies them);
-    timing and mode changes are immediate. Everything is audited and
-    notified — never a silent money-destination edit."""
+    """Owner-only payout settings. Destination changes apply immediately —
+    any previously staged pending_change is cleared so it cannot overwrite
+    the fresh destination. Everything is audited and notified — never a
+    silent money-destination edit."""
     import gateway_notify
 
     cursor.execute(
@@ -2279,35 +2279,25 @@ def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client
 
     outcome = "updated" if changed else "unchanged"
     if destination_change:
-        if not row["destination_value"]:
-            # First destination — no cooling-off needed; nothing to intercept.
-            cursor.execute(
-                """
-                UPDATE isp_payout_settings
-                SET destination_type = %s, destination_value = %s, account_reference = %s
-                WHERE client_id = %s
-                """,
-                (destination["destination_type"], destination["destination_value"],
-                 destination["account_reference"], client_id),
-            )
-            outcome = "destination-set"
-        else:
-            cursor.execute(
-                """
-                UPDATE isp_payout_settings
-                SET pending_change = %s, pending_change_effective_at = NOW() + INTERVAL 24 HOUR
-                WHERE client_id = %s
-                """,
-                (json.dumps(destination), client_id),
-            )
-            outcome = "destination-pending"
+        cursor.execute(
+            """
+            UPDATE isp_payout_settings
+            SET destination_type = %s, destination_value = %s, account_reference = %s,
+                pending_change = NULL, pending_change_effective_at = NULL
+            WHERE client_id = %s
+            """,
+            (destination["destination_type"], destination["destination_value"],
+             destination["account_reference"], client_id),
+        )
+        outcome = "destination-set"
+        if row["destination_value"]:
             gateway_notify.send(
                 cursor,
                 gateway_notify.notice(
                     "company", "destination_change",
-                    "Payout destination change pending",
-                    f"Client {client_id[:8]} queued a new {destination['destination_type']} "
-                    f"destination — applies in 24h unless cancelled.",
+                    "Payout destination changed",
+                    f"Client {client_id[:8]} switched to a new "
+                    f"{destination['destination_type']} destination — it is live now.",
                     client_id=client_id,
                 ),
             )
@@ -2315,15 +2305,14 @@ def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client
                 cursor,
                 gateway_notify.notice(
                     "client", "destination_change",
-                    "Payout destination change pending",
-                    "Your new payout destination applies after the 24-hour review window.",
+                    "Payout destination changed",
+                    "Your new payout destination is live now.",
                     client_id=client_id,
                 ),
             )
         audit(cursor, client_id, "client", actor_id, "destination.change",
               old={"destinationType": row["destination_type"]},
-              new={"destinationType": destination["destination_type"],
-                   "coolingOff": outcome == "destination-pending"})
+              new={"destinationType": destination["destination_type"]})
     return outcome
 
 

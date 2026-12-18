@@ -282,7 +282,8 @@ class MiniCursor:
             for r in d.table("isp_payout_settings"):
                 if r["client_id"] == args[3]:
                     r.update(destination_type=args[0], destination_value=args[1],
-                             account_reference=args[2])
+                             account_reference=args[2], pending_change=None,
+                             pending_change_effective_at=None)
                     self.rowcount = 1
         elif flat.startswith("UPDATE isp_payout_settings SET"):
             columns = [part.split("=")[0].strip() for part in
@@ -611,19 +612,21 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(row["destination_value"], "254700999888")
         self.assertIsNone(row["pending_change"])
 
-    def test_destination_change_stages_with_cooling_off(self):
+    def test_destination_change_applies_immediately(self):
         db = MiniDb()
-        db.insert("isp_payout_settings", **settings_row())
+        db.insert("isp_payout_settings", **settings_row(
+            pending_change='{"destination_type": "till"}',
+            pending_change_effective_at="later"))
         result, error = gateway_api.save_isp_settings(
             db.cursor(), "c1",
             {"destination": {"type": "phone", "value": "0711222333"}}, actor_id="c1")
         self.assertIsNone(error)
-        self.assertEqual(result["outcome"], "destination-pending")
+        self.assertEqual(result["outcome"], "destination-set")
         row = db.table("isp_payout_settings")[0]
-        # Live destination unchanged; the new one is queued.
-        self.assertEqual(row["destination_value"], "254700999888")
-        self.assertIn("254711222333", row["pending_change"])
-        self.assertEqual(row["pending_change_effective_at"], "now+24h")
+        # The new destination is live and any queued change is cleared.
+        self.assertEqual(row["destination_value"], "254711222333")
+        self.assertIsNone(row["pending_change"])
+        self.assertIsNone(row["pending_change_effective_at"])
         # Both audiences were notified.
         audiences = {n["audience"] for n in db.table("gateway_notifications")}
         self.assertEqual(audiences, {"company", "client"})

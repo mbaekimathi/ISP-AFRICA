@@ -398,7 +398,7 @@ def client_restrictions(cursor):
 def save_client_restrictions(cursor, payload, actor_id):
     """Director edit of a pooled client's settlement rules — the same fields
     the owner controls in payment settings. The destination is never touched
-    here; it has its own cooling-off and stays owner-only."""
+    here; it stays owner-only."""
     client_id = str(payload.get("clientId") or "").strip()
     if not client_id:
         return None, "clientId is required."

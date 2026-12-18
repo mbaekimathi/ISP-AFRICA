@@ -130,11 +130,9 @@ export function GatewaySettingsPage() {
         }
         setDestinationValue("");
         setNotice(
-          result.outcome === "destination-pending"
-            ? "Saved — the new payout destination applies after the 24-hour review window."
-            : result.outcome === "destination-set"
-              ? "Saved — the payout destination is set."
-              : "Saved.",
+          result.outcome === "destination-set"
+            ? "Saved — the payout destination is set and live now."
+            : "Saved.",
         );
       })
       .catch((cause: unknown) =>
