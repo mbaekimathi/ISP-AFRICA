@@ -206,7 +206,8 @@ class MiniCursor:
                      "settlement_mode": "immediate", "hold_hours": 24,
                      "destination_type": None, "destination_value": "",
                      "account_reference": "", "min_payout_override": None,
-                     "pending_change": None, "pending_change_effective_at": None})
+                     "pending_change": None, "pending_change_effective_at": None,
+                     "pending_change_token": None, "pending_change_expires_at": None})
             self.rowcount = 1
         elif flat.startswith("SELECT client_id FROM isp_payout_settings"):
             rows = [r for r in d.table("isp_payout_settings") if r["client_id"] == args[0]]
@@ -272,19 +273,34 @@ class MiniCursor:
             d.table("gateway_notifications").append(
                 {"id": args[0], "audience": args[2], "client_id": args[3], "kind": args[4]})
             self.rowcount = 1
+        elif flat.startswith("UPDATE isp_payout_settings SET pending_change = NULL"):
+            for r in d.table("isp_payout_settings"):
+                if r["client_id"] == args[0]:
+                    r.update(pending_change=None, pending_change_token=None,
+                             pending_change_effective_at=None,
+                             pending_change_expires_at=None)
+                    self.rowcount = 1
         elif flat.startswith("UPDATE isp_payout_settings SET pending_change"):
             for r in d.table("isp_payout_settings"):
-                if r["client_id"] == args[1]:
+                if r["client_id"] == args[3]:
                     r["pending_change"] = args[0]
-                    r["pending_change_effective_at"] = "now+24h"
+                    r["pending_change_token"] = args[1]
+                    r["pending_change_effective_at"] = None
+                    r["pending_change_expires_at"] = args[2]
                     self.rowcount = 1
         elif flat.startswith("UPDATE isp_payout_settings SET destination_type"):
             for r in d.table("isp_payout_settings"):
-                if r["client_id"] == args[3]:
+                if r["client_id"] == args[3] and ("pending_change IS NOT NULL" not in flat or r.get("pending_change")):
                     r.update(destination_type=args[0], destination_value=args[1],
                              account_reference=args[2], pending_change=None,
-                             pending_change_effective_at=None)
+                             pending_change_token=None,
+                             pending_change_effective_at=None,
+                             pending_change_expires_at=None)
                     self.rowcount = 1
+        elif "FROM isp_payout_settings WHERE pending_change_token = %s" in flat:
+            rows = [r for r in d.table("isp_payout_settings")
+                    if r.get("pending_change_token") == args[0] and r.get("pending_change")]
+            self._result = [_clone(rows[0])] if rows else []
         elif flat.startswith("UPDATE isp_payout_settings SET"):
             columns = [part.split("=")[0].strip() for part in
                        flat.split("SET", 1)[1].split("WHERE")[0].split(",")]
@@ -342,6 +358,7 @@ def settings_row(cid="c1", **overrides):
            "destination_type": "phone", "destination_value": "254700999888",
            "account_reference": "", "min_payout_override": None,
            "pending_change": None, "pending_change_effective_at": None,
+           "pending_change_token": None, "pending_change_expires_at": None,
            "settle_every_n_tx": None, "settle_schedule": "[]",
            "last_settled_at": None}
     row.update(overrides)
@@ -612,24 +629,72 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual(row["destination_value"], "254700999888")
         self.assertIsNone(row["pending_change"])
 
-    def test_destination_change_applies_immediately(self):
+    def test_destination_change_waits_for_email_approval(self):
         db = MiniDb()
-        db.insert("isp_payout_settings", **settings_row(
-            pending_change='{"destination_type": "till"}',
-            pending_change_effective_at="later"))
-        result, error = gateway_api.save_isp_settings(
-            db.cursor(), "c1",
-            {"destination": {"type": "phone", "value": "0711222333"}}, actor_id="c1")
+        db.insert("isp_payout_settings", **settings_row())
+        sent = []
+        real = gateway_store.send_destination_confirm_email
+        gateway_store.send_destination_confirm_email = lambda *a: sent.append(a) or None
+        try:
+            result, error = gateway_api.save_isp_settings(
+                db.cursor(), "c1",
+                {"destination": {"type": "phone", "value": "0711222333"}},
+                actor_id="c1", public_base="https://isp.example")
+        finally:
+            gateway_store.send_destination_confirm_email = real
         self.assertIsNone(error)
-        self.assertEqual(result["outcome"], "destination-set")
+        self.assertEqual(result["outcome"], "destination-pending")
         row = db.table("isp_payout_settings")[0]
-        # The new destination is live and any queued change is cleared.
-        self.assertEqual(row["destination_value"], "254711222333")
-        self.assertIsNone(row["pending_change"])
+        # Live destination unchanged; the new one waits for the emailed link.
+        self.assertEqual(row["destination_value"], "254700999888")
+        self.assertIn("254711222333", row["pending_change"])
+        self.assertTrue(row["pending_change_token"])
         self.assertIsNone(row["pending_change_effective_at"])
+        self.assertTrue(row["pending_change_expires_at"])
+        # The email carried the confirm link for the raw token.
+        self.assertEqual(len(sent), 1)
+        self.assertIn("/confirm/payout-destination/", sent[0][3])
         # Both audiences were notified.
         audiences = {n["audience"] for n in db.table("gateway_notifications")}
         self.assertEqual(audiences, {"company", "client"})
+
+    def test_destination_confirm_applies_change(self):
+        db = MiniDb()
+        db.insert("isp_payout_settings", **settings_row())
+        sent = []
+        real = gateway_store.send_destination_confirm_email
+        gateway_store.send_destination_confirm_email = lambda *a: sent.append(a) or None
+        try:
+            gateway_api.save_isp_settings(
+                db.cursor(), "c1",
+                {"destination": {"type": "phone", "value": "0711222333"}},
+                actor_id="c1", public_base="https://isp.example")
+        finally:
+            gateway_store.send_destination_confirm_email = real
+        raw_token = sent[0][3].rsplit("/", 1)[-1]
+        summary = gateway_store.destination_change_summary(db.cursor(), raw_token)
+        self.assertEqual(summary["status"], "pending")
+        self.assertEqual(summary["next"]["destination_value"], "254711222333")
+        result, error = gateway_store.confirm_destination_change(db.cursor(), raw_token)
+        self.assertIsNone(error)
+        self.assertTrue(result["ok"])
+        row = db.table("isp_payout_settings")[0]
+        self.assertEqual(row["destination_value"], "254711222333")
+        self.assertIsNone(row["pending_change"])
+        self.assertIsNone(row["pending_change_token"])
+        # The link is single-use.
+        result, error = gateway_store.confirm_destination_change(db.cursor(), raw_token)
+        self.assertIsNone(result)
+        self.assertTrue(error)
+
+    def test_destination_confirm_rejects_unknown_token(self):
+        db = MiniDb()
+        db.insert("isp_payout_settings", **settings_row())
+        self.assertIsNone(
+            gateway_store.destination_change_summary(db.cursor(), "nope"))
+        result, error = gateway_store.confirm_destination_change(db.cursor(), "nope")
+        self.assertIsNone(result)
+        self.assertTrue(error)
 
     def test_invalid_destination_rejected_before_store(self):
         db = MiniDb()

@@ -101,7 +101,8 @@ type SubscriberOption = { id: string; name: string; username: string; packageId:
 type PendingRow = {
   client_id: string;
   pending_change: string;
-  pending_change_effective_at: string;
+  pending_change_effective_at: string | null;
+  pending_change_expires_at: string | null;
   current: { destination_type: string; destination_value: string; account_reference: string };
 };
 
@@ -750,12 +751,12 @@ export function CompanyGatewayPage() {
           <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
             <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-warning-soft/70 text-warning"><Timer className="h-4 w-4" /></span>
             <h2 className="text-sm font-semibold">Pending destination changes</h2>
-            <p className="ml-auto text-xs text-muted-foreground">Apply after the 24-hour cooling-off window</p>
+            <p className="ml-auto text-xs text-muted-foreground">Applied once the owner approves the emailed link</p>
           </header>
           <DataTable
             head={["Client", "Current", "Becomes", "Applies at"]}
             loading={pendingRows === null}
-            empty={(pendingRows ?? []).length === 0 && "No destination changes are cooling off."}
+            empty={(pendingRows ?? []).length === 0 && "No destination changes are waiting for approval."}
           >
             {(pendingRows ?? []).map((row) => (
               <tr key={row.client_id}>
@@ -765,7 +766,12 @@ export function CompanyGatewayPage() {
                   {row.current.account_reference ? ` ref ${row.current.account_reference}` : ""}
                 </td>
                 <td className="px-5 py-3 text-sm font-medium">{pendingChangeText(row.pending_change)}</td>
-                <td className="whitespace-nowrap px-5 py-3 tabular">{row.pending_change_effective_at}</td>
+                <td className="whitespace-nowrap px-5 py-3 tabular">
+                  {row.pending_change_effective_at
+                    || (row.pending_change_expires_at
+                      ? `Email approval · expires ${row.pending_change_expires_at}`
+                      : "Awaiting email approval")}
+                </td>
               </tr>
             ))}
           </DataTable>

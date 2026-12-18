@@ -57,6 +57,7 @@ import { MikrotikLivePage } from "@/pages/MikrotikLivePage";
 import { MikrotikHotspotPage, MikrotikPortPage, MikrotikPppoePage, MikrotikRecoveryPage, MikrotikRouterSetupPage } from "@/pages/MikrotikSetupPages";
 import { MikrotiksPage } from "@/pages/MikrotiksPage";
 import { MikrotikActionConfirmPage } from "@/pages/MikrotikActionConfirmPage";
+import { PayoutDestinationConfirmPage } from "@/pages/PayoutDestinationConfirmPage";
 import { LoginPage } from "@/pages/LoginPage";
 import { OnboardMikrotikPage } from "@/pages/OnboardMikrotikPage";
 import { ReviewsPage } from "@/pages/ReviewsPage";
@@ -149,6 +150,7 @@ export function App() {
           </Route>
           <Route path="/confirm/mikrotik/:token" element={<MikrotikActionConfirmPage />} />
           <Route path="/confirm/billing-reset/:token" element={<BillingResetConfirmPage />} />
+          <Route path="/confirm/payout-destination/:token" element={<PayoutDestinationConfirmPage />} />
           <Route element={<ClientLayout />}>
             <Route path="/dashboard/:code" element={<LegacyDashboardRedirect />} />
             {clientPages}

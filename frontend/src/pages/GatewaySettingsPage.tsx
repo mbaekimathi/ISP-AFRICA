@@ -20,7 +20,19 @@ type PayoutSettings = {
   min_payout_override: string | null;
   pending_change: string | null;
   pending_change_effective_at: string | null;
+  pending_change_expires_at: string | null;
 };
+
+function pendingDestinationLabel(raw: string | null | undefined) {
+  if (!raw) return "";
+  try {
+    const change = JSON.parse(raw) as { destination_type?: string; destination_value?: string; account_reference?: string };
+    const label = `${change.destination_type || "?"} ${change.destination_value || ""}`.trim();
+    return change.account_reference ? `${label} · ref ${change.account_reference}` : label;
+  } catch {
+    return "";
+  }
+}
 
 type GatewayFees = {
   configured: boolean;
@@ -130,9 +142,11 @@ export function GatewaySettingsPage() {
         }
         setDestinationValue("");
         setNotice(
-          result.outcome === "destination-set"
-            ? "Saved — the payout destination is set and live now."
-            : "Saved.",
+          result.outcome === "destination-pending"
+            ? "Saved — check your email to approve the new payout destination."
+            : result.outcome === "destination-set"
+              ? "Saved — the payout destination is set."
+              : "Saved.",
         );
       })
       .catch((cause: unknown) =>
@@ -255,6 +269,12 @@ export function GatewaySettingsPage() {
                       <p className="text-sm text-muted-foreground">
                         Currently sent to {settings.destination_type} {settings.destination_value}
                         {settings.account_reference ? ` · ref ${settings.account_reference}` : ""}.
+                      </p>
+                    ) : null}
+                    {settings?.pending_change ? (
+                      <p className="text-sm text-warning">
+                        Change to {pendingDestinationLabel(settings.pending_change)} waiting for your email approval
+                        {settings.pending_change_expires_at ? ` — link expires ${settings.pending_change_expires_at}` : ""}.
                       </p>
                     ) : null}
                   </div>

@@ -780,9 +780,11 @@ function GatewaySettingsCard({ onModeChange }: { onModeChange?: (mode: GatewayMo
           onModeChange?.(result.settings.gateway_mode);
         }
         setNotice(
-          result.outcome === "destination-set"
-            ? "Saved — the payout destination is set and live now."
-            : "Saved.",
+          result.outcome === "destination-pending"
+            ? "Saved — check your email to approve the new payout destination."
+            : result.outcome === "destination-set"
+              ? "Saved — the payout destination is set."
+              : "Saved.",
         );
       })
       .catch((cause: unknown) =>

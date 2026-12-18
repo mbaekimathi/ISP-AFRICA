@@ -5046,6 +5046,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.public_mikrotik_action(cursor, method, path, payload), None
         if path.startswith("/api/public/billing-reset/"):
             return self.public_billing_reset(cursor, method, path, payload), None
+        if path.startswith("/api/public/destination-change/"):
+            return self.public_destination_change(cursor, method, path, payload), None
         handled = pppoe_store.dispatch(cursor, method, path, payload, token, query)
         if handled is not None:
             return handled
@@ -8322,6 +8324,25 @@ document.getElementById('pay').onclick=async function(){{
             return self.confirm_billing_reset(cursor, row)
         raise ApiError(404, "That confirmation link was not found.")
 
+    def public_destination_change(self, cursor, method, path, payload):
+        parts = [part for part in path.strip("/").split("/") if part]
+        # /api/public/destination-change/{token}[/confirm]
+        if len(parts) < 4 or parts[0] != "api" or parts[1] != "public" or parts[2] != "destination-change":
+            raise ApiError(404, "That confirmation link was not found.")
+        raw_token = parts[3]
+        action_leaf = parts[4] if len(parts) > 4 else ""
+        if method == "GET" and not action_leaf:
+            summary = gateway_store.destination_change_summary(cursor, raw_token)
+            if not summary:
+                raise ApiError(404, "That confirmation link was not found.")
+            return summary
+        if method == "POST" and action_leaf == "confirm":
+            result, error = gateway_store.confirm_destination_change(cursor, raw_token)
+            if error:
+                raise ApiError(400, error)
+            return result
+        raise ApiError(404, "That confirmation link was not found.")
+
     def confirm_billing_reset(self, cursor, row):
         if row["status"] == "confirmed":
             return {
@@ -10967,7 +10988,8 @@ document.getElementById('pay').onclick=async function(){{
             connection.autocommit(False)
             try:
                 result, error = gateway_api.save_isp_settings(
-                    cursor, client_id, payload, actor_id=client_id)
+                    cursor, client_id, payload, actor_id=client_id,
+                    public_base=self.request_public_base(cursor))
                 if error:
                     raise ApiError(400, error)
                 connection.commit()

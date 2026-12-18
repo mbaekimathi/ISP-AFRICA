@@ -687,7 +687,7 @@ def _settlement_fields(payload):
     return fields, None
 
 
-def save_isp_settings(cursor, client_id, payload, actor_id):
+def save_isp_settings(cursor, client_id, payload, actor_id, public_base=""):
     """Owner-only settings write — validated here, staged in the store."""
     fields, error = _settlement_fields(payload)
     if error:
@@ -720,5 +720,9 @@ def save_isp_settings(cursor, client_id, payload, actor_id):
                 return None, "accountReference is required for a paybill destination."
         if fields["destination_type"] == "phone" and fields["account_reference"]:
             return None, "accountReference only applies to paybill destinations."
-    outcome = gateway_store.save_payout_settings(cursor, client_id, fields, actor_id)
+    try:
+        outcome = gateway_store.save_payout_settings(
+            cursor, client_id, fields, actor_id, request_base=public_base)
+    except gateway_store.PayoutSettingsError as error:
+        return None, str(error)
     return {"outcome": outcome, "settings": gateway_store.isp_payout_settings_row(cursor, client_id)}, None

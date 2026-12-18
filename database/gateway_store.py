@@ -35,11 +35,18 @@ import json
 import os
 import secrets
 import uuid
+from datetime import datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 import pymysql
 
 COMPANY_ID = "company"
+
+
+class PayoutSettingsError(Exception):
+    """Raised when a settings write cannot complete — gateway_api turns it
+    into an ApiError; never raise api.ApiError here (api runs as __main__,
+    so a lazily imported api module is a different class identity)."""
 
 # Mirrors database/GATEWAY_ROLLBACK.md — keep both in sync.
 UNDO_STATEMENTS = [
@@ -58,6 +65,8 @@ UNDO_STATEMENTS = [
     "ALTER TABLE isp_payout_settings DROP COLUMN settle_every_n_tx",
     "ALTER TABLE isp_payout_settings DROP COLUMN settle_schedule",
     "ALTER TABLE isp_payout_settings DROP COLUMN last_settled_at",
+    "ALTER TABLE isp_payout_settings DROP COLUMN pending_change_token",
+    "ALTER TABLE isp_payout_settings DROP COLUMN pending_change_expires_at",
     "DROP TABLE IF EXISTS isp_payout_settings",
     "ALTER TABLE company_daraja_settings DROP COLUMN callback_secret_enc",
     "ALTER TABLE company_daraja_settings DROP COLUMN initiator_name",
@@ -134,6 +143,8 @@ def ensure_schema(cursor):
           min_payout_override DECIMAL(12,2) NULL,
           pending_change TEXT NULL,
           pending_change_effective_at DATETIME NULL,
+          pending_change_token VARCHAR(64) NULL,
+          pending_change_expires_at DATETIME NULL,
           updated_by VARCHAR(40) NOT NULL DEFAULT '',
           updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
           KEY idx_payout_company (company_id, gateway_mode)
@@ -145,6 +156,8 @@ def ensure_schema(cursor):
         ("settle_every_n_tx", "settle_every_n_tx INT NULL"),
         ("settle_schedule", "settle_schedule TEXT NULL"),
         ("last_settled_at", "last_settled_at DATETIME NULL"),
+        ("pending_change_token", "pending_change_token VARCHAR(64) NULL"),
+        ("pending_change_expires_at", "pending_change_expires_at DATETIME NULL"),
     ):
         cursor.execute("SHOW COLUMNS FROM isp_payout_settings LIKE %s", (column,))
         if cursor.fetchone() is None:
@@ -1824,14 +1837,15 @@ def suspense_payments(cursor, limit=200):
 
 
 def pending_destination_changes(cursor):
-    """Destination changes staged before immediate apply shipped — rows left
-    over from the old cooling-off window, surfaced to the director until the
-    settlement tick flushes them. Full numbers: the director approves
-    payouts, so the destination must be verifiable, not recognisable."""
+    """Destination changes waiting on the owner's emailed approval (or left
+    over from the old cooling-off window) — surfaced to the director so a
+    fraudulent change can be spotted before money moves. Full numbers: the
+    director approves payouts, so the destination must be verifiable, not
+    recognisable."""
     cursor.execute(
         """
         SELECT client_id, destination_type, destination_value, account_reference,
-               pending_change, pending_change_effective_at
+               pending_change, pending_change_effective_at, pending_change_expires_at
         FROM isp_payout_settings WHERE pending_change IS NOT NULL
         ORDER BY pending_change_effective_at
         """
@@ -2090,7 +2104,7 @@ def isp_gateway_summary(cursor, client_id):
         """
         SELECT gateway_mode, settlement_mode, hold_hours, destination_type,
                destination_value, account_reference, min_payout_override,
-               pending_change, pending_change_effective_at,
+               pending_change, pending_change_effective_at, pending_change_expires_at,
                settle_every_n_tx, settle_schedule, last_settled_at
         FROM isp_payout_settings WHERE client_id = %s
         """,
@@ -2142,6 +2156,7 @@ def isp_gateway_summary(cursor, client_id):
         },
         "pendingChange": destination.get("pending_change"),
         "pendingChangeEffectiveAt": _iso_or_none(destination.get("pending_change_effective_at")),
+        "pendingChangeExpiresAt": _iso_or_none(destination.get("pending_change_expires_at")),
     }
 
 
@@ -2154,7 +2169,7 @@ def isp_payout_settings_row(cursor, client_id):
         """
         SELECT gateway_mode, settlement_mode, hold_hours, destination_type,
                destination_value, account_reference, min_payout_override,
-               pending_change, pending_change_effective_at,
+               pending_change, pending_change_effective_at, pending_change_expires_at,
                settle_every_n_tx, settle_schedule, last_settled_at
         FROM isp_payout_settings WHERE client_id = %s
         """,
@@ -2175,6 +2190,7 @@ def isp_payout_settings_row(cursor, client_id):
             "min_payout_override": None,
             "pending_change": None,
             "pending_change_effective_at": None,
+            "pending_change_expires_at": None,
             "settle_every_n_tx": None,
             "settle_schedule": "[]",
             "last_settled_at": None,
@@ -2185,6 +2201,7 @@ def isp_payout_settings_row(cursor, client_id):
     override = row.get("min_payout_override")
     row["min_payout_override"] = None if override is None else str(override)
     row["pending_change_effective_at"] = _iso_or_none(row.get("pending_change_effective_at"))
+    row["pending_change_expires_at"] = _iso_or_none(row.get("pending_change_expires_at"))
     row["last_settled_at"] = _iso_or_none(row.get("last_settled_at"))
     return row
 
@@ -2198,10 +2215,204 @@ def _parse_schedule(schedule_text):
     return parsed if isinstance(parsed, list) else []
 
 
-def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client"):
-    """Owner-only payout settings. Destination changes apply immediately —
-    any previously staged pending_change is cleared so it cannot overwrite
-    the fresh destination. Everything is audited and notified — never a
+DESTINATION_CONFIRM_MINUTES = 30
+
+
+def _describe_destination(destination):
+    label = f"{destination.get('destination_type') or '?'} {destination.get('destination_value') or ''}".strip()
+    if destination.get("account_reference"):
+        label += f" · ref {destination['account_reference']}"
+    return label
+
+
+def send_destination_confirm_email(cursor, client_id, destination, confirm_url):
+    """Email the account owner the approve-link for a staged destination
+    change. Returns an error string, None when the send succeeded."""
+    import api as api_mod
+
+    cursor.execute(
+        "SELECT first_name, email FROM isp_clients WHERE id = %s", (client_id,))
+    owner = cursor.fetchone() or {}
+    email = str(owner.get("email") or "").strip()
+    if not email or "@" not in email:
+        return "Add an email address on the ISP account before changing the payout destination."
+    mail_mode, mail = api_mod.load_active_email(cursor, client_id)
+    if not mail:
+        return "Save SMTP settings under Account → Communications → Email before changing the payout destination."
+    name = str(owner.get("first_name") or "").strip() or "there"
+    label = _describe_destination(destination)
+    subject = "Confirm your new payout destination"
+    text_body = (
+        f"Hello {name},\n\n"
+        f"A payout destination change was requested on your ISP CENTRIC account.\n\n"
+        f"New destination: {label}\n\n"
+        f"Open this link within {DESTINATION_CONFIRM_MINUTES} minutes to approve it — "
+        f"the change goes live as soon as you confirm:\n{confirm_url}\n\n"
+        "If you did not request this, do not approve — sign in, review your payout "
+        "settings, and contact support."
+    )
+    import html as html_lib
+
+    safe_label = html_lib.escape(label)
+    safe_name = html_lib.escape(name)
+    safe_url = html_lib.escape(confirm_url, quote=True)
+    html_body = f"""<!doctype html>
+<html><body style="font-family:Segoe UI,Arial,sans-serif;line-height:1.5;color:#0f172a">
+  <p>Hello {safe_name},</p>
+  <p>A payout destination change was requested on your ISP CENTRIC account.</p>
+  <p>New destination: <strong>{safe_label}</strong></p>
+  <p>Approve within {DESTINATION_CONFIRM_MINUTES} minutes — the change goes live as soon as you confirm.</p>
+  <p><a href="{safe_url}" style="display:inline-block;padding:12px 18px;background:#1d4ed8;color:#fff;border-radius:10px;text-decoration:none;font-weight:600">
+    Approve new destination
+  </a></p>
+  <p style="font-size:13px;color:#64748b">Or open:<br>{safe_url}</p>
+  <p style="font-size:13px;color:#64748b">If you did not request this, do not approve — sign in, review your payout settings, and contact support.</p>
+</body></html>"""
+    delivered = api_mod.send_email(mail, email, subject, text_body, html_body)
+    api_mod.log_communication_dispatch(
+        cursor, client_id, "email", mail_mode, email, subject, text_body, delivered
+    )
+    if not delivered.get("ok"):
+        return delivered.get("reason") or "The confirmation email could not be sent."
+    return None
+
+
+def _destination_token_hash(raw_token):
+    return hashlib.sha256(str(raw_token or "").encode("utf-8")).hexdigest()
+
+
+def _clear_pending_change(cursor, client_id):
+    cursor.execute(
+        """
+        UPDATE isp_payout_settings
+        SET pending_change = NULL, pending_change_token = NULL,
+            pending_change_effective_at = NULL, pending_change_expires_at = NULL
+        WHERE client_id = %s
+        """,
+        (client_id,),
+    )
+
+
+def destination_change_summary(cursor, raw_token):
+    """Public view of a staged destination change for the emailed confirm
+    page. Expired links are cleared on read so a dead token never lingers."""
+    cursor.execute(
+        """
+        SELECT client_id, destination_type, destination_value, account_reference,
+               pending_change, pending_change_expires_at
+        FROM isp_payout_settings
+        WHERE pending_change_token = %s AND pending_change IS NOT NULL
+        LIMIT 1
+        """,
+        (_destination_token_hash(raw_token),),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None
+    try:
+        change = json.loads(row["pending_change"])
+    except (TypeError, ValueError):
+        change = {}
+    expires_at = row.get("pending_change_expires_at")
+    if expires_at and expires_at < _now():
+        _clear_pending_change(cursor, row["client_id"])
+        return {
+            "status": "expired",
+            "clientId": row["client_id"],
+            "current": _current_destination(row),
+            "next": _pending_destination(change),
+            "expiresAt": _iso_or_none(expires_at),
+        }
+    return {
+        "status": "pending",
+        "clientId": row["client_id"],
+        "current": _current_destination(row),
+        "next": _pending_destination(change),
+        "expiresAt": _iso_or_none(expires_at),
+    }
+
+
+def _current_destination(row):
+    return {
+        "destination_type": row.get("destination_type"),
+        "destination_value": row.get("destination_value"),
+        "account_reference": row.get("account_reference"),
+    }
+
+
+def _pending_destination(change):
+    return {
+        "destination_type": change.get("destination_type"),
+        "destination_value": change.get("destination_value"),
+        "account_reference": change.get("account_reference"),
+    }
+
+
+def _now():
+    return datetime.now()
+
+
+def confirm_destination_change(cursor, raw_token):
+    """Emailed approval landed — the staged destination becomes live now."""
+    import gateway_notify
+
+    summary = destination_change_summary(cursor, raw_token)
+    if not summary:
+        return None, "That confirmation link was not found."
+    if summary["status"] == "expired":
+        return None, "That confirmation link expired — save the destination change again."
+    change = summary["next"]
+    client_id = summary["clientId"]
+    cursor.execute(
+        """
+        UPDATE isp_payout_settings
+        SET destination_type = %s, destination_value = %s, account_reference = %s,
+            pending_change = NULL, pending_change_token = NULL,
+            pending_change_effective_at = NULL, pending_change_expires_at = NULL
+        WHERE client_id = %s AND pending_change IS NOT NULL
+        """,
+        (
+            change.get("destination_type"),
+            str(change.get("destination_value") or "")[:32],
+            str(change.get("account_reference") or "")[:32],
+            client_id,
+        ),
+    )
+    if not cursor.rowcount:
+        return None, "That confirmation link was already used."
+    audit(cursor, client_id, "client", client_id, "destination.applied",
+          old=summary["current"], new=change)
+    gateway_notify.send(
+        cursor,
+        gateway_notify.notice(
+            "company", "destination_change",
+            "Payout destination approved",
+            f"Client {client_id[:8]} approved a new "
+            f"{change.get('destination_type')} destination — it is live now.",
+            client_id=client_id,
+        ),
+    )
+    gateway_notify.send(
+        cursor,
+        gateway_notify.notice(
+            "client", "destination_change",
+            "Payout destination live",
+            "Your new payout destination is live now.",
+            client_id=client_id,
+        ),
+    )
+    return {
+        "ok": True,
+        "message": f"Payouts now go to {_describe_destination(change)}.",
+        "destination": change,
+    }, None
+
+
+def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client", request_base=""):
+    """Owner-only payout settings. Changing the destination stages it into
+    pending_change and emails the account owner an approve-link — the new
+    destination only goes live once that link is confirmed. Timing and mode
+    changes stay immediate. Everything is audited and notified — never a
     silent money-destination edit."""
     import gateway_notify
 
@@ -2279,25 +2490,55 @@ def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client
 
     outcome = "updated" if changed else "unchanged"
     if destination_change:
-        cursor.execute(
-            """
-            UPDATE isp_payout_settings
-            SET destination_type = %s, destination_value = %s, account_reference = %s,
-                pending_change = NULL, pending_change_effective_at = NULL
-            WHERE client_id = %s
-            """,
-            (destination["destination_type"], destination["destination_value"],
-             destination["account_reference"], client_id),
-        )
-        outcome = "destination-set"
-        if row["destination_value"]:
+        if not row["destination_value"]:
+            # First destination — nothing to intercept, set it live directly.
+            cursor.execute(
+                """
+                UPDATE isp_payout_settings
+                SET destination_type = %s, destination_value = %s, account_reference = %s,
+                    pending_change = NULL, pending_change_token = NULL,
+                    pending_change_effective_at = NULL, pending_change_expires_at = NULL
+                WHERE client_id = %s
+                """,
+                (destination["destination_type"], destination["destination_value"],
+                 destination["account_reference"], client_id),
+            )
+            outcome = "destination-set"
+        else:
+            # Existing destination — stage the change and email the owner an
+            # approve-link. pending_change_effective_at stays NULL so the
+            # settlement tick never applies it; only the email confirmation does.
+            base = (request_base or "").strip().rstrip("/") or public_base(cursor)
+            if not base:
+                raise PayoutSettingsError(
+                    "Open the dashboard over the public domain once so the confirmation link can be emailed."
+                )
+            raw_token = secrets.token_urlsafe(32)
+            expires_at = _now() + timedelta(minutes=DESTINATION_CONFIRM_MINUTES)
+            cursor.execute(
+                """
+                UPDATE isp_payout_settings
+                SET pending_change = %s, pending_change_token = %s,
+                    pending_change_effective_at = NULL, pending_change_expires_at = %s
+                WHERE client_id = %s
+                """,
+                (json.dumps(destination), _destination_token_hash(raw_token),
+                 expires_at, client_id),
+            )
+            reason = send_destination_confirm_email(
+                cursor, client_id, destination, f"{base}/confirm/payout-destination/{raw_token}")
+            if reason:
+                _clear_pending_change(cursor, client_id)
+                raise PayoutSettingsError(reason)
+            outcome = "destination-pending"
             gateway_notify.send(
                 cursor,
                 gateway_notify.notice(
                     "company", "destination_change",
-                    "Payout destination changed",
-                    f"Client {client_id[:8]} switched to a new "
-                    f"{destination['destination_type']} destination — it is live now.",
+                    "Payout destination change pending",
+                    f"Client {client_id[:8]} requested a new "
+                    f"{destination['destination_type']} destination — waiting for the "
+                    f"owner's email approval.",
                     client_id=client_id,
                 ),
             )
@@ -2305,14 +2546,16 @@ def save_payout_settings(cursor, client_id, fields, actor_id, actor_kind="client
                 cursor,
                 gateway_notify.notice(
                     "client", "destination_change",
-                    "Payout destination changed",
-                    "Your new payout destination is live now.",
+                    "Payout destination change pending",
+                    "We emailed you a confirmation link — approve it to make the new "
+                    "payout destination live.",
                     client_id=client_id,
                 ),
             )
         audit(cursor, client_id, "client", actor_id, "destination.change",
               old={"destinationType": row["destination_type"]},
-              new={"destinationType": destination["destination_type"]})
+              new={"destinationType": destination["destination_type"],
+                   "emailApproval": outcome == "destination-pending"})
     return outcome
 
 

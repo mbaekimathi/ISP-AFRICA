@@ -32,6 +32,8 @@ ALTER TABLE isp_payout_settings MODIFY COLUMN settlement_mode ENUM('immediate','
 ALTER TABLE isp_payout_settings DROP COLUMN settle_every_n_tx;
 ALTER TABLE isp_payout_settings DROP COLUMN settle_schedule;
 ALTER TABLE isp_payout_settings DROP COLUMN last_settled_at;
+ALTER TABLE isp_payout_settings DROP COLUMN pending_change_token;
+ALTER TABLE isp_payout_settings DROP COLUMN pending_change_expires_at;
 DROP TABLE IF EXISTS isp_payout_settings;
 
 -- Columns added to the existing company_daraja_settings table
