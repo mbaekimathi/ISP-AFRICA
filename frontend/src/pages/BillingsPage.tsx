@@ -603,24 +603,26 @@ export function BillingsPage() {
   const accountClear = report ? Number(report.outstanding) <= 0 : false;
 
   const reportMonths = useMemo(() => {
+    const endKey = range.to ? range.to.slice(0, 7) : localDay().slice(0, 7);
     let startKey = range.from ? range.from.slice(0, 7) : "";
-    let endKey = range.to ? range.to.slice(0, 7) : "";
-    if (!startKey || !endKey) {
+    if (!startKey) {
       const dataKeys = transactions
         .map((item) => monthKey(item.createdAt))
         .filter((key) => /^\d{4}-\d{2}$/.test(key))
         .sort();
-      if (!startKey) startKey = dataKeys[0] ?? "";
-      if (!endKey) endKey = dataKeys[dataKeys.length - 1] ?? "";
+      startKey = dataKeys[0] ?? "";
     }
-    if (!startKey || !endKey) return [];
-    return eachMonth(startKey, endKey);
+    if (!startKey || !/^\d{4}-\d{2}$/.test(endKey)) return [];
+    return eachMonth(startKey, endKey).slice(-6);
   }, [range, transactions]);
 
   const clientReport = useMemo(() => {
+    const visible = new Set(reportMonths);
     const rows = new Map<string, ClientReportRow>();
     for (const item of transactions) {
       if (!isCredit(item)) continue;
+      const key2 = monthKey(item.createdAt);
+      if (!visible.has(key2)) continue;
       const customer = item.customer || paymentMode(item);
       const contact = item.contact || "";
       const key = `${customer}|${contact}`;
@@ -629,7 +631,6 @@ export function BillingsPage() {
         row = { key, customer, contact, cells: new Map(), total: 0 };
         rows.set(key, row);
       }
-      const key2 = monthKey(item.createdAt);
       let cell = row.cells.get(key2);
       if (!cell) {
         cell = { amount: 0, methods: [], count: 0 };
@@ -647,7 +648,7 @@ export function BillingsPage() {
     return Array.from(rows.values()).sort(
       (a, b) => a.customer.localeCompare(b.customer) || a.contact.localeCompare(b.contact),
     );
-  }, [transactions]);
+  }, [transactions, reportMonths]);
 
   const monthTotals = useMemo(() => {
     const totals = new Map<string, number>();
@@ -933,7 +934,7 @@ export function BillingsPage() {
           <div className="min-w-0">
             <h2 className="text-sm font-semibold">Client report by month</h2>
             <p className="text-[11px] text-muted-foreground">
-              Payments collected per client
+              Payments collected per client over the last 6 months
               {report ? ` · ${clientReport.length} client${clientReport.length === 1 ? "" : "s"}` : ""}
             </p>
           </div>
