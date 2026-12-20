@@ -53,6 +53,8 @@ type Transaction = {
   amount: string;
   status: string;
   createdAt: string;
+  coversFrom?: string | null;
+  coversTo?: string | null;
 };
 
 type TransactionReport = {
@@ -209,6 +211,13 @@ function monthLabel(key: string) {
   return parsed.toLocaleDateString("en-KE", { month: "short", year: "numeric" });
 }
 
+function shortDay(value: string) {
+  const day = value.slice(0, 10);
+  const parsed = new Date(`${day}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return day;
+  return parsed.toLocaleDateString("en-KE", { day: "numeric", month: "short", year: "numeric" });
+}
+
 function eachMonth(fromKey: string, toKey: string) {
   const months: string[] = [];
   let [year, month] = fromKey.split("-").map(Number);
@@ -230,6 +239,7 @@ type ClientMonthCell = {
   amount: number;
   methods: string[];
   count: number;
+  items: Transaction[];
 };
 
 type ClientReportRow = {
@@ -624,6 +634,7 @@ export function BillingsPage() {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [resetPanel, setResetPanel] = useState<"all" | "selected" | null>(null);
   const [pendingReset, setPendingReset] = useState<PendingReset | null>(null);
+  const [cellView, setCellView] = useState<{ row: ClientReportRow; month: string } | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [minStk, setMinStk] = useState("0");
@@ -798,7 +809,7 @@ export function BillingsPage() {
       }
       let cell = row.cells.get(key2);
       if (!cell) {
-        cell = { amount: 0, methods: [], count: 0 };
+        cell = { amount: 0, methods: [], count: 0, items: [] };
         row.cells.set(key2, cell);
       }
       const amount = Number(item.amount);
@@ -809,6 +820,7 @@ export function BillingsPage() {
       const method = paymentMode(item);
       if (!cell.methods.includes(method)) cell.methods.push(method);
       cell.count += 1;
+      cell.items.push(item);
     }
     return Array.from(rows.values()).sort(
       (a, b) => a.customer.localeCompare(b.customer) || a.contact.localeCompare(b.contact),
@@ -1216,14 +1228,16 @@ export function BillingsPage() {
             <table className="data-table">
               <thead>
                 <tr>
-                  <th className="sticky left-0 z-10 min-w-44 bg-surface px-5 py-3 font-medium">Client</th>
+                  <th className="sticky left-0 z-10 min-w-32 bg-surface px-2.5 py-3 font-medium sm:min-w-44 sm:px-5">
+                    Client
+                  </th>
                   {reportMonths.map((key) => {
                     const isNow = key === currentMonthKey;
                     return (
                       <th
                         key={key}
                         className={cn(
-                          "whitespace-nowrap px-5 py-3 text-right font-medium",
+                          "whitespace-nowrap px-2.5 py-3 text-right font-medium sm:px-5",
                           isNow && "bg-primary/[0.05]",
                         )}
                       >
@@ -1236,7 +1250,7 @@ export function BillingsPage() {
                       </th>
                     );
                   })}
-                  <th className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right font-medium">
+                  <th className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-2.5 py-3 text-right font-medium sm:px-5">
                     Total
                   </th>
                 </tr>
@@ -1244,12 +1258,12 @@ export function BillingsPage() {
               <tbody>
                 {clientReport.map((row) => (
                   <tr key={row.key}>
-                    <td className="sticky left-0 z-10 max-w-56 bg-surface px-5 py-3">
-                      <p className="truncate font-semibold tracking-tight" title={row.customer}>
+                    <td className="sticky left-0 z-10 max-w-32 bg-surface px-2.5 py-3 sm:max-w-56 sm:px-5">
+                      <p className="truncate text-xs font-semibold tracking-tight sm:text-sm" title={row.customer}>
                         {row.customer}
                       </p>
                       {row.contact ? (
-                        <p className="mt-0.5 truncate text-xs text-muted-foreground" title={row.contact}>
+                        <p className="mt-0.5 truncate text-[10px] text-muted-foreground sm:text-xs" title={row.contact}>
                           {row.contact}
                         </p>
                       ) : null}
@@ -1261,13 +1275,18 @@ export function BillingsPage() {
                         <td
                           key={key}
                           className={cn(
-                            "whitespace-nowrap px-5 py-3 text-right align-top",
+                            "whitespace-nowrap px-2.5 py-3 text-right align-top sm:px-5",
                             isNow && "bg-primary/[0.05]",
                           )}
                         >
                           {cell ? (
-                            <div title={`${cell.count} payment${cell.count === 1 ? "" : "s"}`}>
-                              <p className="font-semibold tabular tracking-tight text-success">
+                            <button
+                              type="button"
+                              className="block w-full cursor-pointer rounded-md text-right transition duration-fast ease-out hover:bg-primary/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              title={`${cell.count} payment${cell.count === 1 ? "" : "s"} — view receipts`}
+                              onClick={() => setCellView({ row, month: key })}
+                            >
+                              <p className="font-semibold tabular tracking-tight text-success underline decoration-success/30 underline-offset-4">
                                 {money(cell.amount)}
                               </p>
                               <p className="mt-1 flex flex-wrap items-center justify-end gap-1">
@@ -1285,14 +1304,14 @@ export function BillingsPage() {
                                   </span>
                                 ) : null}
                               </p>
-                            </div>
+                            </button>
                           ) : (
                             <span className="text-muted-foreground/60">—</span>
                           )}
                         </td>
                       );
                     })}
-                    <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right align-top">
+                    <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-2.5 py-3 text-right align-top sm:px-5">
                       <span className="font-semibold tabular tracking-tight">{money(row.total)}</span>
                     </td>
                   </tr>
@@ -1300,21 +1319,21 @@ export function BillingsPage() {
               </tbody>
               <tfoot>
                 <tr className="border-t-2 border-border">
-                  <td className="sticky left-0 z-10 bg-surface px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                  <td className="sticky left-0 z-10 bg-surface px-2.5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground sm:px-5">
                     Total collected
                   </td>
                   {reportMonths.map((key) => (
                     <td
                       key={key}
                       className={cn(
-                        "whitespace-nowrap px-5 py-3 text-right font-semibold tabular",
+                        "whitespace-nowrap px-2.5 py-3 text-right font-semibold tabular sm:px-5",
                         key === currentMonthKey && "bg-primary/[0.05]",
                       )}
                     >
                       {monthTotals.get(key) ? money(monthTotals.get(key) as number) : "—"}
                     </td>
                   ))}
-                  <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right font-semibold tabular">
+                  <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-2.5 py-3 text-right font-semibold tabular sm:px-5">
                     {money(reportTotal)}
                   </td>
                 </tr>
@@ -1496,6 +1515,86 @@ export function BillingsPage() {
           Outstanding balances stay visible until matching payments clear them on this statement.
         </p>
       ) : null}
+
+      <Dialog.Root open={cellView !== null} onOpenChange={(next) => { if (!next) setCellView(null); }}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content">
+            {cellView ? (
+              <>
+                <div className="flex items-start gap-3.5">
+                  <span
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-success/10 text-success"
+                    aria-hidden="true"
+                  >
+                    <ReceiptText className="h-5 w-5" />
+                  </span>
+                  <div className="min-w-0">
+                    <Dialog.Title className="truncate text-base font-semibold tracking-tight text-foreground">
+                      {cellView.row.customer}
+                    </Dialog.Title>
+                    <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
+                      {monthLabel(cellView.month)}
+                      {(() => {
+                        const span = monthRange(cellView.month);
+                        return span ? ` · ${shortDay(span.from)} → ${shortDay(span.to)}` : "";
+                      })()}
+                      {cellView.row.contact ? ` · ${cellView.row.contact}` : ""}
+                    </Dialog.Description>
+                  </div>
+                </div>
+                <ul className="grid max-h-[46dvh] gap-2 overflow-y-auto">
+                  {(cellView.row.cells.get(cellView.month)?.items ?? []).map((item) => (
+                    <li
+                      key={item.id}
+                      className="grid gap-1.5 rounded-xl border border-border bg-surface px-3.5 py-3"
+                    >
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="min-w-0 truncate font-mono text-xs font-semibold text-foreground">
+                          {item.reference || paymentMode(item)}
+                        </p>
+                        <StatusBadge tone={statusTone(item.status)}>{statusLabel(item.status)}</StatusBadge>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-muted-foreground">
+                        <span>{item.createdAt}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{paymentMode(item)}</span>
+                        {item.detail ? (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="min-w-0 truncate">{item.detail}</span>
+                          </>
+                        ) : null}
+                      </div>
+                      {item.coversFrom && item.coversTo ? (
+                        <p className="flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                          <CalendarRange className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          Covers {shortDay(item.coversFrom)} → {shortDay(item.coversTo)}
+                        </p>
+                      ) : null}
+                      <p className="text-right text-sm font-semibold tabular text-foreground">{money(item.amount)}</p>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex items-center justify-between border-t border-border pt-3 text-sm">
+                  <p className="text-muted-foreground">
+                    {(cellView.row.cells.get(cellView.month)?.count ?? 0)} payment
+                    {(cellView.row.cells.get(cellView.month)?.count ?? 0) === 1 ? "" : "s"}
+                  </p>
+                  <p className="font-semibold tabular text-foreground">
+                    {money(cellView.row.cells.get(cellView.month)?.amount ?? 0)}
+                  </p>
+                </div>
+                <div className="flex items-center justify-end">
+                  <SecondaryButton type="button" onClick={() => setCellView(null)}>
+                    Close
+                  </SecondaryButton>
+                </div>
+              </>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
 
       <Dialog.Root open={settingsOpen} onOpenChange={(next) => { if (!next && !settingsBusy) setSettingsOpen(false); }}>
         <Dialog.Portal>

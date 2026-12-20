@@ -190,6 +190,13 @@ def ensure_schema(cursor):
         )
         """
     )
+    # The access window the money bought (renew anchor -> new due date) so the
+    # billings receipt can answer "what period did this payment cover".
+    for table in ("pppoe_invoices", "pppoe_payments"):
+        for column in ("covers_from", "covers_to"):
+            cursor.execute(f"SHOW COLUMNS FROM {table} LIKE '{column}'")
+            if cursor.fetchone() is None:
+                cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} DATETIME NULL")
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS pppoe_stk_requests (
@@ -717,25 +724,25 @@ def abort(cursor):
     cursor.connection.rollback()
 
 
-def create_invoice(cursor, client_id, subscriber_id, amount, purpose, status, reference=None):
+def create_invoice(cursor, client_id, subscriber_id, amount, purpose, status, reference=None, covers_from=None, covers_to=None):
     invoice_id = str(uuid.uuid4())
     cursor.execute(
         """
-        INSERT INTO pppoe_invoices (id, client_id, subscriber_id, amount, purpose, status, mpesa_reference)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO pppoe_invoices (id, client_id, subscriber_id, amount, purpose, status, mpesa_reference, covers_from, covers_to)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (invoice_id, client_id, subscriber_id, amount, purpose, status, reference),
+        (invoice_id, client_id, subscriber_id, amount, purpose, status, reference, covers_from, covers_to),
     )
     return invoice_id
 
 
-def create_payment(cursor, client_id, subscriber_id, invoice_id, amount, method, reference):
+def create_payment(cursor, client_id, subscriber_id, invoice_id, amount, method, reference, covers_from=None, covers_to=None):
     cursor.execute(
         """
-        INSERT INTO pppoe_payments (id, client_id, subscriber_id, invoice_id, amount, method, mpesa_reference)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO pppoe_payments (id, client_id, subscriber_id, invoice_id, amount, method, mpesa_reference, covers_from, covers_to)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
         """,
-        (str(uuid.uuid4()), client_id, subscriber_id, invoice_id, amount, method, reference or None),
+        (str(uuid.uuid4()), client_id, subscriber_id, invoice_id, amount, method, reference or None, covers_from, covers_to),
     )
 
 
@@ -955,9 +962,15 @@ def register_subscriber(cursor, client_id, payload):
         )
         if net > 0:
             invoice_status = "paid" if Decimal(plan["initialPayment"]) >= net else "pending"
-            invoice_id = create_invoice(cursor, client_id, subscriber_id, format(net, ".2f"), "subscription", invoice_status)
+            invoice_id = create_invoice(
+                cursor, client_id, subscriber_id, format(net, ".2f"), "subscription", invoice_status,
+                covers_from=plan["startDate"], covers_to=plan["nextDueDate"],
+            )
             if Decimal(plan["initialPayment"]) > 0:
-                create_payment(cursor, client_id, subscriber_id, invoice_id, plan["initialPayment"], "manual", payload.get("mpesaReference"))
+                create_payment(
+                    cursor, client_id, subscriber_id, invoice_id, plan["initialPayment"], "manual",
+                    payload.get("mpesaReference"), covers_from=plan["startDate"], covers_to=plan["nextDueDate"],
+                )
         write_radius(
             cursor,
             plan["username"],
@@ -3028,6 +3041,8 @@ def renew(cursor, client_id, subscriber_id, payload):
             "recharge" if unpaid else "renewal",
             "pending" if unpaid else "paid",
             reference,
+            covers_from=anchor,
+            covers_to=due,
         )
         if not unpaid:
             create_payment(
@@ -3038,6 +3053,8 @@ def renew(cursor, client_id, subscriber_id, payload):
                 format(amount, ".2f"),
                 pay_method,
                 reference,
+                covers_from=anchor,
+                covers_to=due,
             )
         if sub_missing:
             cursor.execute(
@@ -4121,6 +4138,7 @@ def list_transactions(cursor, client_id, query):
     cursor.execute(
         f"""
         SELECT p.id, p.amount, p.method, p.mpesa_reference, p.created_at,
+               p.covers_from, p.covers_to,
                s.first_name, s.last_name, s.phone, s.pppoe_username, s.service,
                pkg.name AS package_name,
                (SELECT st.mpesa_code FROM pppoe_stk_requests st
@@ -4172,6 +4190,8 @@ def list_transactions(cursor, client_id, query):
                 "amount": format(Decimal(item["amount"]), ".2f"),
                 "status": "paid",
                 "createdAt": stamp(item["created_at"]),
+                "coversFrom": stamp(item.get("covers_from")),
+                "coversTo": stamp(item.get("covers_to")),
                 **subscriber_fields(item),
             }
         )
@@ -4180,6 +4200,7 @@ def list_transactions(cursor, client_id, query):
     cursor.execute(
         f"""
         SELECT i.id, i.amount, i.purpose, i.status, i.mpesa_reference, i.created_at,
+               i.covers_from, i.covers_to,
                s.first_name, s.last_name, s.phone, s.pppoe_username, s.service,
                pkg.name AS package_name
         FROM pppoe_invoices i
@@ -4205,6 +4226,8 @@ def list_transactions(cursor, client_id, query):
                 "amount": format(Decimal(item["amount"]), ".2f"),
                 "status": item["status"],
                 "createdAt": stamp(item["created_at"]),
+                "coversFrom": stamp(item.get("covers_from")),
+                "coversTo": stamp(item.get("covers_to")),
                 **subscriber_fields(item),
             }
         )
@@ -4249,8 +4272,9 @@ def list_transactions(cursor, client_id, query):
         clause, args = window("h.created_at")
         cursor.execute(
             f"""
-            SELECT h.id, h.amount, h.phone, h.checkout_id, h.mpesa_code, h.mac, h.status, h.devices, h.periods, h.created_at,
+            SELECT h.id, h.amount, h.phone, h.checkout_id, h.mpesa_code, h.mac, h.status, h.devices, h.periods, h.created_at, h.paid_at,
                    d.name AS router_name, pkg.name AS package_name,
+                   pkg.validity_amount, pkg.validity_unit,
                    (SELECT g.mpesa_receipt FROM gateway_payments g
                     WHERE g.checkout_id = h.checkout_id
                       AND g.mpesa_receipt IS NOT NULL AND g.mpesa_receipt <> ''
@@ -4272,6 +4296,23 @@ def list_transactions(cursor, client_id, query):
                 detail_parts.append(f"{item['periods']} periods")
             if item.get("router_name"):
                 detail_parts.append(item["router_name"])
+            # A purchase buys `periods` validity windows starting when the
+            # money landed — fall back to the request time for unpaid rows.
+            covers_from = item.get("paid_at") or item.get("created_at")
+            covers_to = None
+            if covers_from:
+                span = max(1, int(item.get("validity_amount") or 1)) * max(1, int(item.get("periods") or 1))
+                unit = item.get("validity_unit") or "months"
+                if unit == "hours":
+                    covers_to = covers_from + timedelta(hours=span)
+                elif unit == "days":
+                    covers_to = covers_from + timedelta(days=span)
+                elif unit == "weeks":
+                    covers_to = covers_from + timedelta(weeks=span)
+                else:
+                    covers_to = pppoe_service.add_months(
+                        covers_from.date() if isinstance(covers_from, datetime) else covers_from, span
+                    )
             rows.append(
                 {
                     "id": f"hot-{item['id']}",
@@ -4284,6 +4325,8 @@ def list_transactions(cursor, client_id, query):
                     "amount": format(Decimal(item["amount"]), ".2f"),
                     "status": item["status"],
                     "createdAt": stamp(item["created_at"]),
+                    "coversFrom": stamp(covers_from),
+                    "coversTo": stamp(covers_to),
                 }
             )
 
