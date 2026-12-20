@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 import {
+  Activity,
   ArrowLeft,
+  CheckCircle2,
   ExternalLink,
+  Fingerprint,
+  Globe,
+  KeyRound,
   MonitorSmartphone,
   Network,
   Router,
   Timer,
+  User,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -31,20 +37,37 @@ type WifiDetails = {
 
 type SavedAccess = {
   password: string;
+  username?: string;
+};
+
+type RemoteAccessTest = {
+  accessible: boolean;
+  label: string;
+  pppActive?: boolean;
+  pingOk?: boolean;
+  webOk?: boolean;
+  brand?: string;
+  brandLabel?: string;
+  loginKind?: string;
+  title?: string;
+  loginHint?: string;
 };
 
 function savedAccessKey(subscriberId: string) {
   return `isp.remote-access.${subscriberId}`;
 }
 
-function loadSavedPassword(subscriberId: string): string {
+function loadSavedAccess(subscriberId: string): SavedAccess {
   try {
     const raw = window.localStorage.getItem(savedAccessKey(subscriberId));
-    if (!raw) return "";
-    const saved = JSON.parse(raw) as SavedAccess & { password?: string };
-    return typeof saved.password === "string" ? saved.password : "";
+    if (!raw) return { password: "" };
+    const saved = JSON.parse(raw) as SavedAccess;
+    return {
+      password: typeof saved.password === "string" ? saved.password : "",
+      username: typeof saved.username === "string" ? saved.username : "",
+    };
   } catch {
-    return "";
+    return { password: "" };
   }
 }
 
@@ -62,23 +85,24 @@ function accessTone(status: RemoteAccessStatus | null): StatusTone {
   return "neutral";
 }
 
-function tunnelTone(status: string): StatusTone {
-  if (status === "up") return "online";
-  if (status === "down") return "offline";
-  return "due";
-}
-
-function tunnelLabel(status: string) {
-  if (status === "up") return "Tunnel up";
-  if (status === "down") return "Tunnel down";
-  return "Tunnel unknown";
-}
-
 function expiresLabel(expiresAt: number) {
   const seconds = Math.max(0, expiresAt - Math.floor(Date.now() / 1000));
   if (seconds < 60) return `${seconds}s left`;
   const minutes = Math.ceil(seconds / 60);
   return `${minutes}m left`;
+}
+
+function loginKindLabel(kind: string | undefined) {
+  if (kind === "basic") return "Browser login prompt";
+  if (kind === "form") return "Router sign-in page";
+  if (kind === "unknown") return "Detected";
+  return "Not detected yet";
+}
+
+function loginKindTone(kind: string | undefined): StatusTone {
+  if (kind === "basic" || kind === "form") return "online";
+  if (kind === "unknown") return "due";
+  return "neutral";
 }
 
 function StatTile({
@@ -90,7 +114,7 @@ function StatTile({
 }: {
   label: string;
   value: ReactNode;
-  hint?: ReactNode;
+  hint?: string;
   tone?: string;
   icon: ReactNode;
 }) {
@@ -119,6 +143,19 @@ function InfoRow({ label, mono, children }: { label: string; mono?: boolean; chi
   );
 }
 
+function CheckRow({ ok, label, detail }: { ok: boolean | null; label: string; detail: string }) {
+  const tone = ok === null ? "text-muted-foreground" : ok ? "text-success" : "text-destructive";
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-border/60 py-2 last:border-b-0">
+      <span className="flex items-center gap-2 text-sm text-muted-foreground">
+        <CheckCircle2 className={cn("h-4 w-4 shrink-0", tone)} aria-hidden="true" />
+        {label}
+      </span>
+      <span className={cn("text-sm font-medium", tone)}>{detail}</span>
+    </div>
+  );
+}
+
 export function PppoeRemoteAccessPage() {
   const { subscriberId = "" } = useParams();
   const { user } = useAuth();
@@ -126,6 +163,7 @@ export function PppoeRemoteAccessPage() {
   const [access, setAccess] = useState<RemoteAccessStatus | null>(null);
   const [message, setMessage] = useState("");
   const [password, setPassword] = useState("");
+  const [routerUser, setRouterUser] = useState("");
   const [busy, setBusy] = useState(false);
   const [opened, setOpened] = useState(false);
   const [session, setSession] = useState<RemoteAccessSession | null>(null);
@@ -133,6 +171,9 @@ export function PppoeRemoteAccessPage() {
   const [wifiBusy, setWifiBusy] = useState(false);
   const [wifi, setWifi] = useState<WifiDetails | null>(null);
   const [wifiError, setWifiError] = useState("");
+  const [testBusy, setTestBusy] = useState(false);
+  const [test, setTest] = useState<RemoteAccessTest | null>(null);
+  const [testError, setTestError] = useState("");
 
   usePageMeta("Remote access — ISP CENTRIC", "Open the client's router page remotely.");
 
@@ -150,7 +191,9 @@ export function PppoeRemoteAccessPage() {
     apiRequest<{ subscriber: Subscriber }>(`/api/pppoe/subscribers/${subscriberId}`)
       .then((body) => {
         setSubscriber(body.subscriber);
-        setPassword(loadSavedPassword(subscriberId));
+        const saved = loadSavedAccess(subscriberId);
+        setPassword(saved.password);
+        setRouterUser(saved.username || body.subscriber.remoteAccess?.cpeUser || "");
         setMessage("");
         if (body.subscriber.remoteAccess) setAccess(body.subscriber.remoteAccess);
       })
@@ -165,6 +208,17 @@ export function PppoeRemoteAccessPage() {
     return () => window.clearInterval(timer);
   }, [refreshStatus]);
 
+  function rememberAccess() {
+    try {
+      window.localStorage.setItem(
+        savedAccessKey(subscriberId),
+        JSON.stringify({ password, username: routerUser.trim() } satisfies SavedAccess),
+      );
+    } catch {
+      // Storage unavailable — connecting still works.
+    }
+  }
+
   async function connect(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
@@ -178,21 +232,14 @@ export function PppoeRemoteAccessPage() {
       return;
     }
 
-    if (password.trim()) {
-      try {
-        window.localStorage.setItem(savedAccessKey(subscriberId), JSON.stringify({ password } satisfies SavedAccess));
-      } catch {
-        // Storage unavailable — connecting still works.
-      }
-    }
-
+    rememberAccess();
     setBusy(true);
     try {
       const body = await apiRequest<{ remoteAccess: RemoteAccessSession }>(
         `/api/pppoe/subscribers/${subscriberId}/remote-access`,
         {
           method: "POST",
-          body: JSON.stringify({ password, username: cpeUser }),
+          body: JSON.stringify({ password, username: routerUser.trim() }),
         },
       );
       setSession(body.remoteAccess);
@@ -211,6 +258,23 @@ export function PppoeRemoteAccessPage() {
     }
   }
 
+  async function runTest() {
+    setTestError("");
+    setTest(null);
+    setTestBusy(true);
+    try {
+      const body = await apiRequest<{ test: RemoteAccessTest }>(
+        `/api/pppoe/subscribers/${subscriberId}/remote-access-test`,
+        { method: "POST", body: JSON.stringify({}) },
+      );
+      setTest(body.test);
+    } catch (err: unknown) {
+      setTestError(err instanceof Error ? err.message : "The router could not be checked.");
+    } finally {
+      setTestBusy(false);
+    }
+  }
+
   async function fetchWifi() {
     setWifiError("");
     setWifi(null);
@@ -222,21 +286,14 @@ export function PppoeRemoteAccessPage() {
       return;
     }
 
-    if (password.trim()) {
-      try {
-        window.localStorage.setItem(savedAccessKey(subscriberId), JSON.stringify({ password } satisfies SavedAccess));
-      } catch {
-        // Storage unavailable — fetching still works.
-      }
-    }
-
+    rememberAccess();
     setWifiBusy(true);
     try {
       const body = await apiRequest<{ wifiDetails: WifiDetails }>(
         `/api/pppoe/subscribers/${subscriberId}/wifi-details`,
         {
           method: "POST",
-          body: JSON.stringify({ password, username: cpeUser }),
+          body: JSON.stringify({ password, username: routerUser.trim() }),
         },
       );
       setWifi(body.wifiDetails);
@@ -258,12 +315,15 @@ export function PppoeRemoteAccessPage() {
   const online = (access?.connection || subscriber.connection) === "online";
   const host = routerHost(subscriber, access);
   const target = host ? `http://${host}` : "";
-  const cpeUser = (access?.cpeUser || FALLBACK_USER).trim() || FALLBACK_USER;
   const canOpen = Boolean(host && access?.tunnelStatus === "up");
   const tunnel = access?.tunnelStatus || "unknown";
   const connection = access?.connection || subscriber.connection;
   const connectionDot = online ? "bg-success" : connection === "offline" ? "bg-destructive" : "bg-warning";
   const sessionInfo = access?.session || session;
+  const detected = sessionInfo?.brandLabel || test?.brandLabel || "";
+  const loginKind = sessionInfo?.loginKind || test?.loginKind || "";
+  const pageTitle = sessionInfo?.title || test?.title || "";
+  const loginHint = sessionInfo?.loginHint || test?.loginHint || "";
 
   return (
     <div className="page-shell py-6 sm:py-8">
@@ -292,6 +352,7 @@ export function PppoeRemoteAccessPage() {
                 </h1>
                 <StatusBadge tone={online ? "online" : "offline"}>{online ? "Online" : "Offline"}</StatusBadge>
                 <StatusBadge tone={accessTone(access)}>{access?.label || "Checking…"}</StatusBadge>
+                {detected ? <StatusBadge tone="online">{detected}</StatusBadge> : null}
               </div>
               <p className="mt-1.5 truncate text-sm text-primary-foreground/80">
                 {subscriber.phone || "—"}
@@ -321,9 +382,9 @@ export function PppoeRemoteAccessPage() {
           icon={<Network className="h-3.5 w-3.5" />}
         />
         <StatTile
-          label="Router IP"
-          value={<span className="font-mono">{access?.cpeIp || host || "—"}</span>}
-          hint="Target host"
+          label="Router"
+          value={detected || <span className="font-mono">{access?.cpeIp || host || "—"}</span>}
+          hint={detected ? `${access?.cpeIp || host} · ${loginKindLabel(loginKind)}` : "Brand not detected yet"}
           icon={<Router className="h-3.5 w-3.5" />}
         />
         <StatTile
@@ -334,26 +395,108 @@ export function PppoeRemoteAccessPage() {
         />
       </div>
 
-      <div className="mt-4 grid min-w-0 gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
-        <section className="card overflow-hidden">
-          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
-            <h2 className="text-sm font-semibold">Tunnel status</h2>
-            <StatusBadge tone={tunnelTone(tunnel)}>{tunnelLabel(tunnel)}</StatusBadge>
-          </header>
-          <dl className="px-4 py-1.5 sm:px-5">
-            <InfoRow label="MikroTik">{access?.routerName || subscriber.routerName || "—"}</InfoRow>
-            <InfoRow label="Management tunnel" mono>{access?.tunnelIp || "—"}</InfoRow>
-            <InfoRow label="Client router IP" mono>{access?.cpeIp || host || "—"}</InfoRow>
-            <InfoRow label="Remote access">{access?.label || "—"}</InfoRow>
-            {access?.session ? (
-              <InfoRow label="Open session">
-                {access.session.mode || "proxy"} · {expiresLabel(access.session.expiresAt)}
-              </InfoRow>
-            ) : null}
-          </dl>
-        </section>
+      <div className="mt-4 grid min-w-0 gap-4 xl:grid-cols-[minmax(0,5fr)_minmax(0,7fr)]">
+        <div className="grid min-w-0 gap-4 self-start">
+          <section className="card overflow-hidden">
+            <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-5">
+              <div className="flex items-center gap-3">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+                  <Fingerprint className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-sm font-semibold">Router identity</h2>
+                  <p className="truncate text-xs text-muted-foreground">Detected through the management tunnel</p>
+                </div>
+              </div>
+              <StatusBadge tone={loginKindTone(loginKind)}>{loginKindLabel(loginKind)}</StatusBadge>
+            </header>
+            <div className="flex items-center gap-3.5 px-4 py-4 sm:px-5">
+              <span
+                className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-surface-muted text-foreground ring-1 ring-border"
+                aria-hidden="true"
+              >
+                <Router className="h-6 w-6" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-base font-semibold text-foreground">{detected || "Router not identified yet"}</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {pageTitle ? `${pageTitle} · ` : ""}
+                  {access?.cpeIp || host ? `http://${access?.cpeIp || host}` : "No router address"}
+                </p>
+              </div>
+            </div>
+            <dl className="border-t border-border px-4 py-1.5 sm:px-5">
+              <InfoRow label="MikroTik">{access?.routerName || subscriber.routerName || "—"}</InfoRow>
+              <InfoRow label="Management tunnel" mono>{access?.tunnelIp || "—"}</InfoRow>
+              <InfoRow label="Client router IP" mono>{access?.cpeIp || host || "—"}</InfoRow>
+              <InfoRow label="Remote access">{access?.label || "—"}</InfoRow>
+              {access?.session ? (
+                <InfoRow label="Open session">
+                  {access.session.mode || "proxy"} · {expiresLabel(access.session.expiresAt)}
+                </InfoRow>
+              ) : null}
+            </dl>
+            <div className="border-t border-border px-4 py-3 sm:px-5">
+              <SecondaryButton type="button" className="w-full" disabled={!canOpen || testBusy} onClick={runTest}>
+                <Activity className="h-4 w-4" aria-hidden="true" />
+                {testBusy ? "Checking router…" : "Run diagnostics"}
+              </SecondaryButton>
+              {testError ? (
+                <p className="mt-2.5 text-sm font-medium text-destructive" role="alert">
+                  {testError}
+                </p>
+              ) : null}
+              {test ? (
+                <div className="mt-3 rounded-xl border border-border bg-muted/40 p-3.5">
+                  <p className="text-sm font-semibold text-foreground">{test.label}</p>
+                  <div className="mt-1.5">
+                    <CheckRow ok={test.pppActive ?? null} label="PPPoE session live" detail={test.pppActive ? "Yes" : "No"} />
+                    <CheckRow ok={test.pingOk ?? null} label="Router answers ping" detail={test.pingOk ? "Yes" : "No"} />
+                    <CheckRow ok={test.webOk ?? null} label="Web UI answers" detail={test.webOk ? "Yes" : "No"} />
+                  </div>
+                  {test.brandLabel ? (
+                    <p className="mt-2 flex items-center gap-2 text-sm text-muted-foreground">
+                      <Fingerprint className="h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
+                      Detected <span className="font-semibold text-foreground">{test.brandLabel}</span>
+                      {test.title ? <span className="truncate opacity-70">— {test.title}</span> : null}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </section>
 
-        <section className="card overflow-hidden">
+          <section className="card overflow-hidden">
+            <header className="flex items-center gap-3 border-b border-border px-4 py-3 sm:px-5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
+                <Globe className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold">How sign-in works</h2>
+                <p className="truncate text-xs text-muted-foreground">Same flow for every router brand</p>
+              </div>
+            </header>
+            <ul className="grid gap-2.5 px-4 py-4 text-sm text-muted-foreground sm:px-5">
+              <li className="flex gap-2.5">
+                <KeyRound className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                Whatever you type into the router's own sign-in is what reaches it — the saved password is only an
+                automatic fallback when the router itself asks for it.
+              </li>
+              <li className="flex gap-2.5">
+                <Fingerprint className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                The router brand and login style are detected automatically when the session opens — use
+                &ldquo;Run diagnostics&rdquo; to check it first.
+              </li>
+              <li className="flex gap-2.5">
+                <Timer className="mt-0.5 h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+                Sessions close automatically after idle use — reopen from here anytime. Surfing clients and live
+                MikroTik settings are never touched.
+              </li>
+            </ul>
+          </section>
+        </div>
+
+        <section className="card self-start overflow-hidden">
           <header className="flex items-center gap-3 border-b border-border px-4 py-3 sm:px-5">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
               <MonitorSmartphone className="h-4 w-4" />
@@ -364,11 +507,6 @@ export function PppoeRemoteAccessPage() {
             </div>
           </header>
           <div className="grid gap-4 p-4 sm:p-5">
-            <p className="text-sm text-muted-foreground">
-              Opens this client's router page through the management tunnel. Enter the router admin password — the
-              tunnel, address and web port are checked automatically. Your browser never talks to the private PPPoE
-              address — surfing clients and live MikroTik settings stay untouched.
-            </p>
             {access?.state === "tunnel-down" || access?.state === "no-tunnel" ? (
               <p className="notice">The management tunnel is not up — remote access cannot reach this client's router yet.</p>
             ) : null}
@@ -378,34 +516,49 @@ export function PppoeRemoteAccessPage() {
             {!host ? (
               <p className="notice">No router address is available for this client yet.</p>
             ) : (
-              <p className="flex flex-wrap items-center gap-x-2 gap-y-1.5 text-sm text-muted-foreground">
-                Target
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-border bg-muted/40 px-3.5 py-3">
+                <span className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Target</span>
                 <code className="rounded-md bg-surface-muted px-1.5 py-0.5 font-mono text-xs font-semibold text-foreground">
                   {target}
                 </code>
-                <span className="opacity-50">·</span>
-                user
-                <code className="rounded-md bg-surface-muted px-1.5 py-0.5 font-mono text-xs font-semibold text-foreground">
-                  {cpeUser}
-                </code>
-              </p>
+                {detected ? <StatusBadge tone="online">{detected}</StatusBadge> : null}
+              </div>
             )}
             <form className="grid gap-4" onSubmit={connect}>
-              <FormField
-                id="remote-password"
-                label="Router password"
-                hint="The router admin password — the web port is detected automatically. Leave blank to use the account's saved router login. Anything typed is remembered on this device."
-              >
-                <input
+              <div className="grid gap-4 sm:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+                <FormField id="remote-user" label="Router user" hint="Only asked on some routers — Tenda pages ignore it.">
+                  <div className="relative">
+                    <User className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <input
+                      id="remote-user"
+                      type="text"
+                      className="field pl-9"
+                      value={routerUser}
+                      placeholder={access?.cpeUser || FALLBACK_USER}
+                      onChange={(event) => setRouterUser(event.target.value)}
+                      autoComplete="off"
+                    />
+                  </div>
+                </FormField>
+                <FormField
                   id="remote-password"
-                  type="password"
-                  className="field"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
-                  autoComplete="new-password"
-                  autoFocus
-                />
-              </FormField>
+                  label="Router password"
+                  hint="The router admin password — leave blank to use the account's saved router login. Anything typed is remembered on this device."
+                >
+                  <div className="relative">
+                    <KeyRound className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" aria-hidden="true" />
+                    <input
+                      id="remote-password"
+                      type="password"
+                      className="field pl-9"
+                      value={password}
+                      onChange={(event) => setPassword(event.target.value)}
+                      autoComplete="new-password"
+                    />
+                  </div>
+                </FormField>
+              </div>
+              {loginHint ? <p className="notice notice-info">{loginHint}</p> : null}
               {error ? (
                 <p className="text-sm font-medium text-destructive" role="alert">
                   {error}
@@ -427,11 +580,36 @@ export function PppoeRemoteAccessPage() {
                     onClick={() => window.open(access.session!.url, "_blank", "noopener,noreferrer")}
                   >
                     <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                    Reopen session ({expiresLabel(access.session.expiresAt)})
+                    Reopen ({expiresLabel(access.session.expiresAt)})
                   </SecondaryButton>
                 ) : null}
               </div>
             </form>
+
+            {sessionInfo ? (
+              <div className="rounded-xl border border-border bg-muted/40 p-4">
+                <p className="flex items-center gap-2 text-sm font-semibold text-foreground">
+                  <Timer className="h-4 w-4 text-primary" aria-hidden="true" />
+                  Session open{sessionInfo.brandLabel ? ` — ${sessionInfo.brandLabel}` : ""}
+                </p>
+                <dl className="mt-2 grid gap-1.5 text-sm">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="shrink-0 text-muted-foreground">Expires</dt>
+                    <dd className="font-medium text-foreground">{expiresLabel(sessionInfo.expiresAt)}</dd>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-3">
+                    <dt className="shrink-0 text-muted-foreground">Mode</dt>
+                    <dd className="font-medium text-foreground">{sessionInfo.mode || "proxy"}</dd>
+                  </div>
+                  {sessionInfo.loginKind ? (
+                    <div className="flex items-baseline justify-between gap-3">
+                      <dt className="shrink-0 text-muted-foreground">Login style</dt>
+                      <dd className="font-medium text-foreground">{loginKindLabel(sessionInfo.loginKind)}</dd>
+                    </div>
+                  ) : null}
+                </dl>
+              </div>
+            ) : null}
 
             {wifiError ? (
               <p className="text-sm font-medium text-destructive" role="alert">

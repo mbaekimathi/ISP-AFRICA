@@ -16,6 +16,10 @@ export const buttonVariants = {
     "text-muted-foreground hover:bg-surface-muted hover:text-foreground active:bg-muted",
   destructive:
     "bg-destructive text-destructive-foreground shadow-sm ring-1 ring-inset ring-destructive-foreground/15 hover:bg-destructive/90",
+  success:
+    "bg-success text-success-foreground shadow-sm ring-1 ring-inset ring-success-foreground/15 hover:bg-success/90",
+  warning:
+    "bg-warning text-warning-foreground shadow-sm ring-1 ring-inset ring-warning-foreground/15 hover:bg-warning/90",
   link: "min-h-0 rounded-md px-0 text-primary underline-offset-4 shadow-none hover:underline active:scale-100",
 } as const;
 
@@ -77,6 +81,18 @@ export const GhostButton = forwardRef<HTMLButtonElement | HTMLAnchorElement, But
 export const DestructiveButton = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonProps>(
   function DestructiveButton(props, ref) {
     return renderButton(cn(buttonBase, buttonVariants.destructive), props, ref);
+  },
+);
+
+export const SuccessButton = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonProps>(
+  function SuccessButton(props, ref) {
+    return renderButton(cn(buttonBase, buttonVariants.success), props, ref);
+  },
+);
+
+export const WarningButton = forwardRef<HTMLButtonElement | HTMLAnchorElement, ButtonProps>(
+  function WarningButton(props, ref) {
+    return renderButton(cn(buttonBase, buttonVariants.warning), props, ref);
   },
 );
 

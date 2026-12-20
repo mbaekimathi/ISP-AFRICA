@@ -76,6 +76,28 @@ class RecordingCpe(http.server.BaseHTTPRequestHandler):
         return None
 
 
+class TendaCpe(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/":
+            self.send_response(302)
+            self.send_header("Location", "/login.html")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = (
+            b'<html><head><title>Tenda</title></head><body>'
+            b'<input type="password" id="login-password"></body></html>'
+        )
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        return None
+
+
 def plant_session(port):
     now = time.time()
     remote_access._SESSIONS["tok"] = {
@@ -387,6 +409,25 @@ class RemoteAccessTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+    def test_identify_cpe_fingerprints_brand_and_form_login(self):
+        server, port = self._run_cpe(TendaCpe)
+        try:
+            ident = remote_access.identify_cpe("10.10.0.9", 80, "127.0.0.1", port)
+            self.assertEqual(ident["brand"], "tenda")
+            self.assertEqual(ident["brandLabel"], "Tenda")
+            self.assertEqual(ident["loginKind"], "form")
+            self.assertEqual(ident["title"], "Tenda")
+            self.assertIn("Tenda", remote_access.login_hint(ident))
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_identify_cpe_returns_empty_on_dead_host(self):
+        # Nothing listens on this port — detection is best-effort, no raise.
+        ident = remote_access.identify_cpe("10.10.0.9", 80, "127.0.0.1", 9, timeout=1)
+        self.assertEqual(ident["brand"], "")
 
 
 if __name__ == "__main__":

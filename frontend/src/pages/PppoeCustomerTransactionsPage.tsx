@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, CalendarClock, Wallet } from "lucide-react";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { DestructiveButton, PrimaryButton, SecondaryButton, SuccessButton, WarningButton } from "@/components/ui/Buttons";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { FormField, FormPicker } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
@@ -42,6 +42,7 @@ export function PppoeCustomerTransactionsPage() {
   const [startDate, setStartDate] = useState("");
   const [payOpen, setPayOpen] = useState(search.get("pay") === "1");
   const [payTab, setPayTab] = useState<"recharge" | "adjust">("recharge");
+  const [payMethod, setPayMethod] = useState<"cash" | "mpesa" | "unpaid">("cash");
   const [adjustDays, setAdjustDays] = useState("");
   const [payError, setPayError] = useState("");
   const [stkPhase, setStkPhase] = useState<StkPhase | "idle">("idle");
@@ -195,6 +196,7 @@ export function PppoeCustomerTransactionsPage() {
       setStkNote("");
       setPayError("");
       setPayTab("recharge");
+      setPayMethod("cash");
       setAdjustDays("");
     }
   }
@@ -235,6 +237,7 @@ export function PppoeCustomerTransactionsPage() {
       id: `inv-${invoice.id}`,
       createdAt: invoice.createdAt,
       label: invoice.purpose ? invoice.purpose.charAt(0).toUpperCase() + invoice.purpose.slice(1) : "Invoice",
+      labelClass: invoice.status === "pending" ? "text-destructive" : "",
       amount: `KSh ${invoice.amount}`,
       badge: <StatusBadge tone={invoiceTone(invoice.status)}>{invoice.status}</StatusBadge>,
       payment: false,
@@ -244,6 +247,7 @@ export function PppoeCustomerTransactionsPage() {
       id: `pay-${payment.id}`,
       createdAt: payment.createdAt,
       label: `Payment · ${payment.method}`,
+      labelClass: payment.method === "mpesa" || payment.method === "stk" ? "text-success" : "text-warning",
       amount: `KSh ${payment.amount}`,
       badge: null,
       payment: true,
@@ -303,7 +307,7 @@ export function PppoeCustomerTransactionsPage() {
             {ledger.map((entry) => (
               <li key={entry.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-2">
                 <span>
-                  <span className="block font-medium">{entry.label}</span>
+                  <span className={`block font-medium ${entry.labelClass}`}>{entry.label}</span>
                   <span className="block text-xs text-muted-foreground">
                     {entry.createdAt}
                     {entry.reference ? ` · Ref ${entry.reference}` : ""}
@@ -334,7 +338,7 @@ export function PppoeCustomerTransactionsPage() {
                   ? `Live status for ${subscriber.firstName} ${subscriber.lastName} — keep this window open.`
                   : payTab === "adjust"
                     ? `Add or remove days on ${subscriber.firstName} ${subscriber.lastName}'s access — no payment is recorded and they get an SMS with the change.`
-                    : `Extend access for ${subscriber.firstName} ${subscriber.lastName} or send an M-Pesa prompt to their phone.`}
+                    : `Extend access for ${subscriber.firstName} ${subscriber.lastName} — record a cash or M-Pesa payment, send an STK prompt, or recharge without payment.`}
               </Dialog.Description>
             </div>
             {stkPhase === "idle" ? (
@@ -387,9 +391,27 @@ export function PppoeCustomerTransactionsPage() {
                 className="grid gap-3"
                 onSubmit={(event) => {
                   event.preventDefault();
-                  void post("renew", { amount, mpesaReference: reference, ...(!paidUp && startDate ? { startDate } : {}) }).then(() => changePayOpen(false));
+                  void post("renew", {
+                    amount,
+                    method: payMethod,
+                    mpesaReference: reference,
+                    ...(!paidUp && startDate ? { startDate } : {}),
+                  }).then(() => changePayOpen(false));
                 }}
               >
+                <FormPicker
+                  label="Payment method"
+                  value={payMethod}
+                  onChange={(id) => {
+                    setPayMethod(id as "cash" | "mpesa" | "unpaid");
+                    setPayError("");
+                  }}
+                  options={[
+                    { id: "cash", label: "Cash", tone: "warning" },
+                    { id: "mpesa", label: "M-Pesa", tone: "success" },
+                    { id: "unpaid", label: "Not paid", tone: "danger" },
+                  ]}
+                />
                 {paidUp ? null : (
                   <FormField id="payment-start" label="Start date">
                     <input id="payment-start" type="date" className="field" value={startDate} onChange={(event) => setStartDate(event.target.value)} />
@@ -403,14 +425,31 @@ export function PppoeCustomerTransactionsPage() {
                     ≈ {purchasedDays} {purchasedDays === 1 ? "day" : "days"} of internet from {anchorDay} · access until {newExpiry}
                   </p>
                 ) : null}
-                <FormField id="payment-reference" label="M-Pesa reference (optional)">
-                  <input id="payment-reference" className="field" value={reference} onChange={(event) => setReference(event.target.value)} />
-                </FormField>
+                {payMethod === "unpaid" ? (
+                  <p className="text-xs text-muted-foreground">
+                    Access extends without a payment — the amount stays on the account as an unpaid invoice.
+                  </p>
+                ) : (
+                  <FormField
+                    id="payment-reference"
+                    label={payMethod === "mpesa" ? "M-Pesa reference (optional)" : "Reference (optional)"}
+                  >
+                    <input id="payment-reference" className="field" value={reference} onChange={(event) => setReference(event.target.value)} />
+                  </FormField>
+                )}
                 {payError ? <p className="notice" role="alert">{payError}</p> : null}
                 <div className="flex flex-wrap justify-end gap-2">
                   <SecondaryButton type="button" onClick={() => changePayOpen(false)}>Cancel</SecondaryButton>
-                  <SecondaryButton type="button" onClick={() => void sendStk(subscriber)}>Send STK push</SecondaryButton>
-                  <PrimaryButton type="submit">Record payment</PrimaryButton>
+                  {payMethod === "mpesa" ? (
+                    <>
+                      <SuccessButton type="button" onClick={() => void sendStk(subscriber)}>Send STK push</SuccessButton>
+                      <SuccessButton type="submit">Record M-Pesa payment</SuccessButton>
+                    </>
+                  ) : payMethod === "unpaid" ? (
+                    <DestructiveButton type="submit">Recharge without payment</DestructiveButton>
+                  ) : (
+                    <WarningButton type="submit">Record payment</WarningButton>
+                  )}
                 </div>
               </form>
                 )}

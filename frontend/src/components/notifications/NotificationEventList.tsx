@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import * as Dialog from "@radix-ui/react-dialog";
-import { Eye, Pencil, Plus, X } from "lucide-react";
+import { Bell, Eye, MessageSquare, Pencil, Plus, X } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { FormField } from "@/components/ui/FormField";
 import { cn } from "@/lib/cn";
@@ -165,33 +165,31 @@ export function NotificationEventList<T extends string>({
   function renderItem(item: NotificationEventItem<T>) {
     const enabled = values[item.key];
     const customized = hasCustom(item);
-    const channel = item.channel === "sms" ? "SMS" : "Push alert";
+    const ChannelIcon = item.channel === "sms" ? MessageSquare : Bell;
     return (
-      <div
+      <li
         key={item.key}
         className={cn(
-          "grid gap-2 rounded-lg border px-3 py-2.5 transition-colors duration-fast ease-out",
-          enabled
-            ? "border-primary bg-primary/5 shadow-xs"
-            : "border-border hover:border-input hover:bg-surface-muted/50",
+          "flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 transition-colors duration-fast ease-out",
+          enabled ? "bg-primary/[0.045]" : "hover:bg-surface-muted/40",
         )}
       >
-        <div className="flex items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="font-semibold text-foreground">{item.label}</p>
-            <p className="mt-0.5 text-sm text-muted-foreground">{item.detail}</p>
-            <p className="mt-1 text-caption text-muted-foreground">
-              {channel}
-              {customized ? " · custom message" : " · default message"}
-            </p>
+        <div className="min-w-0 flex-1 basis-72">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="text-sm font-semibold text-foreground">{item.label}</p>
+            <span className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-muted px-1.5 py-px text-[0.62rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              <ChannelIcon className="h-3 w-3" aria-hidden="true" />
+              {item.channel === "sms" ? "SMS" : "Push"}
+            </span>
+            {customized ? (
+              <span className="inline-flex items-center rounded-full border border-primary/40 bg-primary/10 px-1.5 py-px text-[0.62rem] font-semibold uppercase tracking-[0.08em] text-primary">
+                Edited
+              </span>
+            ) : null}
           </div>
-          <ToggleSwitch
-            enabled={enabled}
-            label={`${enabled ? "Disable" : "Enable"} ${item.label}`}
-            onChange={(next) => onToggle(item.key, next)}
-          />
+          <p className="mt-0.5 text-sm leading-5 text-muted-foreground">{item.detail}</p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 items-center gap-1.5">
           <IconAction label={`View ${item.label} message`} onClick={() => setPreviewKey(item.key)}>
             <Eye className="h-4 w-4" aria-hidden="true" />
           </IconAction>
@@ -205,10 +203,15 @@ export function NotificationEventList<T extends string>({
             </IconAction>
           )}
           {savingKey === item.key ? (
-            <span className="text-caption text-muted-foreground">Saving…</span>
+            <span className="px-1 text-caption text-muted-foreground">Saving…</span>
           ) : null}
+          <ToggleSwitch
+            enabled={enabled}
+            label={`${enabled ? "Disable" : "Enable"} ${item.label}`}
+            onChange={(next) => onToggle(item.key, next)}
+          />
         </div>
-      </div>
+      </li>
     );
   }
 
@@ -223,13 +226,16 @@ export function NotificationEventList<T extends string>({
           </span>
         </div>
         {groups.map((group) => (
-          <section key={group.name || "events"} className="grid gap-2.5">
+          <section key={group.name || "events"} className="grid gap-2">
             {group.name ? (
-              <h3 className="border-b border-border/70 pb-1.5 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                {group.name}
+              <h3 className="flex items-center gap-3 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                <span className="shrink-0">{group.name}</span>
+                <span className="h-px flex-1 bg-border/70" aria-hidden="true" />
               </h3>
             ) : null}
-            {group.items.map(renderItem)}
+            <ul className="divide-y divide-border/70 overflow-hidden rounded-xl border border-border bg-surface shadow-xs">
+              {group.items.map(renderItem)}
+            </ul>
           </section>
         ))}
       </fieldset>

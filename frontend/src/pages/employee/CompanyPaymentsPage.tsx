@@ -653,7 +653,7 @@ export function CompanyPaymentsPage() {
                   username as account number should appear here within seconds.
                 </p>
               ) : (
-                <div className="overflow-hidden rounded-lg border border-border">
+                <div className="overflow-x-auto rounded-lg border border-border">
                   <table className="w-full text-left text-sm">
                     <thead className="border-b border-border bg-surface-muted/50 text-caption text-muted-foreground">
                       <tr>

@@ -3114,3 +3114,42 @@
     transform: translateY(0) scale(1);
   }
 }
+
+/* ---------- Mobile type scale ----------
+
+   Below the `sm` breakpoint every rem-based font-size steps down ~12.5%
+   (root 14px vs 16px): text utilities, @apply'd component classes, and
+   arbitrary rem sizes all follow, while hand-tuned px micro labels keep
+   their size. Layout metrics shrink proportionally, so pages get a
+   denser, phone-appropriate density; tablets (>=640px) and desktops keep
+   the full scale. */
+@media (max-width: 639px) {
+  html {
+    font-size: 87.5%;
+  }
+
+  /* No page may scroll sideways on a phone; real overflows stay inside
+     their own .table-wrap / overflow-x-auto containers. */
+  body {
+    overflow-x: clip;
+  }
+
+  /* Keep deliberate 44px touch targets at 44px. */
+  .min-h-11 {
+    min-height: 44px;
+  }
+
+  .h-11 {
+    height: 44px;
+  }
+
+  .w-11 {
+    width: 44px;
+  }
+
+  /* Keep field text at 16px so iOS Safari doesn't auto-zoom on focus. */
+  .field,
+  .chat-input {
+    font-size: 16px;
+  }
+}

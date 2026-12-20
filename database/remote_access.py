@@ -91,6 +91,7 @@ def expire_sessions(now=None):
 
 
 def session_public(row):
+    ident = row.get("ident") or {}
     return {
         "url": f"{PREFIX}{row['token']}/",
         "target": f"http://{row['cpe_ip']}:{row['cpe_port']}",
@@ -98,6 +99,11 @@ def session_public(row):
         "tunnelIp": row["tunnel_ip"],
         "listenPort": row["listen_port"],
         "mode": row["mode"],
+        "brand": ident.get("brand") or "",
+        "brandLabel": ident.get("brandLabel") or "",
+        "loginKind": ident.get("loginKind") or "",
+        "title": ident.get("title") or "",
+        "loginHint": login_hint(ident),
     }
 
 
@@ -169,6 +175,127 @@ def _probe_with_retries(host, port, attempts=4, delay=0.35):
             return True
         time.sleep(delay)
     return False
+
+
+# Router fingerprints — first match wins. Keep patterns specific (short marks
+# like "ont" or "avm" collide with ordinary page text).
+_CPE_BRANDS = [
+    ("mikrotik", "MikroTik", ("mikrotik", "routeros", "webfig", "winbox")),
+    ("tenda", "Tenda", ("tenda", "reasy")),
+    ("tp-link", "TP-Link", ("tp-link", "tplink", "archer", "tl-wr", "tl-mr", "tl-wa")),
+    ("d-link", "D-Link", ("d-link", "dlink")),
+    ("netgear", "NETGEAR", ("netgear",)),
+    ("huawei", "Huawei", ("huawei", "echolife", "hg8")),
+    ("zte", "ZTE", ("zte", "zxhn", "f660", "f670")),
+    ("ubiquiti", "Ubiquiti", ("ubnt", "ubiquiti", "airmax", "edgeos", "unifi", "airos", "edgemax")),
+    ("xiaomi", "Xiaomi", ("xiaomi", "miwifi", "mi router")),
+    ("mercusys", "Mercusys", ("mercusys",)),
+    ("asus", "ASUS", ("asuswrt", "asus", "rt-ac", "rt-ax")),
+    ("linksys", "Linksys", ("linksys",)),
+    ("openwrt", "OpenWrt", ("openwrt", "luci", "ubus")),
+    ("zyxel", "Zyxel", ("zyxel",)),
+    ("totolink", "TOTOLINK", ("totolink",)),
+    ("netis", "Netis", ("netis",)),
+    ("fritz", "FRITZ!Box", ("fritz!box", "fritzbox")),
+    ("glinet", "GL.iNet", ("gl.inet", "gl-inet", "glinet")),
+    ("cudy", "Cudy", ("cudy",)),
+    ("genexis", "Genexis", ("genexis",)),
+]
+
+IDENTIFY_BODY_LIMIT = 65536
+
+
+def identify_cpe(cpe_ip, cpe_port, proxy_host, proxy_port, timeout=6):
+    """Fetch the CPE landing page through the forward and fingerprint it.
+
+    Returns {brand, brandLabel, loginKind, title, status} — drives the auth
+    strategy (basic vs form) and the router card on the remote-access page.
+    Best-effort: any transport error returns an empty fingerprint.
+    """
+    result = {"brand": "", "brandLabel": "", "loginKind": "", "title": "", "status": 0}
+    path = "/"
+    for _hop in range(3):
+        conn = http.client.HTTPConnection(proxy_host, proxy_port, timeout=timeout)
+        try:
+            conn.request(
+                "GET",
+                path,
+                headers={
+                    "Host": f"{cpe_ip}:{cpe_port}",
+                    "User-Agent": "ISP-Centric-Remote-Access/1.0",
+                    "Accept": "text/html,application/xhtml+xml,*/*",
+                    "Accept-Encoding": "identity",
+                    "Connection": "close",
+                },
+            )
+            response = conn.getresponse()
+            body = response.read(IDENTIFY_BODY_LIMIT + 1)[:IDENTIFY_BODY_LIMIT]
+        except (OSError, http.client.HTTPException):
+            return result
+        finally:
+            conn.close()
+        headers = {key.lower(): value for key, value in response.getheaders()}
+        result["status"] = response.status
+        if response.status in {301, 302, 303, 307, 308}:
+            target = urlsplit(headers.get("location") or "")
+            if target.scheme and target.scheme not in {"http", "https"}:
+                return result
+            path = (target.path or "/") + (f"?{target.query}" if target.query else "")
+            continue
+        realm = headers.get("www-authenticate") or ""
+        server = headers.get("server") or ""
+        content_type = headers.get("content-type") or ""
+        text = ""
+        if "html" in content_type or "text" in content_type:
+            for encoding in ("utf-8", "latin-1"):
+                try:
+                    text = body.decode(encoding)
+                    break
+                except UnicodeDecodeError:
+                    continue
+        match = re.search(r"<title[^>]*>(.*?)</title>", text, re.I | re.S)
+        if match:
+            result["title"] = re.sub(r"\s+", " ", match.group(1)).strip()[:80]
+        haystack = f"{server} {realm} {result['title']} {text[:40000]}".lower()
+        for brand, label, marks in _CPE_BRANDS:
+            if any(mark in haystack for mark in marks):
+                result["brand"] = brand
+                result["brandLabel"] = label
+                break
+        if response.status == 401 or realm:
+            result["loginKind"] = "basic"
+        elif re.search(r"type\s*=\s*[\"']?password", text, re.I) or "login" in text.lower():
+            result["loginKind"] = "form"
+        elif text:
+            result["loginKind"] = "unknown"
+        return result
+    return result
+
+
+def login_hint(ident):
+    """Staff-facing guidance for the detected router's sign-in."""
+    ident = ident or {}
+    brand = ident.get("brand") or ""
+    kind = ident.get("loginKind") or ""
+    hints = {
+        "mikrotik": "RouterOS WebFig — sign in as admin with the router password.",
+        "tenda": "Tenda sign-in — enter the router login password (not the WiFi password).",
+        "tp-link": "TP-Link sign-in — newer firmware asks for the admin password; older models use admin/admin.",
+        "huawei": "Huawei ONT — commonly user telecomadmin with the saved router password.",
+        "zte": "ZTE ONT — sign in with the router admin user and password.",
+        "ubiquiti": "Ubiquiti — sign in with the device admin login (often ubnt).",
+        "openwrt": "OpenWrt LuCI — sign in as root with the router password.",
+    }
+    if brand in hints:
+        return hints[brand]
+    if kind == "basic":
+        return (
+            "This router uses a browser login prompt — the saved router password is tried first; "
+            "if it fails, whatever you type into the prompt is used."
+        )
+    if kind == "form":
+        return "This router uses its own sign-in page — enter the router admin password."
+    return "Sign in on the router page with this router's admin login."
 
 
 def _pick_cpe_port(tunnel_ip, api_password, cpe_ip, requested_port):
@@ -290,6 +417,12 @@ def open_session(
         )
         raise RemoteAccessError(502, _failure_message(diag, str(cpe)))
 
+    ident = {}
+    try:
+        ident = identify_cpe(str(cpe), cpe_port, proxy_host, proxy_port)
+    except Exception:
+        ident = {}
+
     now = time.time()
     row = {
         "token": token,
@@ -306,6 +439,9 @@ def open_session(
         "proxy_port": proxy_port,
         "mode": mode,
         "comment": comment,
+        "ident": ident,
+        "basic_auth": ident.get("loginKind") == "basic",
+        "cpe_cookies": {},
         "created_at": now,
         "expires_at": now + SESSION_SECONDS,
         "last_used": now,
@@ -314,7 +450,8 @@ def open_session(
         _SESSIONS[token] = row
         _BY_SUBSCRIBER[subscriber_id] = token
     print(
-        f"event=remote-access open mode={mode} token={token[:8]} cpe={cpe}:{cpe_port} via={proxy_host}:{proxy_port}",
+        f"event=remote-access open mode={mode} token={token[:8]} cpe={cpe}:{cpe_port} via={proxy_host}:{proxy_port} "
+        f"brand={ident.get('brand') or 'unknown'} login={ident.get('loginKind') or 'unknown'}",
         flush=True,
     )
     return session_public(row)
@@ -364,7 +501,13 @@ def _rewrite_self_refs(text, prefix, cpe_ip, cpe_port):
 
 
 def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
-    if "text/html" not in (content_type or "").lower():
+    kind = (content_type or "").lower()
+    is_html = "text/html" in kind
+    is_script = any(
+        mark in kind
+        for mark in ("javascript", "ecmascript", "text/css", "json")
+    )
+    if not is_html and not is_script:
         return body
     try:
         text = body.decode("utf-8")
@@ -373,7 +516,11 @@ def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
             text = body.decode("latin-1")
         except UnicodeDecodeError:
             return body
+    # Absolute http://<cpe-ip> links inside the page AND inside its JS/CSS/JSON
+    # (router UIs hard-code the LAN address in scripts) still route via proxy.
     text = _rewrite_self_refs(text, prefix, cpe_ip, cpe_port)
+    if not is_html:
+        return text.encode("utf-8")
     base = f'<base href="{prefix}">'
     if re.search(r"<base\s", text, flags=re.I):
         text = re.sub(r"<base\s[^>]*>", base, text, count=1, flags=re.I)
@@ -384,17 +531,45 @@ def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
     return text.encode("utf-8")
 
 
-def _upstream_cookie(header):
-    """Router-bound cookies only — the dashboard's isp_*_session cookies must
-    never reach a client-controlled CPE."""
+def _upstream_cookie(header, jar=None):
+    """Browser cookies + the server-side CPE jar → the upstream Cookie header.
+
+    The dashboard's isp_*_session cookies never reach a client-controlled
+    CPE. The jar covers firmwares whose JS sets cookies path-scoped to the
+    page directory — those never ride absolute-path requests (Tenda's
+    login/Auth POST, for example), which silently breaks the sign-in.
+    """
+    seen = set()
     keep = []
     for part in (header or "").split(";"):
         item = part.strip()
         name = item.split("=", 1)[0].strip().lower()
         if not item or (name.startswith("isp_") and name.endswith("_session")):
             continue
+        seen.add(item.split("=", 1)[0].strip())
         keep.append(item)
+    for name, pair in (jar or {}).items():
+        if name not in seen:
+            keep.append(pair)
     return "; ".join(keep)
+
+
+def _jar_update(set_cookie_headers):
+    """Name → name=value pairs from upstream Set-Cookie headers (or None to clear)."""
+    updates = {}
+    for raw in set_cookie_headers or []:
+        first = (raw or "").split(";", 1)[0].strip()
+        name, _, value = first.partition("=")
+        name = name.strip()
+        if not name:
+            continue
+        dead = (
+            not value.strip()
+            or re.search(r"max-age=0(?:\s|;|$)", raw, re.I)
+            or "1970" in raw[:80]
+        )
+        updates[name] = None if dead else f"{name}={value.strip()}"
+    return updates
 
 
 def _request_token(handler, path):
@@ -456,7 +631,10 @@ def proxy_request(handler):
     # Content-Encoding is stripped from upstream replies, so ask for a plain
     # body — a gzip reply would otherwise reach the browser unreadable.
     headers["Accept-Encoding"] = "identity"
-    cookie = _upstream_cookie(handler.headers.get("Cookie"))
+    with _LOCK:
+        live = _SESSIONS.get(token)
+        jar = dict((live or {}).get("cpe_cookies") or {})
+    cookie = _upstream_cookie(handler.headers.get("Cookie"), jar)
     if cookie:
         headers["Cookie"] = cookie
     # Re-anchor Referer/Origin on the CPE itself: firmware CSRF checks reject
@@ -517,6 +695,7 @@ def proxy_request(handler):
         content_type = upstream.getheader("Content-Type") or ""
         payload = _inject_base(payload, content_type, prefix, row["cpe_ip"], row["cpe_port"])
         handler.send_response(upstream.status, upstream.reason)
+        cookie_updates = {}
         for key, value in upstream.getheaders():
             lower = key.lower()
             if lower in HOP_BY_HOP:
@@ -524,8 +703,22 @@ def proxy_request(handler):
             if lower == "location":
                 value = _rewrite_location(value, prefix)
             elif lower == "set-cookie":
+                cookie_updates.update(_jar_update([value]))
                 value = _rewrite_cookie(value, prefix)
             handler.send_header(key, value)
+        if cookie_updates:
+            # CPE login/session cookies are kept server-side too — page JS that
+            # path-scopes them (or absolute-path fetches that drop them) can
+            # not starve the next upstream request.
+            with _LOCK:
+                live = _SESSIONS.get(token)
+                if live is not None:
+                    jar = live.setdefault("cpe_cookies", {})
+                    for name, pair in cookie_updates.items():
+                        if pair is None:
+                            jar.pop(name, None)
+                        else:
+                            jar[name] = pair
         handler.send_header("Content-Length", str(len(payload)))
         handler.send_header("Cache-Control", "no-store")
         handler.end_headers()

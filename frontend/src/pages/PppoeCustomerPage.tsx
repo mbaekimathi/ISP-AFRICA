@@ -34,7 +34,7 @@ import { CommunicateClientDialog } from "@/components/CommunicateClientDialog";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { FormField } from "@/components/ui/FormField";
 import { LiveLoad } from "@/components/ui/LiveLoad";
-import { StatusBadge } from "@/components/ui/StatusBadge";
+import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
@@ -48,6 +48,11 @@ export type RemoteAccessSession = {
   tunnelIp: string;
   listenPort: number | null;
   mode?: string;
+  brand?: string;
+  brandLabel?: string;
+  loginKind?: string;
+  title?: string;
+  loginHint?: string;
 };
 
 export type RemoteAccessStatus = {
@@ -206,9 +211,9 @@ export function billingLabelFor(status: string): { label: string; tone: Tone } {
   return map[status] ?? { label: status, tone: "neutral" };
 }
 
-export function invoiceTone(status: string): Tone {
+export function invoiceTone(status: string): StatusTone {
   if (status === "paid") return "active";
-  if (status === "pending") return "due";
+  if (status === "pending") return "critical";
   if (status === "void") return "paused";
   return "neutral";
 }

@@ -1669,7 +1669,12 @@ def remote_access_clients(cursor, client_id):
 
 
 def remote_access_test(cursor, client_id, subscriber_id):
-    """Live NAS-side probe for one client router: PPP session, ping, web UI."""
+    """Live NAS-side probe for one client router: PPP session, ping, web UI.
+
+    When the web port answers, a temporary scoped forward is installed just
+    long enough to fingerprint the router (brand + login style) so staff know
+    what they are connecting to before opening a session.
+    """
     row = require_owned(cursor, client_id, subscriber_id)
     target = remote_access_target(cursor, row)
     if not target["cpeIp"]:
@@ -1691,7 +1696,44 @@ def remote_access_test(cursor, client_id, subscriber_id):
         label = "Session live, router not answering"
     else:
         label = "Not reachable"
-    return {"test": {**diag, "accessible": bool(diag["webOk"] or diag["pingOk"]), "label": label}}
+
+    ident = {}
+    if diag["webOk"]:
+        import wg_host
+
+        nas = target["tunnelIp"]
+        cpe = target["cpeIp"]
+        comment = routeros_api.remote_access_comment(secrets.token_hex(6))
+        direct = wg_host.add_temporary_host(nas, cpe)
+        listen_port = None if direct else remote_access.reserve_listen_port()
+        host, port = (cpe, 80) if direct else (nas, listen_port)
+        try:
+            routeros_api.install_remote_access(
+                nas, api_password, cpe, listen_port, comment, cpe_port=80, server_ip=wg_host.HOST_IP
+            )
+            if remote_access._probe_with_retries(host, port, attempts=2):
+                ident = remote_access.identify_cpe(cpe, 80, host, port)
+        except Exception:
+            ident = {}
+        finally:
+            try:
+                routeros_api.clear_remote_access(nas, api_password, comment)
+            except routeros_api.RouterError:
+                pass
+            if direct:
+                wg_host.remove_temporary_host(nas, cpe)
+    return {
+        "test": {
+            **diag,
+            "accessible": bool(diag["webOk"] or diag["pingOk"]),
+            "label": label,
+            "brand": ident.get("brand") or "",
+            "brandLabel": ident.get("brandLabel") or "",
+            "loginKind": ident.get("loginKind") or "",
+            "title": ident.get("title") or "",
+            "loginHint": remote_access.login_hint(ident) if ident else "",
+        }
+    }
 
 
 def subscriber_detail(cursor, client_id, subscriber_id):
@@ -2899,6 +2941,11 @@ def renew(cursor, client_id, subscriber_id, payload):
     if amount is None or amount <= 0:
         raise PppoeError(400, "Enter the verified payment amount before renewal.")
     reference = str(payload.get("mpesaReference") or "").strip()[:40]
+    method = str(payload.get("method") or "").strip().lower()
+    unpaid = method == "unpaid"
+    if method and method not in {"cash", "bank", "manual", "mpesa", "unpaid"}:
+        raise PppoeError(400, "Choose cash, M-Pesa, or not paid for this recharge.")
+    pay_method = method if method in {"cash", "bank", "manual", "mpesa"} else ("mpesa" if reference else "manual")
     sub_missing = row.get("subscription_id") is None
     if sub_missing:
         # The billing row was never written (or was lost) — a paid recharge
@@ -2973,16 +3020,25 @@ def renew(cursor, client_id, subscriber_id, payload):
     expiry = due + timedelta(days=int(row["grace_days"] or 0))
     begin(cursor)
     try:
-        invoice_id = create_invoice(cursor, client_id, subscriber_id, format(amount, ".2f"), "renewal", "paid", reference)
-        create_payment(
+        invoice_id = create_invoice(
             cursor,
             client_id,
             subscriber_id,
-            invoice_id,
             format(amount, ".2f"),
-            "mpesa" if reference else "manual",
+            "recharge" if unpaid else "renewal",
+            "pending" if unpaid else "paid",
             reference,
         )
+        if not unpaid:
+            create_payment(
+                cursor,
+                client_id,
+                subscriber_id,
+                invoice_id,
+                format(amount, ".2f"),
+                pay_method,
+                reference,
+            )
         if sub_missing:
             cursor.execute(
                 """
@@ -3015,15 +3071,24 @@ def renew(cursor, client_id, subscriber_id, payload):
         cursor.execute(
             """
             UPDATE pppoe_subscriptions
-            SET next_due_date = %s, expiry_date = %s, billing_status = 'paid'
+            SET next_due_date = %s, expiry_date = %s, billing_status = %s
             WHERE subscriber_id = %s
             """,
-            (due.isoformat(), expiry.isoformat(), subscriber_id),
+            (due.isoformat(), expiry.isoformat(), "overdue" if unpaid else "paid", subscriber_id),
         )
         cursor.execute("UPDATE pppoe_subscribers SET status = 'active' WHERE id = %s", (subscriber_id,))
         row["status"] = "active"
         apply_plan(cursor, row, True)
-        log_event(cursor, client_id, subscriber_id, client_id, "renew", reference or "Payment recorded.")
+        log_event(
+            cursor,
+            client_id,
+            subscriber_id,
+            client_id,
+            "renew",
+            f"Unpaid recharge — KSh {format(amount, '.2f')} invoiced, access until {expiry.isoformat()}."
+            if unpaid
+            else reference or "Payment recorded.",
+        )
         finish(cursor)
     except Exception as error:
         abort(cursor)
@@ -3031,7 +3096,10 @@ def renew(cursor, client_id, subscriber_id, payload):
     try:
         import pppoe_notify
 
-        pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing)
+        if unpaid:
+            pppoe_notify.notify_access_adjusted(cursor, subscriber_id, days)
+        else:
+            pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing)
     except Exception as error:
         print(f"event=pppoe-payment-sms sub={subscriber_id} error={error}", flush=True)
     if not was_surfing:

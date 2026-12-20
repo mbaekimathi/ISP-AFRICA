@@ -7,6 +7,7 @@ import {
   CircleAlert,
   CircleCheck,
   Eraser,
+  FileDown,
   FileText,
   Filter,
   Inbox,
@@ -17,6 +18,7 @@ import {
   MailCheck,
   ReceiptText,
   Settings,
+  Share2,
   Smartphone,
   TriangleAlert,
   Wallet,
@@ -25,6 +27,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import * as Dialog from "@radix-ui/react-dialog";
+import { jsPDF } from "jspdf";
+import autoTable from "jspdf-autotable";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { DestructiveButton, GhostButton, PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -139,6 +143,15 @@ function statusLabel(status: string) {
   return status.charAt(0).toUpperCase() + status.slice(1);
 }
 
+function methodTone(item: Transaction) {
+  if (item.status === "failed" || item.status === "void") return "text-muted-foreground";
+  const mode = paymentMode(item);
+  if (mode === "M-Pesa") return "text-success";
+  if (mode === "Cash" || mode === "Manual" || mode === "Bank") return "text-warning";
+  if (mode === "Invoice") return "text-primary";
+  return "text-foreground";
+}
+
 function kindIcon(item: Transaction) {
   if (item.kind === "invoice") return FileText;
   if (item.kind === "stk") return Smartphone;
@@ -226,6 +239,161 @@ type ClientReportRow = {
   cells: Map<string, ClientMonthCell>;
   total: number;
 };
+
+const pdfBrand: [number, number, number] = [79, 70, 229];
+const pdfInk: [number, number, number] = [30, 27, 75];
+const pdfMuted: [number, number, number] = [100, 116, 139];
+
+function clientReportFileName(months: string[]) {
+  if (!months.length) return "client-payments.pdf";
+  return `client-payments-${months[0]}-to-${months[months.length - 1]}.pdf`;
+}
+
+function buildClientReportPdf({
+  accountCode,
+  service,
+  period,
+  months,
+  rows,
+  totals,
+  grandTotal,
+}: {
+  accountCode: string;
+  service: string;
+  period: string;
+  months: string[];
+  rows: ClientReportRow[];
+  totals: Map<string, number>;
+  grandTotal: number;
+}) {
+  const doc = new jsPDF({ orientation: "landscape", unit: "pt", format: "a4" });
+  const pageW = doc.internal.pageSize.getWidth();
+  const pageH = doc.internal.pageSize.getHeight();
+  const margin = 36;
+
+  /* header band */
+  doc.setFillColor(...pdfInk);
+  doc.rect(0, 0, pageW, 92, "F");
+  doc.setFillColor(...pdfBrand);
+  doc.rect(0, 92, pageW, 3, "F");
+
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(19);
+  doc.setTextColor(255, 255, 255);
+  doc.text("ISP CENTRIC", margin, 38);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
+  doc.setTextColor(199, 218, 254);
+  doc.text("Client payments report · last 6 months", margin, 55);
+  doc.text(`${service} service · ${period}`, margin, 69);
+
+  doc.setFontSize(9);
+  if (accountCode) {
+    doc.setTextColor(255, 255, 255);
+    doc.setFont("helvetica", "bold");
+    doc.text(`Account ${accountCode}`, pageW - margin, 38, { align: "right" });
+    doc.setFont("helvetica", "normal");
+  }
+  doc.setTextColor(199, 218, 254);
+  doc.text(`Generated ${new Date().toLocaleString("en-KE")}`, pageW - margin, 54, { align: "right" });
+
+  /* summary cards */
+  const paymentCount = rows.reduce(
+    (sum, row) => sum + Array.from(row.cells.values()).reduce((n, cell) => n + cell.count, 0),
+    0,
+  );
+  const best = months.map((key) => ({ key, total: totals.get(key) ?? 0 })).sort((a, b) => b.total - a.total)[0];
+  const stats = [
+    { label: "Total collected", value: money(grandTotal) },
+    { label: "Clients paid", value: String(rows.length) },
+    { label: "Payments", value: String(paymentCount) },
+    { label: "Best month", value: best && best.total > 0 ? `${monthLabel(best.key)} · ${money(best.total)}` : "—" },
+  ];
+  const gap = 10;
+  const cardW = (pageW - margin * 2 - gap * (stats.length - 1)) / stats.length;
+  const cardY = 110;
+  const cardH = 50;
+  stats.forEach((stat, index) => {
+    const x = margin + index * (cardW + gap);
+    doc.setFillColor(245, 247, 255);
+    doc.setDrawColor(224, 231, 255);
+    doc.roundedRect(x, cardY, cardW, cardH, 6, 6, "FD");
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(7.5);
+    doc.setTextColor(...pdfMuted);
+    doc.text(stat.label.toUpperCase(), x + 10, cardY + 15);
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(13);
+    doc.setTextColor(...pdfInk);
+    doc.text(stat.value, x + 10, cardY + 33, { maxWidth: cardW - 16 });
+  });
+
+  /* matrix */
+  autoTable(doc, {
+    startY: cardY + cardH + 18,
+    head: [["Client", ...months.map(monthLabel), "Total"]],
+    body: rows.map((row) => [
+      row.customer + (row.contact ? `\n${row.contact}` : ""),
+      ...months.map((key) => {
+        const cell = row.cells.get(key);
+        return cell ? money(cell.amount) : "—";
+      }),
+      money(row.total),
+    ]),
+    foot: [
+      [
+        "Total collected",
+        ...months.map((key) => {
+          const total = totals.get(key);
+          return total ? money(total) : "—";
+        }),
+        money(grandTotal),
+      ],
+    ],
+    styles: {
+      font: "helvetica",
+      fontSize: 8.5,
+      cellPadding: 5,
+      textColor: [30, 32, 48],
+      lineColor: [226, 232, 240],
+      lineWidth: 0.5,
+      overflow: "linebreak",
+    },
+    headStyles: {
+      fillColor: pdfBrand,
+      textColor: [255, 255, 255],
+      fontStyle: "bold",
+      fontSize: 8.5,
+    },
+    footStyles: {
+      fillColor: [238, 244, 255],
+      textColor: pdfInk,
+      fontStyle: "bold",
+    },
+    alternateRowStyles: { fillColor: [248, 250, 252] },
+    columnStyles: {
+      0: { cellWidth: 150 },
+      [months.length + 1]: { halign: "right", fontStyle: "bold" },
+    },
+    didParseCell: (hook) => {
+      if (hook.column.index > 0) hook.cell.styles.halign = "right";
+      if (hook.section === "head" || hook.section === "foot") return;
+      if (hook.cell.raw === "—") hook.cell.styles.textColor = [148, 163, 184];
+    },
+  });
+
+  /* footer */
+  const pages = doc.getNumberOfPages();
+  for (let page = 1; page <= pages; page += 1) {
+    doc.setPage(page);
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(8);
+    doc.setTextColor(...pdfMuted);
+    doc.text("ISP CENTRIC — client payments report", margin, pageH - 18);
+    doc.text(`Page ${page} of ${pages}`, pageW - margin, pageH - 18, { align: "right" });
+  }
+  return doc;
+}
 
 function MetricChip({
   icon: Icon,
@@ -367,7 +535,7 @@ function TransactionRow({
             className={cn("h-3.5 w-3.5", dead ? "text-destructive" : credit ? "text-success" : "text-warning")}
             aria-hidden="true"
           />
-          <span className="text-foreground">{paymentMode(item)}</span>
+          <span className={methodTone(item)}>{paymentMode(item)}</span>
         </span>
       </td>
       <td className="whitespace-nowrap px-5 py-3">
@@ -602,19 +770,16 @@ export function BillingsPage() {
   const outstandingDue = report ? Number(report.outstanding) > 0 : false;
   const accountClear = report ? Number(report.outstanding) <= 0 : false;
 
+  const currentMonthKey = localDay().slice(0, 7);
+
   const reportMonths = useMemo(() => {
     const endKey = range.to ? range.to.slice(0, 7) : localDay().slice(0, 7);
-    let startKey = range.from ? range.from.slice(0, 7) : "";
-    if (!startKey) {
-      const dataKeys = transactions
-        .map((item) => monthKey(item.createdAt))
-        .filter((key) => /^\d{4}-\d{2}$/.test(key))
-        .sort();
-      startKey = dataKeys[0] ?? "";
-    }
-    if (!startKey || !/^\d{4}-\d{2}$/.test(endKey)) return [];
-    return eachMonth(startKey, endKey).slice(-6);
-  }, [range, transactions]);
+    if (!/^\d{4}-\d{2}$/.test(endKey)) return [];
+    const [year, month] = endKey.split("-").map(Number);
+    const start = new Date(year, month - 6, 1);
+    const startKey = `${start.getFullYear()}-${String(start.getMonth() + 1).padStart(2, "0")}`;
+    return eachMonth(startKey, endKey);
+  }, [range]);
 
   const clientReport = useMemo(() => {
     const visible = new Set(reportMonths);
@@ -674,6 +839,49 @@ export function BillingsPage() {
     }
     return "All time";
   }, [mode, day, month, year, from, to]);
+
+  const serviceLabel = service === "all" ? "All" : service.toUpperCase();
+
+  function buildReport() {
+    return buildClientReportPdf({
+      accountCode: accountNumber,
+      service: serviceLabel,
+      period: periodLabel,
+      months: reportMonths,
+      rows: clientReport,
+      totals: monthTotals,
+      grandTotal: reportTotal,
+    });
+  }
+
+  function downloadClientReport() {
+    buildReport().save(clientReportFileName(reportMonths));
+  }
+
+  async function shareClientReport() {
+    setNotice("");
+    const file = new File([buildReport().output("blob")], clientReportFileName(reportMonths), {
+      type: "application/pdf",
+    });
+    const title = "Client payments report";
+    const text = `Client payments by month · ${serviceLabel} service · ${periodLabel}`;
+    try {
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file], title, text });
+        return;
+      }
+      if (navigator.share) {
+        await navigator.share({ title, text, url: window.location.href });
+        return;
+      }
+      await navigator.clipboard.writeText(window.location.href);
+      setNotice("Report link copied to the clipboard — share it anywhere.");
+    } catch (error) {
+      if ((error as Error)?.name !== "AbortError") {
+        setMessage("The report could not be shared.");
+      }
+    }
+  }
 
   const collectedTotal = report ? Number(report.collected) : 0;
   const outstandingTotal = report ? Number(report.outstanding) : 0;
@@ -938,10 +1146,30 @@ export function BillingsPage() {
               {report ? ` · ${clientReport.length} client${clientReport.length === 1 ? "" : "s"}` : ""}
             </p>
           </div>
-          <p className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
-            <span className="tabular">{report ? money(reportTotal) : "…"}</span>
-          </p>
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <p className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
+              <span className="tabular">{report ? money(reportTotal) : "…"}</span>
+            </p>
+            <GhostButton
+              type="button"
+              className="min-h-8 px-2.5 text-xs"
+              disabled={!report}
+              onClick={() => void shareClientReport()}
+            >
+              <Share2 className="h-3.5 w-3.5" aria-hidden="true" />
+              Share
+            </GhostButton>
+            <SecondaryButton
+              type="button"
+              className="min-h-8 px-2.5 text-xs"
+              disabled={!report}
+              onClick={downloadClientReport}
+            >
+              <FileDown className="h-3.5 w-3.5" aria-hidden="true" />
+              PDF
+            </SecondaryButton>
+          </div>
         </div>
 
         {report && clientReport.length === 0 ? (
@@ -989,12 +1217,28 @@ export function BillingsPage() {
               <thead>
                 <tr>
                   <th className="sticky left-0 z-10 min-w-44 bg-surface px-5 py-3 font-medium">Client</th>
-                  {reportMonths.map((key) => (
-                    <th key={key} className="whitespace-nowrap px-5 py-3 text-right font-medium">
-                      {monthLabel(key)}
-                    </th>
-                  ))}
-                  <th className="whitespace-nowrap px-5 py-3 text-right font-medium">Total</th>
+                  {reportMonths.map((key) => {
+                    const isNow = key === currentMonthKey;
+                    return (
+                      <th
+                        key={key}
+                        className={cn(
+                          "whitespace-nowrap px-5 py-3 text-right font-medium",
+                          isNow && "bg-primary/[0.05]",
+                        )}
+                      >
+                        {monthLabel(key)}
+                        {isNow ? (
+                          <span className="ml-1.5 rounded bg-primary/10 px-1 py-px align-middle text-[9px] font-bold uppercase tracking-[0.08em] text-primary">
+                            Now
+                          </span>
+                        ) : null}
+                      </th>
+                    );
+                  })}
+                  <th className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right font-medium">
+                    Total
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -1012,40 +1256,65 @@ export function BillingsPage() {
                     </td>
                     {reportMonths.map((key) => {
                       const cell = row.cells.get(key);
+                      const isNow = key === currentMonthKey;
                       return (
-                        <td key={key} className="whitespace-nowrap px-5 py-3 text-right align-top">
+                        <td
+                          key={key}
+                          className={cn(
+                            "whitespace-nowrap px-5 py-3 text-right align-top",
+                            isNow && "bg-primary/[0.05]",
+                          )}
+                        >
                           {cell ? (
                             <div title={`${cell.count} payment${cell.count === 1 ? "" : "s"}`}>
                               <p className="font-semibold tabular tracking-tight text-success">
                                 {money(cell.amount)}
                               </p>
-                              <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                                {cell.methods.join(" · ")}
+                              <p className="mt-1 flex flex-wrap items-center justify-end gap-1">
+                                {cell.methods.map((method) => (
+                                  <span
+                                    key={method}
+                                    className="rounded bg-surface-muted px-1 py-px text-[9px] font-bold uppercase tracking-[0.08em] text-muted-foreground"
+                                  >
+                                    {method}
+                                  </span>
+                                ))}
+                                {cell.count > 1 ? (
+                                  <span className="rounded bg-primary/10 px-1 py-px text-[9px] font-bold text-primary">
+                                    ×{cell.count}
+                                  </span>
+                                ) : null}
                               </p>
                             </div>
                           ) : (
-                            <span className="text-muted-foreground">—</span>
+                            <span className="text-muted-foreground/60">—</span>
                           )}
                         </td>
                       );
                     })}
-                    <td className="whitespace-nowrap px-5 py-3 text-right align-top">
+                    <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right align-top">
                       <span className="font-semibold tabular tracking-tight">{money(row.total)}</span>
                     </td>
                   </tr>
                 ))}
               </tbody>
               <tfoot>
-                <tr>
+                <tr className="border-t-2 border-border">
                   <td className="sticky left-0 z-10 bg-surface px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                     Total collected
                   </td>
                   {reportMonths.map((key) => (
-                    <td key={key} className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular">
+                    <td
+                      key={key}
+                      className={cn(
+                        "whitespace-nowrap px-5 py-3 text-right font-semibold tabular",
+                        key === currentMonthKey && "bg-primary/[0.05]",
+                      )}
+                    >
                       {monthTotals.get(key) ? money(monthTotals.get(key) as number) : "—"}
                     </td>
                   ))}
-                  <td className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular">
+                  <td className="sticky right-0 z-10 whitespace-nowrap border-l border-border bg-surface px-5 py-3 text-right font-semibold tabular">
                     {money(reportTotal)}
                   </td>
                 </tr>

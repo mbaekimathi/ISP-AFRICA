@@ -36,6 +36,13 @@ export function FormField({
   );
 }
 
+const pickerTones = {
+  success: "bg-success text-success-foreground shadow-xs",
+  warning: "bg-warning text-warning-foreground shadow-xs",
+  danger: "bg-destructive text-destructive-foreground shadow-xs",
+  info: "bg-info text-info-foreground shadow-xs",
+} as const;
+
 export function FormPicker({
   label,
   options,
@@ -43,7 +50,7 @@ export function FormPicker({
   onChange,
 }: {
   label: string;
-  options: { id: string; label: string }[];
+  options: { id: string; label: string; tone?: keyof typeof pickerTones }[];
   value: string;
   onChange: (id: string) => void;
 }) {
@@ -61,7 +68,8 @@ export function FormPicker({
               className={cn(
                 "min-h-9 flex-1 shrink-0 whitespace-nowrap rounded-md px-3 text-sm font-medium transition duration-fast ease-out",
                 selected
-                  ? "bg-surface text-foreground shadow-xs ring-1 ring-inset ring-border"
+                  ? (option.tone && pickerTones[option.tone]) ||
+                      "bg-surface text-foreground shadow-xs ring-1 ring-inset ring-border"
                   : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
               )}
               onClick={() => onChange(option.id)}
