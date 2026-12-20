@@ -371,7 +371,7 @@ class RemoteAccessTests(unittest.TestCase):
             expected = "Basic " + base64.b64encode(b"admin:router-pass").decode()
             self.assertEqual(RecordingCpe.seen[1]["authorization"], expected)
             # Referer was re-anchored on the CPE and dashboard cookies dropped.
-            self.assertEqual(RecordingCpe.seen[0]["referer"], "http://10.10.0.9:80/")
+            self.assertEqual(RecordingCpe.seen[0]["referer"], "http://10.10.0.9/")
             self.assertNotIn("isp_client_session", RecordingCpe.seen[0]["cookie"])
             self.assertIn("routercookie=1", RecordingCpe.seen[0]["cookie"])
             self.assertEqual(RecordingCpe.seen[0]["accept_encoding"], "identity")

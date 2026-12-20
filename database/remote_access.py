@@ -500,6 +500,36 @@ def _rewrite_self_refs(text, prefix, cpe_ip, cpe_port):
     return re.sub(pattern, root, text)
 
 
+# Router JS sets login/session cookies client-side; without a path they are
+# scoped to the page directory (the proxy prefix) and never ride absolute-path
+# requests like /login/Auth — the firmware then sees an anonymous login POST.
+# The transport patch upgrades http://<page-host> and http://<cpe-ip> request
+# URLs to same-origin https — firmware JS that builds URLs as
+# "http://" + location.hostname is mixed-content-blocked on an https page and
+# its error callback shows up as a failed login.
+_HEAD_PATCH = (
+    "<script>(function(){try{"
+    "var d=Object.getOwnPropertyDescriptor(Document.prototype,'cookie')"
+    "||Object.getOwnPropertyDescriptor(HTMLDocument.prototype,'cookie');"
+    "if(d&&d.set)Object.defineProperty(document,'cookie',{configurable:true,"
+    "set:function(v){if(!/;\\s*path\\s*=/i.test(v))v+='; path=/';return d.set.call(document,v)},"
+    "get:function(){return d.get.call(document)}});"
+    "var CPE='%s';"
+    "function fix(u){try{"
+    "var s=(u&&typeof u==='object'&&u.url)?u.url:String(u);"
+    "if(!/^http:\\/\\//i.test(s))return u;"
+    "var m=s.match(/^http:\\/\\/([^\\/]+)(.*)$/i);"
+    "if(!m)return u;"
+    "if(m[1]===location.host||m[1]===CPE||m[1]===CPE+':80')return location.origin+m[2];"
+    "}catch(e){}return u}"
+    "var f=window.fetch;"
+    "if(f)window.fetch=function(u,o){var v=fix(u);return f.call(this,v===u?u:v,o)};"
+    "var o=XMLHttpRequest.prototype.open;"
+    "XMLHttpRequest.prototype.open=function(){arguments[1]=fix(arguments[1]);return o.apply(this,arguments)};"
+    "}catch(e){}})();</script>"
+)
+
+
 def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
     kind = (content_type or "").lower()
     is_html = "text/html" in kind
@@ -521,13 +551,13 @@ def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
     text = _rewrite_self_refs(text, prefix, cpe_ip, cpe_port)
     if not is_html:
         return text.encode("utf-8")
-    base = f'<base href="{prefix}">'
+    injected = f'<base href="{prefix}">' + (_HEAD_PATCH % str(cpe_ip))
     if re.search(r"<base\s", text, flags=re.I):
-        text = re.sub(r"<base\s[^>]*>", base, text, count=1, flags=re.I)
+        text = re.sub(r"<base\s[^>]*>", lambda _m: injected, text, count=1, flags=re.I)
     elif re.search(r"<head[^>]*>", text, flags=re.I):
-        text = re.sub(r"(<head[^>]*>)", r"\1" + base, text, count=1, flags=re.I)
+        text = re.sub(r"(<head[^>]*>)", lambda m: m.group(1) + injected, text, count=1, flags=re.I)
     else:
-        text = base + text
+        text = injected + text
     return text.encode("utf-8")
 
 
@@ -618,15 +648,22 @@ def proxy_request(handler):
         return True
     body = handler.rfile.read(length) if length else b""
 
-    cpe_origin = f"http://{row['cpe_ip']}:{row['cpe_port']}"
+    # Look byte-identical to a direct browser: no explicit port when the web
+    # UI sits on 80. Firmware does naive header compares (Referer/Host/Origin
+    # vs its own address) and :80 fails them — surfacing as a bad login.
+    host_header = str(row["cpe_ip"]) if int(row["cpe_port"]) == 80 else f"{row['cpe_ip']}:{row['cpe_port']}"
+    cpe_origin = f"http://{host_header}"
     headers = {}
     for key, value in handler.headers.items():
-        if key.lower() in HOP_BY_HOP:
+        lower = key.lower()
+        if lower in HOP_BY_HOP:
             continue
-        if key.lower() in {"authorization", "referer", "origin", "cookie", "accept-encoding"}:
+        if lower in {"authorization", "referer", "origin", "cookie", "accept-encoding"}:
+            continue
+        if lower == "forwarded" or lower == "via" or lower == "x-real-ip" or lower.startswith("x-forwarded-"):
             continue
         headers[key] = value
-    headers["Host"] = f"{row['cpe_ip']}:{row['cpe_port']}"
+    headers["Host"] = host_header
     headers["Connection"] = "close"
     # Content-Encoding is stripped from upstream replies, so ask for a plain
     # body — a gzip reply would otherwise reach the browser unreadable.
@@ -690,6 +727,14 @@ def proxy_request(handler):
                 if live:
                     live["basic_auth"] = True
         break
+
+    # Access trail — method, path and status only. Never the query string or
+    # body: firmwares pass credentials in GET params (e.g. /login/Auth?pwd=).
+    print(
+        f"event=remote-access proxy token={token[:8]} method={handler.command} "
+        f"path={upstream_path.split('?', 1)[0] or '/'} status={upstream.status}",
+        flush=True,
+    )
 
     try:
         content_type = upstream.getheader("Content-Type") or ""
