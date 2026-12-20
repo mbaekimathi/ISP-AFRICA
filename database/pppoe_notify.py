@@ -19,6 +19,20 @@ NOTIFY_SUBJECTS = {
     "sessionEnding": "Session ending",
     "sessionExpired": "Session expired",
     "maintenance": "Maintenance",
+    "ticketAssigned": "Ticket assigned",
+    "ticketUpdated": "Ticket update",
+    "clientOnline": "Client online",
+    "clientCannotSurf": "Client cannot surf",
+    "clientExpired": "Client expired",
+}
+
+
+SUBSCRIBER_STATUS_EVENTS = {
+    "active": "clientOnline",
+    "expired": "clientExpired",
+    "suspended": "clientCannotSurf",
+    "disconnected": "clientCannotSurf",
+    "cancelled": "clientCannotSurf",
 }
 
 
@@ -69,6 +83,152 @@ def resolve_client_message(cursor, client_id, key):
         client_id=client_id,
         audience="client",
     )
+
+
+def employee_pref_enabled(cursor, client_id, role, key):
+    """Per-role staff SMS switch — a staff member without a role row gets the
+    defaults (all on), so an unassigned role never silences alerts."""
+    import api as api_mod
+
+    cursor.execute(
+        "SELECT * FROM isp_employee_notification_settings WHERE client_id = %s AND role = %s",
+        (client_id, role or ""),
+    )
+    prefs = api_mod.public_notification_settings(cursor.fetchone(), api_mod.ISP_EMPLOYEE_NOTIFICATION_TOGGLES)
+    return bool(prefs.get(key, True))
+
+
+def resolve_employee_message(cursor, client_id, key):
+    import api as api_mod
+
+    return api_mod.resolve_notification_message(
+        cursor,
+        api_mod.ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES,
+        key,
+        client_id=client_id,
+        audience="employee",
+    )
+
+
+def notify_staff(cursor, client_id, staff_id, event_key, values=None):
+    """SMS one ISP employee about a staff notification event — skips and
+    failures land in the dispatch ledger just like client SMS."""
+    subject = NOTIFY_SUBJECTS.get(event_key, "Staff notification")
+    if not client_id or not staff_id:
+        return False
+    try:
+        cursor.execute(
+            """SELECT first_name, last_name, phone, status, role
+               FROM isp_client_employees WHERE id = %s AND client_id = %s""",
+            (staff_id, client_id),
+        )
+        staff = cursor.fetchone() or {}
+    except Exception as error:
+        print(f"event=staff-sms event={event_key} staff={staff_id} error={error}", flush=True)
+        return False
+    phone = str(staff.get("phone") or "").strip()
+    if not phone or str(staff.get("status") or "") != "active":
+        return False
+    try:
+        if not employee_pref_enabled(cursor, client_id, staff.get("role"), event_key):
+            _dispatch_skip(
+                cursor, client_id, phone, subject,
+                f"The {event_key} SMS was skipped — the notification is turned off in settings.",
+            )
+            return False
+        import api as api_mod
+
+        template = resolve_employee_message(cursor, client_id, event_key)
+        if not template:
+            _dispatch_skip(cursor, client_id, phone, subject, "No notification message is configured.")
+            return False
+        name = f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip() or "there"
+        message = api_mod.fill_notification_message(template, {**(values or {}), "name": name}).strip()
+        if not message:
+            return False
+        result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+        return bool(result.get("ok"))
+    except Exception as error:
+        print(f"event=staff-sms event={event_key} staff={staff_id} error={error}", flush=True)
+        _dispatch_skip(cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.")
+        return False
+
+
+def ticket_staff_values(row):
+    """Shared {ticket}/{client} placeholders for staff ticket SMS."""
+    fault = str(row.get("kind") or "") == "fault"
+    if fault:
+        client = str(row.get("fault_client") or "").strip()
+    else:
+        client = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+    return {
+        "ticket": "fault ticket" if fault else "onboarding ticket",
+        "client": client or "a client",
+    }
+
+
+def notify_ticket_staff(cursor, row, event_key, actor_id=None, extra=None, skip=None):
+    """SMS the staff a ticket touches — its filer (staff_id) and the assigned
+    worker (assigned_to) — except the person who made this change and anyone
+    already covered by another event."""
+    client_id = str(row.get("client_id") or "")
+    targets = {str(row.get("staff_id") or ""), str(row.get("assigned_to") or "")} - {""}
+    if actor_id:
+        targets.discard(str(actor_id))
+    targets -= {str(item) for item in (skip or ())}
+    values = {**ticket_staff_values(row), **(extra or {})}
+    sent = False
+    for staff_id in targets:
+        try:
+            sent = notify_staff(cursor, client_id, staff_id, event_key, values) or sent
+        except Exception as error:
+            print(
+                f"event=staff-sms event={event_key} ticket={row.get('id')} staff={staff_id} error={error}",
+                flush=True,
+            )
+    return sent
+
+
+def notify_ticket_status(cursor, row, status_text, actor_id=None, skip=None):
+    return notify_ticket_staff(
+        cursor, row, "ticketUpdated", actor_id=actor_id, extra={"status": status_text}, skip=skip
+    )
+
+
+def notify_subscriber_transition(cursor, client_id, subscriber_id, new_status, old_status=None):
+    """Tell the staff member who brought a client in when that client's surf
+    state flips — online, expired, or cut off."""
+    if not new_status or new_status == old_status:
+        return False
+    event_key = SUBSCRIBER_STATUS_EVENTS.get(str(new_status))
+    if not event_key:
+        return False
+    return notify_subscriber_staff(cursor, client_id, subscriber_id, event_key)
+
+
+def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key):
+    """SMS the staff member recorded on the subscriber (staff_id)."""
+    subject = NOTIFY_SUBJECTS.get(event_key, "Staff notification")
+    try:
+        row = _subscriber_billing_row(cursor, subscriber_id)
+    except Exception as error:
+        _lookup_failure(cursor, subscriber_id, subject, error)
+        return False
+    if not row or str(row.get("client_id") or "") != str(client_id):
+        return False
+    staff_id = str(row.get("staff_id") or "").strip()
+    if not staff_id:
+        return False
+    try:
+        values = subscriber_message_values(cursor, row)
+    except Exception:
+        values = {
+            "name": f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip() or "a client",
+            "package": str(row.get("package_name") or "internet package").strip(),
+        }
+    values["client"] = values.get("name") or "a client"
+    values["status"] = str(row.get("status") or "").replace("_", " ")
+    return notify_staff(cursor, client_id, staff_id, event_key, values)
 
 
 def subscriber_message_values(cursor, row, extra=None):
@@ -342,7 +502,7 @@ def _subscriber_billing_row(cursor, subscriber_id):
     cursor.execute(
         """
         SELECT s.id, s.client_id, s.first_name, s.last_name, s.phone, s.pppoe_username, s.status,
-               s.pay_token, s.wifi_ssid, s.wifi_password,
+               s.pay_token, s.wifi_ssid, s.wifi_password, s.staff_id,
                sub.expiry_date, sub.price, sub.billing_status,
                sub.ending_notice_on, sub.expired_notice_on,
                p.name AS package_name, d.name AS router_name

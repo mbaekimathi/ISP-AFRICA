@@ -92,13 +92,18 @@ def ensure_schema(cursor):
     cursor.execute("SHOW COLUMNS FROM pppoe_subscribers LIKE 'parent_id'")
     if cursor.fetchone() is None:
         cursor.execute("ALTER TABLE pppoe_subscribers ADD COLUMN parent_id CHAR(36) NULL")
+    # The staff member who brought the client in — used for employee
+    # notifications (their client online / cannot surf / expired).
+    cursor.execute("SHOW COLUMNS FROM pppoe_subscribers LIKE 'staff_id'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE pppoe_subscribers ADD COLUMN staff_id CHAR(36) NULL")
     # Phone uniqueness is per ISP account: the same subscriber can hold
     # accounts under different ISPs, and a repeated phone inside one account
     # becomes a sub-account (parent_id) rather than a conflict.
     cursor.execute("SHOW INDEX FROM pppoe_subscribers WHERE Key_name = 'uq_pppoe_phone'")
     if cursor.fetchone() is not None:
         cursor.execute("ALTER TABLE pppoe_subscribers DROP INDEX uq_pppoe_phone")
-    for index, columns in (("idx_pppoe_phone", "(client_id, phone)"), ("idx_pppoe_parent", "(parent_id)")):
+    for index, columns in (("idx_pppoe_phone", "(client_id, phone)"), ("idx_pppoe_parent", "(parent_id)"), ("idx_pppoe_staff", "(staff_id)")):
         cursor.execute("SHOW INDEX FROM pppoe_subscribers WHERE Key_name = %s", (index,))
         if cursor.fetchone() is None:
             cursor.execute(f"CREATE INDEX {index} ON pppoe_subscribers {columns}")
@@ -2485,7 +2490,7 @@ def provision_pending_onboardings(cursor):
     here matches the technician-submit path — restricted until paid."""
     cursor.execute(
         """
-        SELECT o.id, o.client_id, o.first_name, o.last_name, o.phone, o.email,
+        SELECT o.id, o.client_id, o.staff_id, o.first_name, o.last_name, o.phone, o.email,
                o.building_name, o.house_number, o.router_id, o.package_id, o.serial,
                o.pppoe_username, o.pppoe_password, o.wifi_ssid, o.wifi_password
         FROM isp_onboardings o
@@ -2518,10 +2523,16 @@ def provision_pending_onboardings(cursor):
                     "wifiPassword": row["wifi_password"] or "",
                 },
             )
+            if body.get("id") and row.get("staff_id"):
+                cursor.execute(
+                    "UPDATE pppoe_subscribers SET staff_id = COALESCE(staff_id, %s) WHERE id = %s",
+                    (row["staff_id"], body["id"]),
+                )
             if row["status"] == "completed" and body.get("id"):
                 # The dispatcher already confirmed the install — register the
                 # account fully so it lists and works like every other client.
-                activate(cursor, row["client_id"], body["id"])
+                # announce=False: the startup repair must not SMS staff.
+                activate(cursor, row["client_id"], body["id"], announce=False)
             created.append(row["id"])
         except Exception as error:
             print(f"event=onboarding-provision ticket={row['id']} error={error}", flush=True)
@@ -2669,6 +2680,12 @@ def disconnect_router_clients(cursor, client_id, router_id, actor_id, reason):
             (row["id"],),
         )
         log_event(cursor, client_id, row["id"], actor_id, "disconnected", reason)
+        try:
+            import pppoe_notify
+
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, row["id"], "disconnected", row["status"])
+        except Exception as error:
+            print(f"event=staff-sms sub={row['id']} error={error}", flush=True)
         coa_for(cursor, row, row["pppoe_username"])
         count += 1
     return count
@@ -2709,6 +2726,12 @@ def sync_subscription_states(cursor, client_id):
                 (row["id"],),
             )
         log_event(cursor, client_id, row["id"], client_id, nxt, "Scheduled from the start or expiry date.")
+        try:
+            import pppoe_notify
+
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, row["id"], nxt, row["status"])
+        except Exception as error:
+            print(f"event=staff-sms sub={row['id']} error={error}", flush=True)
         changed.append(row["id"])
     return changed
 
@@ -2784,7 +2807,7 @@ def reconcile_all(connect):
         db.close()
 
 
-def set_status(cursor, client_id, subscriber_id, status, billing, reason, active):
+def set_status(cursor, client_id, subscriber_id, status, billing, reason, active, announce=True):
     row = require_owned(cursor, client_id, subscriber_id)
     was_surfing = subscription_can_surf(row, date.today())
     begin(cursor)
@@ -2801,6 +2824,13 @@ def set_status(cursor, client_id, subscriber_id, status, billing, reason, active
     except Exception as error:
         abort(cursor)
         raise PppoeError(400, "The RADIUS update failed, so the client was left unchanged.") from error
+    if announce:
+        try:
+            import pppoe_notify
+
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, status, row["status"])
+        except Exception as error:
+            print(f"event=staff-sms sub={subscriber_id} error={error}", flush=True)
     # A session that was already surfing keeps surfing — only disconnect when
     # access was just granted (re-auth into subscribed) or just revoked.
     coa = "unchanged" if was_surfing and active else coa_for(cursor, row, row["pppoe_username"])
@@ -3004,6 +3034,14 @@ def renew(cursor, client_id, subscriber_id, payload):
         pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing)
     except Exception as error:
         print(f"event=pppoe-payment-sms sub={subscriber_id} error={error}", flush=True)
+    if not was_surfing:
+        # The account just came online — tell the staff member who owns it.
+        try:
+            import pppoe_notify
+
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, "active", None)
+        except Exception as error:
+            print(f"event=staff-sms sub={subscriber_id} error={error}", flush=True)
     body = subscriber_detail(cursor, client_id, subscriber_id)
     body["coa"] = "unchanged" if was_surfing else coa_for(cursor, row, row["pppoe_username"])
     body["daysPurchased"] = days
@@ -3085,6 +3123,8 @@ def adjust_days(cursor, client_id, subscriber_id, payload):
         import pppoe_notify
 
         pppoe_notify.notify_access_adjusted(cursor, subscriber_id, days)
+        if status != old_status:
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, status, old_status)
     except Exception as error:
         print(f"event=pppoe-adjust-sms sub={subscriber_id} error={error}", flush=True)
     body = subscriber_detail(cursor, client_id, subscriber_id)
@@ -3093,7 +3133,7 @@ def adjust_days(cursor, client_id, subscriber_id, payload):
     return body
 
 
-def activate(cursor, client_id, subscriber_id):
+def activate(cursor, client_id, subscriber_id, announce=True):
     row = require_owned(cursor, client_id, subscriber_id)
     if as_day(row["next_due_date"]) is None:
         start = as_day(row["sub_start"]) or date.today()
@@ -3104,7 +3144,7 @@ def activate(cursor, client_id, subscriber_id):
             (start, due, expiry, subscriber_id),
         )
         cursor.execute("UPDATE pppoe_subscribers SET start_date = %s WHERE id = %s", (start, subscriber_id))
-    return set_status(cursor, client_id, subscriber_id, "active", None, "Activated.", True)
+    return set_status(cursor, client_id, subscriber_id, "active", None, "Activated.", True, announce)
 
 
 def reactivate(cursor, client_id, subscriber_id, payload):

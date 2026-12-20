@@ -23,6 +23,7 @@ const kindLabels: Record<string, string> = {
   mikrotikNoInternet: "No internet",
   clientCannotSurf: "Client offline",
   clientsMoved: "Clients moved",
+  massDisconnect: "Mass disconnect",
   uplinkRenewalNear: "Uplink renewal",
   usageLimitHit: "Usage limit",
   subscriptionEnding: "Subscription",
@@ -53,7 +54,12 @@ function categoryOf(kind: string): CategoryKey {
   ) {
     return "mikrotik";
   }
-  if (kind === "clientCannotSurf" || kind === "clientsMoved" || kind === "subscriptionEnding") {
+  if (
+    kind === "clientCannotSurf" ||
+    kind === "clientsMoved" ||
+    kind === "massDisconnect" ||
+    kind === "subscriptionEnding"
+  ) {
     return "clients";
   }
   if (kind === "paymentsFailed" || kind === "gateway") {

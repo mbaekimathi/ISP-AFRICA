@@ -10,19 +10,24 @@ import { usePageMeta } from "@/hooks/usePageMeta";
 import { ApiRequestError, apiRequest } from "@/lib/api";
 import {
   clientNotificationEvents,
+  employeeNotificationEvents,
   hotspotNotificationEvents,
   meNotificationEvents,
   type IspClientNotificationKey,
+  type IspEmployeeNotificationKey,
   type IspHotspotNotificationKey,
   type IspMeNotificationKey,
 } from "@/lib/notificationMessages";
 import { SMS_PROVIDER_LABELS, type SmsProvider } from "@/components/communication/CommunicationFields";
+import { clientStaffRoles, type ClientStaffRole } from "@/lib/clientStaff";
 import { useAuth } from "@/providers/AuthProvider";
 
 type NotificationSettings = Record<IspMeNotificationKey, boolean>;
 type ClientNotificationSettings = Record<IspClientNotificationKey, boolean>;
 type HotspotNotificationSettings = Record<IspHotspotNotificationKey, boolean>;
-type Audience = "me" | "client" | "hotspot" | "custom";
+type EmployeeRoleSettings = Record<IspEmployeeNotificationKey, boolean>;
+type EmployeeNotificationSettings = Record<ClientStaffRole, EmployeeRoleSettings>;
+type Audience = "me" | "client" | "hotspot" | "employee" | "custom";
 type MessageMap<T extends string> = Partial<Record<T, string>>;
 
 type MessageClient = { id: string; name: string; phone: string };
@@ -37,9 +42,14 @@ type NotificationsPayload = {
   notifications: NotificationSettings;
   clientNotifications?: ClientNotificationSettings;
   hotspotNotifications?: HotspotNotificationSettings;
+  employeeNotifications?: EmployeeNotificationSettings;
   notificationMessages?: MessageMap<IspMeNotificationKey>;
   clientNotificationMessages?: MessageMap<IspClientNotificationKey>;
   hotspotNotificationMessages?: MessageMap<IspHotspotNotificationKey>;
+  employeeNotificationMessages?: MessageMap<IspEmployeeNotificationKey>;
+  notificationOptions?: {
+    massDisconnect?: { count?: number; windowMinutes?: number };
+  };
 };
 
 const meDefaults: NotificationSettings = {
@@ -48,6 +58,7 @@ const meDefaults: NotificationSettings = {
   mikrotikNoInternet: true,
   clientCannotSurf: true,
   clientsMoved: true,
+  massDisconnect: true,
   uplinkRenewalNear: true,
   usageLimitHit: true,
   subscriptionEnding: true,
@@ -75,6 +86,18 @@ const hotspotDefaults: HotspotNotificationSettings = {
   voucherActivated: true,
   maintenance: true,
 };
+
+const employeeRoleDefaults: EmployeeRoleSettings = {
+  ticketAssigned: true,
+  ticketUpdated: true,
+  clientOnline: true,
+  clientCannotSurf: true,
+  clientExpired: true,
+};
+
+const employeeDefaults: EmployeeNotificationSettings = Object.fromEntries(
+  clientStaffRoles.map((role) => [role.value, { ...employeeRoleDefaults }]),
+) as EmployeeNotificationSettings;
 
 function CustomMessagePanel() {
   const [recipients, setRecipients] = useState<MessageRecipients | null>(null);
@@ -308,10 +331,14 @@ export function IspNotificationSettingsPage() {
   const [toggles, setToggles] = useState<NotificationSettings>(meDefaults);
   const [clientToggles, setClientToggles] = useState<ClientNotificationSettings>(clientDefaults);
   const [hotspotToggles, setHotspotToggles] = useState<HotspotNotificationSettings>(hotspotDefaults);
+  const [employeeToggles, setEmployeeToggles] = useState<EmployeeNotificationSettings>(employeeDefaults);
+  const [employeeRole, setEmployeeRole] = useState<ClientStaffRole>("isp-technician");
   const [messages, setMessages] = useState<MessageMap<IspMeNotificationKey>>({});
   const [clientMessages, setClientMessages] = useState<MessageMap<IspClientNotificationKey>>({});
   const [hotspotMessages, setHotspotMessages] = useState<MessageMap<IspHotspotNotificationKey>>({});
+  const [employeeMessages, setEmployeeMessages] = useState<MessageMap<IspEmployeeNotificationKey>>({});
   const [savingMessageKey, setSavingMessageKey] = useState<string | null>(null);
+  const [disconnectAlert, setDisconnectAlert] = useState({ count: "5", windowMinutes: "5" });
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
@@ -321,9 +348,23 @@ export function IspNotificationSettingsPage() {
     setToggles({ ...meDefaults, ...body.notifications });
     setClientToggles({ ...clientDefaults, ...(body.clientNotifications ?? {}) });
     setHotspotToggles({ ...hotspotDefaults, ...(body.hotspotNotifications ?? {}) });
+    setEmployeeToggles(
+      Object.fromEntries(
+        clientStaffRoles.map((role) => [
+          role.value,
+          { ...employeeRoleDefaults, ...(body.employeeNotifications?.[role.value] ?? {}) },
+        ]),
+      ) as EmployeeNotificationSettings,
+    );
     setMessages(body.notificationMessages ?? {});
     setClientMessages(body.clientNotificationMessages ?? {});
     setHotspotMessages(body.hotspotNotificationMessages ?? {});
+    setEmployeeMessages(body.employeeNotificationMessages ?? {});
+    const mass = body.notificationOptions?.massDisconnect;
+    setDisconnectAlert({
+      count: String(mass?.count ?? 5),
+      windowMinutes: String(mass?.windowMinutes ?? 5),
+    });
     setLoaded(true);
   }, []);
 
@@ -346,7 +387,7 @@ export function IspNotificationSettingsPage() {
   }, [apply, user]);
 
   async function saveMessage(
-    scope: "me" | "client" | "hotspot",
+    scope: "me" | "client" | "hotspot" | "employee",
     key: string,
     message: string | null,
   ) {
@@ -382,7 +423,7 @@ export function IspNotificationSettingsPage() {
         description="Enable or disable each alert, preview the message that will be sent, and add or edit the wording."
       />
       <div className="mt-6">
-        <SoundAlertsCard apiBase="/api/notifications" scope="client" />
+        <SoundAlertsCard apiBase="/api/notifications" scope="client" className="max-w-3xl" />
       </div>
       {error && audience !== "custom" ? (
         <p className="mt-4 notice" role="alert">
@@ -394,7 +435,7 @@ export function IspNotificationSettingsPage() {
           {notice}
         </p>
       ) : null}
-      <div className="form-card mt-6 max-w-2xl">
+      <div className="form-card mt-6 max-w-3xl">
         <FormPicker
           label="Notification audience"
           value={audience}
@@ -407,6 +448,7 @@ export function IspNotificationSettingsPage() {
             { id: "me", label: "Notify me when" },
             { id: "client", label: "Notify client when" },
             { id: "hotspot", label: "Notify hotspot clients when" },
+            { id: "employee", label: "Notify employees when" },
             { id: "custom", label: "Custom message" },
           ]}
         />
@@ -427,6 +469,13 @@ export function IspNotificationSettingsPage() {
                   notifications: toggles,
                   clientNotifications: clientToggles,
                   hotspotNotifications: hotspotToggles,
+                  employeeNotifications: employeeToggles,
+                  notificationOptions: {
+                    massDisconnect: {
+                      count: Number(disconnectAlert.count) || 0,
+                      windowMinutes: Number(disconnectAlert.windowMinutes) || 0,
+                    },
+                  },
                 }),
               })
                 .then((body) => {
@@ -436,7 +485,9 @@ export function IspNotificationSettingsPage() {
                       ? "Hotspot notification settings saved."
                       : audience === "client"
                         ? "Client notification settings saved."
-                        : "Notification settings saved.",
+                        : audience === "employee"
+                          ? "Employee notification settings saved."
+                          : "Notification settings saved.",
                   );
                 })
                 .catch((cause: unknown) => {
@@ -446,15 +497,63 @@ export function IspNotificationSettingsPage() {
             }}
           >
             {audience === "me" ? (
-              <NotificationEventList
-                items={meNotificationEvents}
-                values={toggles}
-                messages={messages}
-                savingKey={savingMessageKey as IspMeNotificationKey | null}
-                onToggle={(key, enabled) => setToggles((current) => ({ ...current, [key]: enabled }))}
-                onSaveMessage={(key, message) => saveMessage("me", key, message)}
-                intro="Alerts for this ISP account — shown in the notifications feed and optional push sound. Use view to preview, then add or edit the message."
-              />
+              <>
+                <NotificationEventList
+                  items={meNotificationEvents}
+                  values={toggles}
+                  messages={messages}
+                  savingKey={savingMessageKey as IspMeNotificationKey | null}
+                  onToggle={(key, enabled) => setToggles((current) => ({ ...current, [key]: enabled }))}
+                  onSaveMessage={(key, message) => saveMessage("me", key, message)}
+                  intro="Alerts for this ISP account — shown in the notifications feed and optional push sound. Use view to preview, then add or edit the message."
+                />
+                <div
+                  className={
+                    toggles.massDisconnect
+                      ? "grid gap-2 rounded-lg border border-primary bg-primary/5 px-3 py-2.5"
+                      : "grid gap-2 rounded-lg border border-border px-3 py-2.5"
+                  }
+                >
+                  <p className="font-semibold text-foreground">Mass disconnect threshold</p>
+                  <p className="text-sm text-muted-foreground">
+                    How many client routers must drop together before the “Many client routers drop
+                    at once” alert fires. One client going offline — or drops spread over time —
+                    stays silent.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-sm text-foreground">
+                    <label htmlFor="mass-disconnect-count">Alert me when</label>
+                    <input
+                      id="mass-disconnect-count"
+                      type="number"
+                      min={2}
+                      max={500}
+                      required
+                      className="field w-20"
+                      value={disconnectAlert.count}
+                      onChange={(event) =>
+                        setDisconnectAlert((current) => ({ ...current, count: event.target.value }))
+                      }
+                    />
+                    <label htmlFor="mass-disconnect-minutes">or more clients disconnect within</label>
+                    <input
+                      id="mass-disconnect-minutes"
+                      type="number"
+                      min={1}
+                      max={60}
+                      required
+                      className="field w-20"
+                      value={disconnectAlert.windowMinutes}
+                      onChange={(event) =>
+                        setDisconnectAlert((current) => ({
+                          ...current,
+                          windowMinutes: event.target.value,
+                        }))
+                      }
+                    />
+                    <span>minutes.</span>
+                  </div>
+                </div>
+              </>
             ) : null}
             {audience === "client" ? (
               <NotificationEventList
@@ -478,13 +577,46 @@ export function IspNotificationSettingsPage() {
                 intro="Automatic SMS to hotspot guests through the communication API in use for this account. Toggle each event, preview the SMS, then add or edit the wording."
               />
             ) : null}
+            {audience === "employee" ? (
+              <>
+                <div className="rounded-lg border border-border bg-surface-muted/30 px-3 py-2.5">
+                  <FormPicker
+                    label="Employee role"
+                    value={employeeRole}
+                    onChange={(id) => setEmployeeRole(id as ClientStaffRole)}
+                    options={clientStaffRoles.map((role) => ({ id: role.value, label: role.label }))}
+                  />
+                  <p className="mt-1.5 text-caption text-muted-foreground">
+                    Each role has its own switches — a technician's alerts stay off for managers unless
+                    you enable them there too. Staff without a role get every alert.
+                  </p>
+                </div>
+                <NotificationEventList
+                  key={employeeRole}
+                  items={employeeNotificationEvents}
+                  values={employeeToggles[employeeRole] ?? employeeRoleDefaults}
+                  messages={employeeMessages}
+                  savingKey={savingMessageKey as IspEmployeeNotificationKey | null}
+                  onToggle={(key, enabled) =>
+                    setEmployeeToggles((current) => ({
+                      ...current,
+                      [employeeRole]: { ...current[employeeRole], [key]: enabled },
+                    }))
+                  }
+                  onSaveMessage={(key, message) => saveMessage("employee", key, message)}
+                  intro="Automatic SMS to staff phone numbers through the communication API in use for this account. A client belongs to the staff member who onboarded them. Toggle each event, preview the SMS, then add or edit the wording."
+                />
+              </>
+            ) : null}
             <div>
               <PrimaryButton type="submit" disabled={pending || !loaded}>
                 {audience === "hotspot"
                   ? "Save hotspot notifications"
                   : audience === "client"
                     ? "Save client notifications"
-                    : "Save notification settings"}
+                    : audience === "employee"
+                      ? "Save employee notifications"
+                      : "Save notification settings"}
               </PrimaryButton>
             </div>
           </form>

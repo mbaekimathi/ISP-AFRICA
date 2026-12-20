@@ -384,6 +384,19 @@ def _inject_base(body, content_type, prefix, cpe_ip="", cpe_port=0):
     return text.encode("utf-8")
 
 
+def _upstream_cookie(header):
+    """Router-bound cookies only — the dashboard's isp_*_session cookies must
+    never reach a client-controlled CPE."""
+    keep = []
+    for part in (header or "").split(";"):
+        item = part.strip()
+        name = item.split("=", 1)[0].strip().lower()
+        if not item or (name.startswith("isp_") and name.endswith("_session")):
+            continue
+        keep.append(item)
+    return "; ".join(keep)
+
+
 def _request_token(handler, path):
     """Session token + upstream path for this browser request.
 
@@ -430,24 +443,77 @@ def proxy_request(handler):
         return True
     body = handler.rfile.read(length) if length else b""
 
+    cpe_origin = f"http://{row['cpe_ip']}:{row['cpe_port']}"
     headers = {}
     for key, value in handler.headers.items():
         if key.lower() in HOP_BY_HOP:
             continue
-        if key.lower() == "authorization":
+        if key.lower() in {"authorization", "referer", "origin", "cookie", "accept-encoding"}:
             continue
         headers[key] = value
     headers["Host"] = f"{row['cpe_ip']}:{row['cpe_port']}"
     headers["Connection"] = "close"
-    headers["Authorization"] = "Basic " + base64.b64encode(
+    # Content-Encoding is stripped from upstream replies, so ask for a plain
+    # body — a gzip reply would otherwise reach the browser unreadable.
+    headers["Accept-Encoding"] = "identity"
+    cookie = _upstream_cookie(handler.headers.get("Cookie"))
+    if cookie:
+        headers["Cookie"] = cookie
+    # Re-anchor Referer/Origin on the CPE itself: firmware CSRF checks reject
+    # logins whose Referer carries the public proxy URL, and the router
+    # expects to see its own address.
+    referer = urlsplit(handler.headers.get("Referer") or "")
+    if referer.path.startswith(prefix):
+        suffix = referer.path[len(prefix) :]
+        headers["Referer"] = f"{cpe_origin}/{suffix}" + (f"?{referer.query}" if referer.query else "")
+    if handler.headers.get("Origin"):
+        headers["Origin"] = cpe_origin
+
+    browser_auth = (handler.headers.get("Authorization") or "").strip()
+    saved_basic = "Basic " + base64.b64encode(
         f"{row['cpe_user']}:{row['cpe_password']}".encode()
     ).decode()
+    # The credential the browser sent wins — that is the password typed into
+    # the router's own auth prompt. The saved login is only a fallback after
+    # the router itself answers 401: a wrong Basic header riding on a
+    # form-login POST (Tenda and similar) counts as a failed login and
+    # shadows the correct page password.
+    if browser_auth:
+        auth_chain = [browser_auth]
+    elif row.get("basic_auth"):
+        auth_chain = [saved_basic]
+    else:
+        auth_chain = [None, saved_basic]
 
-    conn = http.client.HTTPConnection(row["proxy_host"], row["proxy_port"], timeout=20)
+    upstream = None
+    payload = b""
+    for index, auth in enumerate(auth_chain):
+        attempt_headers = dict(headers)
+        if auth:
+            attempt_headers["Authorization"] = auth
+        conn = http.client.HTTPConnection(row["proxy_host"], row["proxy_port"], timeout=20)
+        try:
+            conn.request(handler.command, upstream_path, body=body or None, headers=attempt_headers)
+            upstream = conn.getresponse()
+            payload = upstream.read()
+        except (OSError, http.client.HTTPException) as error:
+            conn.close()
+            handler.send_error(502, f"The client router page did not answer ({error}).")
+            return True
+        finally:
+            conn.close()
+        if upstream.status == 401 and index + 1 < len(auth_chain):
+            continue
+        if auth == saved_basic and upstream.status != 401:
+            # Saved login worked once — send it upfront on later requests so
+            # Basic-auth CPEs stop paying a challenge round-trip per asset.
+            with _LOCK:
+                live = _SESSIONS.get(token)
+                if live:
+                    live["basic_auth"] = True
+        break
+
     try:
-        conn.request(handler.command, upstream_path, body=body or None, headers=headers)
-        upstream = conn.getresponse()
-        payload = upstream.read()
         content_type = upstream.getheader("Content-Type") or ""
         payload = _inject_base(payload, content_type, prefix, row["cpe_ip"], row["cpe_port"])
         handler.send_response(upstream.status, upstream.reason)
@@ -467,6 +533,4 @@ def proxy_request(handler):
             handler.wfile.write(payload)
     except (OSError, http.client.HTTPException) as error:
         handler.send_error(502, f"The client router page did not answer ({error}).")
-    finally:
-        conn.close()
     return True

@@ -1,5 +1,9 @@
 import base64
+import http.server
+import io
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -12,6 +16,87 @@ import routeros_api
 
 def sentence(*words):
     return routeros_api.encode_sentence(words)
+
+
+class FakeBrowser:
+    """Minimal BaseHTTPRequestHandler stand-in for proxy_request."""
+
+    def __init__(self, path, headers=None, body=b"", command="GET"):
+        self.path = path
+        self.headers = dict(headers or {})
+        self.command = command
+        self.rfile = io.BytesIO(body)
+        self.wfile = io.BytesIO()
+        self.status = None
+        self.error = None
+        self.sent_headers = []
+
+    def send_response(self, status, reason=None):
+        self.status = status
+
+    def send_header(self, key, value):
+        self.sent_headers.append((key, value))
+
+    def end_headers(self):
+        return None
+
+    def send_error(self, code, message=None):
+        self.status = code
+        self.error = message
+
+
+class RecordingCpe(http.server.BaseHTTPRequestHandler):
+    """CPE that 401s requests missing Authorization, else records them."""
+
+    seen = []
+    require_auth = True
+
+    def do_GET(self):
+        type(self).seen.append(
+            {
+                "authorization": self.headers.get("Authorization"),
+                "referer": self.headers.get("Referer"),
+                "cookie": self.headers.get("Cookie"),
+                "accept_encoding": self.headers.get("Accept-Encoding"),
+            }
+        )
+        if type(self).require_auth and not self.headers.get("Authorization"):
+            self.send_response(401)
+            self.send_header("WWW-Authenticate", 'Basic realm="cpe"')
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Content-Length", "3")
+        self.end_headers()
+        self.wfile.write(b"<p></p>")
+
+    def log_message(self, *_args):
+        return None
+
+
+def plant_session(port):
+    now = time.time()
+    remote_access._SESSIONS["tok"] = {
+        "token": "tok",
+        "client_id": "client-1",
+        "subscriber_id": "sub-1",
+        "tunnel_ip": "10.88.0.5",
+        "api_password": "api-secret",
+        "cpe_ip": "10.10.0.9",
+        "cpe_port": 80,
+        "cpe_user": "admin",
+        "cpe_password": "router-pass",
+        "listen_port": None,
+        "proxy_host": "127.0.0.1",
+        "proxy_port": port,
+        "mode": "direct",
+        "comment": "isp-centric-remote-access:ab12cd",
+        "created_at": now,
+        "expires_at": now + 600,
+        "last_used": now,
+    }
 
 
 class ScriptedSocket:
@@ -229,6 +314,79 @@ class RemoteAccessTests(unittest.TestCase):
     def test_basic_auth_header_encoding(self):
         expected = base64.b64encode(b"admin:secret").decode()
         self.assertEqual(expected, "YWRtaW46c2VjcmV0")
+
+    def test_upstream_cookie_drops_dashboard_sessions(self):
+        header = "isp_client_session=abc; password=router-cookie; isp_employee_session=def; theme=dark"
+        self.assertEqual(
+            remote_access._upstream_cookie(header),
+            "password=router-cookie; theme=dark",
+        )
+
+    def _run_cpe(self, cpe_class):
+        cpe_class.seen = []
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), cpe_class)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        return server, server.server_address[1]
+
+    def test_proxy_retries_saved_login_only_after_401(self):
+        server, port = self._run_cpe(RecordingCpe)
+        try:
+            plant_session(port)
+            handler = FakeBrowser(
+                "/api/pppoe/remote/tok/",
+                headers={
+                    "Referer": "https://dash.example/api/pppoe/remote/tok/",
+                    "Cookie": "isp_client_session=abc; routercookie=1",
+                },
+            )
+            self.assertTrue(remote_access.proxy_request(handler))
+            self.assertEqual(handler.status, 200)
+            # First upstream request carried no auth; the 401 challenge
+            # triggered the retry with the saved CPE login.
+            self.assertEqual(len(RecordingCpe.seen), 2)
+            self.assertIsNone(RecordingCpe.seen[0]["authorization"])
+            expected = "Basic " + base64.b64encode(b"admin:router-pass").decode()
+            self.assertEqual(RecordingCpe.seen[1]["authorization"], expected)
+            # Referer was re-anchored on the CPE and dashboard cookies dropped.
+            self.assertEqual(RecordingCpe.seen[0]["referer"], "http://10.10.0.9:80/")
+            self.assertNotIn("isp_client_session", RecordingCpe.seen[0]["cookie"])
+            self.assertIn("routercookie=1", RecordingCpe.seen[0]["cookie"])
+            self.assertEqual(RecordingCpe.seen[0]["accept_encoding"], "identity")
+            # Session remembers the CPE wants Basic — no more probe requests.
+            handler = FakeBrowser("/api/pppoe/remote/tok/", headers={})
+            self.assertTrue(remote_access.proxy_request(handler))
+            self.assertEqual(handler.status, 200)
+            self.assertEqual(len(RecordingCpe.seen), 3)
+            self.assertEqual(RecordingCpe.seen[2]["authorization"], expected)
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_proxy_never_sends_saved_login_to_form_cpe(self):
+        class FormCpe(RecordingCpe):
+            require_auth = False
+
+        server, port = self._run_cpe(FormCpe)
+        try:
+            plant_session(port)
+            handler = FakeBrowser("/api/pppoe/remote/tok/login.html", headers={})
+            self.assertTrue(remote_access.proxy_request(handler))
+            self.assertEqual(handler.status, 200)
+            # One request, no Authorization at all — a wrong Basic header can
+            # not shadow the form password the user types into the page.
+            self.assertEqual(len(FormCpe.seen), 1)
+            self.assertIsNone(FormCpe.seen[0]["authorization"])
+            # The browser's own Authorization is forwarded verbatim instead.
+            handler = FakeBrowser(
+                "/api/pppoe/remote/tok/login.html",
+                headers={"Authorization": "Basic dHlwZWQ6cGFzcw=="},
+            )
+            self.assertTrue(remote_access.proxy_request(handler))
+            self.assertEqual(FormCpe.seen[1]["authorization"], "Basic dHlwZWQ6cGFzcw==")
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 if __name__ == "__main__":

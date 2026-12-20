@@ -12,6 +12,7 @@ export type NotificationEventItem<T extends string> = {
   defaultMessage: string;
   placeholders?: string[];
   channel?: "push" | "sms";
+  group?: string;
 };
 
 const SAMPLE: Record<string, string> = {
@@ -35,6 +36,12 @@ const SAMPLE: Record<string, string> = {
   technician: "David Otieno",
   ssid: "Wanjiku-Home",
   wifiPassword: "SecurePass123",
+  count: "7",
+  routers: "Estate Tower A, Block B AP",
+  minutes: "5",
+  client: "Mary Njeri",
+  ticket: "onboarding ticket",
+  status: "completed",
 };
 
 export function fillNotificationMessage(template: string, values: Record<string, string> = SAMPLE) {
@@ -140,60 +147,91 @@ export function NotificationEventList<T extends string>({
     setEditKey(item.key);
   }
 
+  const groups = useMemo(() => {
+    const out: { name: string; items: NotificationEventItem<T>[] }[] = [];
+    for (const item of items) {
+      const name = item.group ?? "";
+      const last = out[out.length - 1];
+      if (last && last.name === name) {
+        last.items.push(item);
+      } else {
+        out.push({ name, items: [item] });
+      }
+    }
+    return out;
+  }, [items]);
+  const enabledCount = items.filter((item) => values[item.key]).length;
+
+  function renderItem(item: NotificationEventItem<T>) {
+    const enabled = values[item.key];
+    const customized = hasCustom(item);
+    const channel = item.channel === "sms" ? "SMS" : "Push alert";
+    return (
+      <div
+        key={item.key}
+        className={cn(
+          "grid gap-2 rounded-lg border px-3 py-2.5 transition-colors duration-fast ease-out",
+          enabled
+            ? "border-primary bg-primary/5 shadow-xs"
+            : "border-border hover:border-input hover:bg-surface-muted/50",
+        )}
+      >
+        <div className="flex items-start gap-3">
+          <div className="min-w-0 flex-1">
+            <p className="font-semibold text-foreground">{item.label}</p>
+            <p className="mt-0.5 text-sm text-muted-foreground">{item.detail}</p>
+            <p className="mt-1 text-caption text-muted-foreground">
+              {channel}
+              {customized ? " · custom message" : " · default message"}
+            </p>
+          </div>
+          <ToggleSwitch
+            enabled={enabled}
+            label={`${enabled ? "Disable" : "Enable"} ${item.label}`}
+            onChange={(next) => onToggle(item.key, next)}
+          />
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <IconAction label={`View ${item.label} message`} onClick={() => setPreviewKey(item.key)}>
+            <Eye className="h-4 w-4" aria-hidden="true" />
+          </IconAction>
+          {customized ? (
+            <IconAction label={`Edit ${item.label} message`} onClick={() => openEdit(item)}>
+              <Pencil className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
+          ) : (
+            <IconAction label={`Add ${item.label} message`} onClick={() => openEdit(item)}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+            </IconAction>
+          )}
+          {savingKey === item.key ? (
+            <span className="text-caption text-muted-foreground">Saving…</span>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <>
-      <fieldset className="grid gap-3">
+      <fieldset className="grid gap-4">
         <legend className="sr-only">{intro}</legend>
-        <p className="text-sm text-muted-foreground">{intro}</p>
-        {items.map((item) => {
-          const enabled = values[item.key];
-          const customized = hasCustom(item);
-          const channel = item.channel === "sms" ? "SMS" : "Push alert";
-          return (
-            <div
-              key={item.key}
-              className={cn(
-                "grid gap-2 rounded-lg border px-3 py-2.5 transition-colors duration-fast ease-out",
-                enabled
-                  ? "border-primary bg-primary/5 shadow-xs"
-                  : "border-border hover:border-input hover:bg-surface-muted/50",
-              )}
-            >
-              <div className="flex items-start gap-3">
-                <div className="min-w-0 flex-1">
-                  <p className="font-semibold text-foreground">{item.label}</p>
-                  <p className="mt-0.5 text-sm text-muted-foreground">{item.detail}</p>
-                  <p className="mt-1 text-caption text-muted-foreground">
-                    {channel}
-                    {customized ? " · custom message" : " · default message"}
-                  </p>
-                </div>
-                <ToggleSwitch
-                  enabled={enabled}
-                  label={`${enabled ? "Disable" : "Enable"} ${item.label}`}
-                  onChange={(next) => onToggle(item.key, next)}
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <IconAction label={`View ${item.label} message`} onClick={() => setPreviewKey(item.key)}>
-                  <Eye className="h-4 w-4" aria-hidden="true" />
-                </IconAction>
-                {customized ? (
-                  <IconAction label={`Edit ${item.label} message`} onClick={() => openEdit(item)}>
-                    <Pencil className="h-4 w-4" aria-hidden="true" />
-                  </IconAction>
-                ) : (
-                  <IconAction label={`Add ${item.label} message`} onClick={() => openEdit(item)}>
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                  </IconAction>
-                )}
-                {savingKey === item.key ? (
-                  <span className="text-caption text-muted-foreground">Saving…</span>
-                ) : null}
-              </div>
-            </div>
-          );
-        })}
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <p className="text-sm text-muted-foreground">{intro}</p>
+          <span className="shrink-0 rounded-full border border-border bg-surface-muted px-2 py-0.5 text-caption font-semibold text-muted-foreground">
+            {enabledCount} of {items.length} on
+          </span>
+        </div>
+        {groups.map((group) => (
+          <section key={group.name || "events"} className="grid gap-2.5">
+            {group.name ? (
+              <h3 className="border-b border-border/70 pb-1.5 text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+                {group.name}
+              </h3>
+            ) : null}
+            {group.items.map(renderItem)}
+          </section>
+        ))}
       </fieldset>
 
       <Dialog.Root open={Boolean(previewItem)} onOpenChange={(open) => !open && setPreviewKey(null)}>

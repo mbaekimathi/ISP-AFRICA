@@ -96,6 +96,47 @@ metric UI (`MetricCard`, `Sparkline`, tone helpers, `HealthDrop`) lives in
 `components/performance/MetricCard.tsx`, also used by the director
 `SystemPerformancePage`.
 
+## Mass disconnect
+
+`detect_mass_disconnects` runs inside `radius_sweep_loop` (every
+`ISP_RADIUS_SWEEP_SECONDS`, default 60) and clusters `radacct` stops per ISP
+account: a burst anchored at its first stop absorbs every stop within
+`mass_disconnect_minutes`, and ≥ `mass_disconnect_count` distinct
+`pppoe_username`s writes one deduped `gateway_notifications` row (kind
+`massDisconnect`, deterministic `uuid5` id — repeat sweeps UPDATE the count
+instead of re-alerting). Stops the system caused (`superseded`, `admin-reset`,
+`nas-request`, `host-request`, `session-timeout`, `idle-timeout`, `user-error`,
+`callback`, `port-preempted`) are ignored so expiry sweeps, staff kicks, and
+re-dials can't fire a false outage. Settings live on
+`isp_notification_settings` (`mass_disconnect` toggle + `mass_disconnect_count`
+2–500 + `mass_disconnect_minutes` 1–60) under the "me" audience on
+`/account/settings/isp-notifications/settings`, transported as
+`notificationOptions.massDisconnect.{count,windowMinutes}` on `/api/notifications`.
+`gateway_feed_items` passes a notice's `kind` through when it matches a known
+notification key, so the alert files under Clients — unknown kinds stay
+`gateway`/Billing.
+
+## Employee notifications
+
+The "Notify employees when" audience on
+`account/settings/isp-notifications/settings` texts ISP staff
+(`isp_client_employees.phone`) through the account SMS gateway — keys in
+`ISP_EMPLOYEE_NOTIFICATION_TOGGLES` / `ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES`
+(`api.py`), `isp_employee_notification_settings` per (client, role) — the
+settings page has a role sub-picker (`clientStaffRoles`) and
+`employeeNotifications` on `/api/notifications` is keyed by role; staff with
+no role row get the defaults (all on). `employee_pref_enabled` in
+`pppoe_notify` gates on the recipient's role. Templates under
+`audience='employee'` in `isp_notification_messages`. Senders live in
+`pppoe_notify`: `notify_staff` (one employee), `notify_ticket_status`
+(filer + assignee minus the actor), `notify_subscriber_transition`
+(`SUBSCRIBER_STATUS_EVENTS`: active→`clientOnline`, expired→`clientExpired`,
+suspended/disconnected/cancelled→`clientCannotSurf`). "Their client" is
+`pppoe_subscribers.staff_id` — set by `_claim_subscriber_staff`
+(`COALESCE`, first claimer wins) wherever a ticket provisions a subscriber;
+`set_status`/`activate` take `announce=False` to stay silent during the
+startup `provision_pending_onboardings` repair.
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API

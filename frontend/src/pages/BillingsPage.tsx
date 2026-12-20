@@ -186,6 +186,47 @@ function dayHeading(key: string) {
   return parsed.toLocaleDateString("en-KE", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 }
 
+function monthKey(createdAt: string) {
+  return dayKey(createdAt).slice(0, 7);
+}
+
+function monthLabel(key: string) {
+  const parsed = new Date(`${key}-15T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return key;
+  return parsed.toLocaleDateString("en-KE", { month: "short", year: "numeric" });
+}
+
+function eachMonth(fromKey: string, toKey: string) {
+  const months: string[] = [];
+  let [year, month] = fromKey.split("-").map(Number);
+  const [endYear, endMonth] = toKey.split("-").map(Number);
+  if (!year || !month || !endYear || !endMonth) return months;
+  while (year < endYear || (year === endYear && month <= endMonth)) {
+    months.push(`${year}-${String(month).padStart(2, "0")}`);
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+    if (months.length >= 240) break;
+  }
+  return months;
+}
+
+type ClientMonthCell = {
+  amount: number;
+  methods: string[];
+  count: number;
+};
+
+type ClientReportRow = {
+  key: string;
+  customer: string;
+  contact: string;
+  cells: Map<string, ClientMonthCell>;
+  total: number;
+};
+
 function MetricChip({
   icon: Icon,
   label,
@@ -561,6 +602,65 @@ export function BillingsPage() {
   const outstandingDue = report ? Number(report.outstanding) > 0 : false;
   const accountClear = report ? Number(report.outstanding) <= 0 : false;
 
+  const reportMonths = useMemo(() => {
+    let startKey = range.from ? range.from.slice(0, 7) : "";
+    let endKey = range.to ? range.to.slice(0, 7) : "";
+    if (!startKey || !endKey) {
+      const dataKeys = transactions
+        .map((item) => monthKey(item.createdAt))
+        .filter((key) => /^\d{4}-\d{2}$/.test(key))
+        .sort();
+      if (!startKey) startKey = dataKeys[0] ?? "";
+      if (!endKey) endKey = dataKeys[dataKeys.length - 1] ?? "";
+    }
+    if (!startKey || !endKey) return [];
+    return eachMonth(startKey, endKey);
+  }, [range, transactions]);
+
+  const clientReport = useMemo(() => {
+    const rows = new Map<string, ClientReportRow>();
+    for (const item of transactions) {
+      if (!isCredit(item)) continue;
+      const customer = item.customer || paymentMode(item);
+      const contact = item.contact || "";
+      const key = `${customer}|${contact}`;
+      let row = rows.get(key);
+      if (!row) {
+        row = { key, customer, contact, cells: new Map(), total: 0 };
+        rows.set(key, row);
+      }
+      const key2 = monthKey(item.createdAt);
+      let cell = row.cells.get(key2);
+      if (!cell) {
+        cell = { amount: 0, methods: [], count: 0 };
+        row.cells.set(key2, cell);
+      }
+      const amount = Number(item.amount);
+      if (Number.isFinite(amount)) {
+        cell.amount += amount;
+        row.total += amount;
+      }
+      const method = paymentMode(item);
+      if (!cell.methods.includes(method)) cell.methods.push(method);
+      cell.count += 1;
+    }
+    return Array.from(rows.values()).sort(
+      (a, b) => a.customer.localeCompare(b.customer) || a.contact.localeCompare(b.contact),
+    );
+  }, [transactions]);
+
+  const monthTotals = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const row of clientReport) {
+      for (const [key, cell] of row.cells) {
+        totals.set(key, (totals.get(key) ?? 0) + cell.amount);
+      }
+    }
+    return totals;
+  }, [clientReport]);
+
+  const reportTotal = useMemo(() => clientReport.reduce((sum, row) => sum + row.total, 0), [clientReport]);
+
   const periodLabel = useMemo(() => {
     if (mode === "day") return day || "Day";
     if (mode === "month") return month || "Month";
@@ -817,6 +917,141 @@ export function BillingsPage() {
             </>
           ) : null}
         </form>
+      </section>
+
+      <section
+        className="card mt-4 overflow-hidden"
+        style={{ animation: "port-rise 480ms var(--ease-out) 40ms both" }}
+      >
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface-muted/40 px-4 py-3 sm:px-5">
+          <span
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+            aria-hidden="true"
+          >
+            <CalendarRange className="h-4 w-4" />
+          </span>
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">Client report by month</h2>
+            <p className="text-[11px] text-muted-foreground">
+              Payments collected per client
+              {report ? ` · ${clientReport.length} client${clientReport.length === 1 ? "" : "s"}` : ""}
+            </p>
+          </div>
+          <p className="ml-auto inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <Banknote className="h-3.5 w-3.5" aria-hidden="true" />
+            <span className="tabular">{report ? money(reportTotal) : "…"}</span>
+          </p>
+        </div>
+
+        {report && clientReport.length === 0 ? (
+          <div className="p-4 sm:p-5">
+            <EmptyState
+              icon={<Inbox className="h-5 w-5" />}
+              title="No payments"
+              description="No client payments match these filters. Try a different service or period."
+            />
+          </div>
+        ) : !report && !message ? (
+          <div className="overflow-x-auto">
+            <table className="data-table min-w-[40rem]">
+              <thead>
+                <tr>
+                  <th className="px-5 py-3 font-medium">Client</th>
+                  <th className="px-5 py-3 text-right font-medium">Month</th>
+                  <th className="px-5 py-3 text-right font-medium">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Array.from({ length: 5 }, (_, index) => (
+                  <tr key={index} aria-hidden="true">
+                    <td className="px-5 py-3.5">
+                      <div className="skeleton h-4 w-36" />
+                      <div className="skeleton mt-1.5 h-3 w-24" />
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <div className="skeleton ml-auto h-4 w-16" />
+                    </td>
+                    <td className="px-5 py-3.5 text-right">
+                      <div className="skeleton ml-auto h-4 w-16" />
+                    </td>
+                  </tr>
+                ))}
+                <tr className="sr-only">
+                  <td colSpan={3}>Loading the client report…</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th className="sticky left-0 z-10 min-w-44 bg-surface px-5 py-3 font-medium">Client</th>
+                  {reportMonths.map((key) => (
+                    <th key={key} className="whitespace-nowrap px-5 py-3 text-right font-medium">
+                      {monthLabel(key)}
+                    </th>
+                  ))}
+                  <th className="whitespace-nowrap px-5 py-3 text-right font-medium">Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                {clientReport.map((row) => (
+                  <tr key={row.key}>
+                    <td className="sticky left-0 z-10 max-w-56 bg-surface px-5 py-3">
+                      <p className="truncate font-semibold tracking-tight" title={row.customer}>
+                        {row.customer}
+                      </p>
+                      {row.contact ? (
+                        <p className="mt-0.5 truncate text-xs text-muted-foreground" title={row.contact}>
+                          {row.contact}
+                        </p>
+                      ) : null}
+                    </td>
+                    {reportMonths.map((key) => {
+                      const cell = row.cells.get(key);
+                      return (
+                        <td key={key} className="whitespace-nowrap px-5 py-3 text-right align-top">
+                          {cell ? (
+                            <div title={`${cell.count} payment${cell.count === 1 ? "" : "s"}`}>
+                              <p className="font-semibold tabular tracking-tight text-success">
+                                {money(cell.amount)}
+                              </p>
+                              <p className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                                {cell.methods.join(" · ")}
+                              </p>
+                            </div>
+                          ) : (
+                            <span className="text-muted-foreground">—</span>
+                          )}
+                        </td>
+                      );
+                    })}
+                    <td className="whitespace-nowrap px-5 py-3 text-right align-top">
+                      <span className="font-semibold tabular tracking-tight">{money(row.total)}</span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot>
+                <tr>
+                  <td className="sticky left-0 z-10 bg-surface px-5 py-3 text-xs font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+                    Total collected
+                  </td>
+                  {reportMonths.map((key) => (
+                    <td key={key} className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular">
+                      {monthTotals.get(key) ? money(monthTotals.get(key) as number) : "—"}
+                    </td>
+                  ))}
+                  <td className="whitespace-nowrap px-5 py-3 text-right font-semibold tabular">
+                    {money(reportTotal)}
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </section>
 
       <section className="mt-6" style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}>

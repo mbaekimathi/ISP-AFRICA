@@ -6,6 +6,7 @@ export type IspMeNotificationKey =
   | "mikrotikNoInternet"
   | "clientCannotSurf"
   | "clientsMoved"
+  | "massDisconnect"
   | "uplinkRenewalNear"
   | "usageLimitHit"
   | "subscriptionEnding"
@@ -31,6 +32,13 @@ export type IspHotspotNotificationKey =
   | "voucherActivated"
   | "maintenance";
 
+export type IspEmployeeNotificationKey =
+  | "ticketAssigned"
+  | "ticketUpdated"
+  | "clientOnline"
+  | "clientCannotSurf"
+  | "clientExpired";
+
 export type CompanyNotificationKey =
   | "serverUnreachable"
   | "mikrotikUnreachable"
@@ -48,6 +56,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["router", "site"],
     defaultMessage: "Router {router} at {site} was onboarded and is under management.",
+    group: "Routers & network",
   },
   {
     key: "mikrotikUnreachable",
@@ -56,6 +65,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["router", "reason"],
     defaultMessage: "{router} is unreachable: {reason}.",
+    group: "Routers & network",
   },
   {
     key: "mikrotikNoInternet",
@@ -64,22 +74,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["router"],
     defaultMessage: "{router} is online but has no internet on its uplinks.",
-  },
-  {
-    key: "clientCannotSurf",
-    label: "A client cannot surf",
-    detail: "Alert when a subscriber is connected but cannot reach the internet.",
-    channel: "push",
-    placeholders: ["name", "router"],
-    defaultMessage: "{name} on {router} is connected but cannot surf.",
-  },
-  {
-    key: "clientsMoved",
-    label: "Clients are moved between MikroTiks",
-    detail: "Alert when PPPoE clients are transferred from one MikroTik to another on Import Clients.",
-    channel: "push",
-    placeholders: ["count", "from", "to"],
-    defaultMessage: "{count} client(s) moved from {from} to {to}.",
+    group: "Routers & network",
   },
   {
     key: "uplinkRenewalNear",
@@ -88,6 +83,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["router", "provider", "expiry", "days"],
     defaultMessage: "{router} uplink {provider} renews on {expiry} ({days} day(s) left).",
+    group: "Routers & network",
   },
   {
     key: "usageLimitHit",
@@ -96,6 +92,36 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["router", "period", "limit", "used"],
     defaultMessage: "{router} hit the {period} usage limit of {limit} ({used} used).",
+    group: "Routers & network",
+  },
+  {
+    key: "clientCannotSurf",
+    label: "A client cannot surf",
+    detail: "Alert when a subscriber is connected but cannot reach the internet.",
+    channel: "push",
+    placeholders: ["name", "router"],
+    defaultMessage: "{name} on {router} is connected but cannot surf.",
+    group: "Clients",
+  },
+  {
+    key: "clientsMoved",
+    label: "Clients are moved between MikroTiks",
+    detail: "Alert when PPPoE clients are transferred from one MikroTik to another on Import Clients.",
+    channel: "push",
+    placeholders: ["count", "from", "to"],
+    defaultMessage: "{count} client(s) moved from {from} to {to}.",
+    group: "Clients",
+  },
+  {
+    key: "massDisconnect",
+    label: "Many client routers drop at once",
+    detail:
+      "Alert when a set number of PPPoE clients lose their sessions within minutes of each other — a likely power, AP, or uplink fault. A single drop, or drops spread over time, stays silent.",
+    channel: "push",
+    placeholders: ["count", "routers", "minutes"],
+    defaultMessage:
+      "{count} clients on {routers} disconnected within {minutes} minute(s) — check for a power, AP, or uplink fault.",
+    group: "Clients",
   },
   {
     key: "subscriptionEnding",
@@ -104,6 +130,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     channel: "push",
     placeholders: ["name", "package", "expiry"],
     defaultMessage: "{name}'s {package} package ends on {expiry}.",
+    group: "Clients",
   },
   {
     key: "communicationsFailed",
@@ -111,6 +138,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     detail: "Alert when the SMS, WhatsApp, or email API in use stops working.",
     channel: "push",
     defaultMessage: "The communications API for this account stopped working. Check Communications settings.",
+    group: "Account & APIs",
   },
   {
     key: "paymentsFailed",
@@ -118,6 +146,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     detail: "Alert when the payment API in use stops working.",
     channel: "push",
     defaultMessage: "The payments API for this account stopped working. Check payment settings.",
+    group: "Account & APIs",
   },
   {
     key: "serverUnreachable",
@@ -125,6 +154,7 @@ export const meNotificationEvents: NotificationEventItem<IspMeNotificationKey>[]
     detail: "Alert when this portal loses contact with the account service.",
     channel: "push",
     defaultMessage: "This portal lost contact with the account service. Check connectivity and try again.",
+    group: "Account & APIs",
   },
 ];
 
@@ -138,6 +168,65 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     placeholders: ["name", "package", "username", "password", "amount", "link", "ssid", "wifiPassword"],
     defaultMessage:
       "Hi {name}, your {package} account has been created. Pay KSh {amount} to activate it: {link}",
+    group: "Account",
+  },
+  {
+    key: "accountActivated",
+    label: "Their account is activated",
+    detail: "Welcome the PPPoE subscriber when a new account or package starts.",
+    channel: "sms",
+    placeholders: ["name", "package", "expiry", "ssid", "wifiPassword"],
+    defaultMessage: "Welcome {name}. Your {package} account is now active until {expiry}.",
+    group: "Account",
+  },
+  {
+    key: "accountPaused",
+    label: "Their account is paused",
+    detail: "Tell the PPPoE subscriber when their line is paused or restricted.",
+    channel: "sms",
+    placeholders: ["name"],
+    defaultMessage: "Hi {name}, your internet account has been paused. Contact support if you need it restored.",
+    group: "Account",
+  },
+  {
+    key: "accessAdjusted",
+    label: "Their access days are adjusted",
+    detail: "Message the PPPoE subscriber when staff add or remove days on their account without a payment.",
+    channel: "sms",
+    placeholders: ["name", "days", "package", "expiry"],
+    defaultMessage:
+      "Hi {name}, your {package} access was adjusted by {days} day(s) — it now runs until {expiry}.",
+    group: "Account",
+  },
+  {
+    key: "subscriptionEnding",
+    label: "Their subscription is ending",
+    detail: "Message the PPPoE subscriber a day before their package expires, with a payment link.",
+    channel: "sms",
+    placeholders: ["name", "package", "expiry", "link", "amount"],
+    defaultMessage:
+      "Hi {name}, your {package} subscription ends on {expiry}. Pay now to renew before service stops: {link}",
+    group: "Billing",
+  },
+  {
+    key: "subscriptionExpired",
+    label: "Their subscription has expired",
+    detail: "Message the PPPoE subscriber when their package ends, with a payment link to reconnect.",
+    channel: "sms",
+    placeholders: ["name", "package", "link", "amount"],
+    defaultMessage:
+      "Hi {name}, your {package} subscription has expired and service has stopped. Pay here to reconnect: {link}",
+    group: "Billing",
+  },
+  {
+    key: "paymentReceived",
+    label: "A payment is received",
+    detail: "Confirm the payment and renewed expiry after a successful top-up.",
+    channel: "sms",
+    placeholders: ["name", "amount", "package", "expiry"],
+    defaultMessage:
+      "Hi {name}, payment of KSh {amount} received. Your {package} package is active until {expiry}.",
+    group: "Billing",
   },
   {
     key: "technicianAssigned",
@@ -148,58 +237,7 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     placeholders: ["name", "technician"],
     defaultMessage:
       "Hi {name}, a technician ({technician}) has been assigned to your service request and will contact you shortly.",
-  },
-  {
-    key: "subscriptionEnding",
-    label: "Their subscription is ending",
-    detail: "Message the PPPoE subscriber a day before their package expires, with a payment link.",
-    channel: "sms",
-    placeholders: ["name", "package", "expiry", "link", "amount"],
-    defaultMessage:
-      "Hi {name}, your {package} subscription ends on {expiry}. Pay now to renew before service stops: {link}",
-  },
-  {
-    key: "subscriptionExpired",
-    label: "Their subscription has expired",
-    detail: "Message the PPPoE subscriber when their package ends, with a payment link to reconnect.",
-    channel: "sms",
-    placeholders: ["name", "package", "link", "amount"],
-    defaultMessage:
-      "Hi {name}, your {package} subscription has expired and service has stopped. Pay here to reconnect: {link}",
-  },
-  {
-    key: "paymentReceived",
-    label: "A payment is received",
-    detail: "Confirm the payment and renewed expiry after a successful top-up.",
-    channel: "sms",
-    placeholders: ["name", "amount", "package", "expiry"],
-    defaultMessage:
-      "Hi {name}, payment of KSh {amount} received. Your {package} package is active until {expiry}.",
-  },
-  {
-    key: "accountActivated",
-    label: "Their account is activated",
-    detail: "Welcome the PPPoE subscriber when a new account or package starts.",
-    channel: "sms",
-    placeholders: ["name", "package", "expiry", "ssid", "wifiPassword"],
-    defaultMessage: "Welcome {name}. Your {package} account is now active until {expiry}.",
-  },
-  {
-    key: "accessAdjusted",
-    label: "Their access days are adjusted",
-    detail: "Message the PPPoE subscriber when staff add or remove days on their account without a payment.",
-    channel: "sms",
-    placeholders: ["name", "days", "package", "expiry"],
-    defaultMessage:
-      "Hi {name}, your {package} access was adjusted by {days} day(s) — it now runs until {expiry}.",
-  },
-  {
-    key: "accountPaused",
-    label: "Their account is paused",
-    detail: "Tell the PPPoE subscriber when their line is paused or restricted.",
-    channel: "sms",
-    placeholders: ["name"],
-    defaultMessage: "Hi {name}, your internet account has been paused. Contact support if you need it restored.",
+    group: "Support & maintenance",
   },
   {
     key: "maintenance",
@@ -209,6 +247,7 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     placeholders: ["name", "router"],
     defaultMessage:
       "Hi {name}, maintenance is affecting service on {router}. Surfing may be unavailable until work is finished.",
+    group: "Support & maintenance",
   },
 ];
 
@@ -220,6 +259,7 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
     channel: "sms",
     placeholders: ["name", "expiry"],
     defaultMessage: "Hi {name}, your hotspot session ends at {expiry}. Buy more time to stay online.",
+    group: "Sessions",
   },
   {
     key: "sessionExpired",
@@ -228,6 +268,16 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
     channel: "sms",
     placeholders: ["name"],
     defaultMessage: "Hi {name}, your hotspot session has expired. Purchase a new voucher to reconnect.",
+    group: "Sessions",
+  },
+  {
+    key: "voucherActivated",
+    label: "Their voucher is activated",
+    detail: "Tell the guest when a voucher is redeemed and surfing starts.",
+    channel: "sms",
+    placeholders: ["name", "voucher", "package", "expiry"],
+    defaultMessage: "Hi {name}, voucher {voucher} for {package} is active until {expiry}. Enjoy your session.",
+    group: "Sessions",
   },
   {
     key: "paymentReceived",
@@ -237,14 +287,7 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
     placeholders: ["package", "amount", "voucher", "vouchers"],
     defaultMessage:
       "Payment received for {package} (KSh {amount}). Voucher: {voucher}. Enter a voucher under Have a voucher? to connect.",
-  },
-  {
-    key: "voucherActivated",
-    label: "Their voucher is activated",
-    detail: "Tell the guest when a voucher is redeemed and surfing starts.",
-    channel: "sms",
-    placeholders: ["name", "voucher", "package", "expiry"],
-    defaultMessage: "Hi {name}, voucher {voucher} for {package} is active until {expiry}. Enjoy your session.",
+    group: "Billing",
   },
   {
     key: "maintenance",
@@ -254,6 +297,60 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
     placeholders: ["name", "router"],
     defaultMessage:
       "Hi {name}, maintenance is affecting hotspot service on {router}. Surfing may be unavailable until work is finished.",
+    group: "Support & maintenance",
+  },
+];
+
+export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotificationKey>[] = [
+  {
+    key: "ticketAssigned",
+    label: "They are assigned a ticket",
+    detail: "Message the staff member when an onboarding or fault ticket is allocated to them.",
+    channel: "sms",
+    placeholders: ["name", "ticket", "client"],
+    defaultMessage:
+      "Hi {name}, the {ticket} for {client} has been assigned to you — open Tickets to work on it.",
+    group: "Tickets",
+  },
+  {
+    key: "ticketUpdated",
+    label: "A ticket affecting them changes status",
+    detail:
+      "Message the staff who filed or are working a ticket when its status changes — e.g. when a client's activation closes it.",
+    channel: "sms",
+    placeholders: ["name", "ticket", "client", "status"],
+    defaultMessage: "Hi {name}, the {ticket} for {client} is now {status}.",
+    group: "Tickets",
+  },
+  {
+    key: "clientOnline",
+    label: "Their client gets online",
+    detail:
+      "Message the staff member who brought in the client when the account starts surfing — e.g. after an activation payment.",
+    channel: "sms",
+    placeholders: ["name", "client", "package", "expiry"],
+    defaultMessage: "Hi {name}, your client {client} is online — their {package} account is now surfing.",
+    group: "Clients they brought in",
+  },
+  {
+    key: "clientCannotSurf",
+    label: "Their client cannot surf",
+    detail:
+      "Message the staff member who brought in the client when the account is suspended, disconnected, or cancelled.",
+    channel: "sms",
+    placeholders: ["name", "client", "package", "status"],
+    defaultMessage: "Hi {name}, your client {client} cannot surf — their account is {status}.",
+    group: "Clients they brought in",
+  },
+  {
+    key: "clientExpired",
+    label: "Their client's account expires",
+    detail: "Message the staff member who brought in the client when the subscription runs out.",
+    channel: "sms",
+    placeholders: ["name", "client", "package", "expiry"],
+    defaultMessage:
+      "Hi {name}, your client {client}'s {package} account expired on {expiry}. Follow up for renewal.",
+    group: "Clients they brought in",
   },
 ];
 

@@ -3,11 +3,20 @@ import { Volume2 } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { apiRequest } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { subscribePush, type PushState } from "@/lib/pushAlerts";
 
 type PushInfo = { vapidPublicKey: string; devices: number };
 
-export function SoundAlertsCard({ apiBase, scope }: { apiBase: string; scope: string }) {
+export function SoundAlertsCard({
+  apiBase,
+  scope,
+  className,
+}: {
+  apiBase: string;
+  scope: string;
+  className?: string;
+}) {
   const [pushState, setPushState] = useState<PushState>("checking");
   const [pushEndpoint, setPushEndpoint] = useState("");
   const [busy, setBusy] = useState(false);
@@ -125,7 +134,7 @@ export function SoundAlertsCard({ apiBase, scope }: { apiBase: string; scope: st
   }
 
   return (
-    <div className="form-card max-w-2xl">
+    <div className={cn("form-card", className ?? "max-w-2xl")}>
       <div className="flex flex-wrap items-center gap-3">
         <Volume2 className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
         <h2 className="text-lg font-semibold">Sound alerts on this device</h2>

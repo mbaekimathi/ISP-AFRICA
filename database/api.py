@@ -1505,6 +1505,7 @@ ISP_NOTIFICATION_TOGGLES = {
     "mikrotikNoInternet": "mikrotik_no_internet",
     "clientCannotSurf": "client_cannot_surf",
     "clientsMoved": "clients_moved",
+    "massDisconnect": "mass_disconnect",
     "uplinkRenewalNear": "uplink_renewal_near",
     "usageLimitHit": "usage_limit_hit",
     "subscriptionEnding": "subscription_ending",
@@ -1538,6 +1539,15 @@ ISP_HOTSPOT_NOTIFICATION_TOGGLES = {
 }
 
 
+ISP_EMPLOYEE_NOTIFICATION_TOGGLES = {
+    "ticketAssigned": "ticket_assigned",
+    "ticketUpdated": "ticket_updated",
+    "clientOnline": "client_online",
+    "clientCannotSurf": "client_cannot_surf",
+    "clientExpired": "client_expired",
+}
+
+
 COMPANY_NOTIFICATION_DEFAULT_MESSAGES = {
     "serverUnreachable": "The company portal lost contact with the account service.",
     "mikrotikUnreachable": "{router} ({isp}) is unreachable: {reason}.",
@@ -1555,6 +1565,10 @@ ISP_NOTIFICATION_DEFAULT_MESSAGES = {
     "mikrotikNoInternet": "{router} is online but has no internet on its uplinks.",
     "clientCannotSurf": "{name} on {router} is connected but cannot surf.",
     "clientsMoved": "{count} client(s) moved from {from} to {to}.",
+    "massDisconnect": (
+        "{count} clients on {routers} disconnected within {minutes} minute(s) — "
+        "check for a power, AP, or uplink fault."
+    ),
     "uplinkRenewalNear": "{router} uplink {provider} renews on {expiry} ({days} day(s) left).",
     "usageLimitHit": "{router} hit the {period} usage limit of {limit} ({used} used).",
     "subscriptionEnding": "{name}'s {package} package ends on {expiry}.",
@@ -1617,10 +1631,28 @@ ISP_HOTSPOT_NOTIFICATION_DEFAULT_MESSAGES = {
 }
 
 
+ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES = {
+    "ticketAssigned": (
+        "Hi {name}, the {ticket} for {client} has been assigned to you — open Tickets to work on it."
+    ),
+    "ticketUpdated": "Hi {name}, the {ticket} for {client} is now {status}.",
+    "clientOnline": (
+        "Hi {name}, your client {client} is online — their {package} account is now surfing."
+    ),
+    "clientCannotSurf": (
+        "Hi {name}, your client {client} cannot surf — their account is {status}."
+    ),
+    "clientExpired": (
+        "Hi {name}, your client {client}'s {package} account expired on {expiry}. Follow up for renewal."
+    ),
+}
+
+
 ISP_NOTIFICATION_MESSAGE_DEFAULTS = {
     "me": ISP_NOTIFICATION_DEFAULT_MESSAGES,
     "client": ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES,
     "hotspot": ISP_HOTSPOT_NOTIFICATION_DEFAULT_MESSAGES,
+    "employee": ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES,
 }
 
 
@@ -3032,6 +3064,9 @@ def ensure_schema():
                   mikrotik_no_internet TINYINT NOT NULL DEFAULT 1,
                   client_cannot_surf TINYINT NOT NULL DEFAULT 1,
                   clients_moved TINYINT NOT NULL DEFAULT 1,
+                  mass_disconnect TINYINT NOT NULL DEFAULT 1,
+                  mass_disconnect_count INT NOT NULL DEFAULT 5,
+                  mass_disconnect_minutes INT NOT NULL DEFAULT 5,
                   uplink_renewal_near TINYINT NOT NULL DEFAULT 1,
                   usage_limit_hit TINYINT NOT NULL DEFAULT 1,
                   subscription_ending TINYINT NOT NULL DEFAULT 1,
@@ -3042,15 +3077,18 @@ def ensure_schema():
                 )
                 """
             )
-            for column in (
-                "clients_moved",
-                "uplink_renewal_near",
-                "usage_limit_hit",
+            for column, definition in (
+                ("clients_moved", "clients_moved TINYINT NOT NULL DEFAULT 1"),
+                ("uplink_renewal_near", "uplink_renewal_near TINYINT NOT NULL DEFAULT 1"),
+                ("usage_limit_hit", "usage_limit_hit TINYINT NOT NULL DEFAULT 1"),
+                ("mass_disconnect", "mass_disconnect TINYINT NOT NULL DEFAULT 1"),
+                ("mass_disconnect_count", "mass_disconnect_count INT NOT NULL DEFAULT 5"),
+                ("mass_disconnect_minutes", "mass_disconnect_minutes INT NOT NULL DEFAULT 5"),
             ):
                 cursor.execute("SHOW COLUMNS FROM isp_notification_settings LIKE %s", (column,))
                 if cursor.fetchone() is None:
                     cursor.execute(
-                        f"ALTER TABLE isp_notification_settings ADD COLUMN {column} TINYINT NOT NULL DEFAULT 1"
+                        f"ALTER TABLE isp_notification_settings ADD COLUMN {definition}"
                     )
             cursor.execute(
                 """
@@ -3088,6 +3126,51 @@ def ensure_schema():
                 )
                 """
             )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS isp_employee_notification_settings (
+                  client_id CHAR(36) NOT NULL,
+                  role VARCHAR(40) NOT NULL DEFAULT '',
+                  ticket_assigned TINYINT NOT NULL DEFAULT 1,
+                  ticket_updated TINYINT NOT NULL DEFAULT 1,
+                  client_online TINYINT NOT NULL DEFAULT 1,
+                  client_cannot_surf TINYINT NOT NULL DEFAULT 1,
+                  client_expired TINYINT NOT NULL DEFAULT 1,
+                  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  PRIMARY KEY (client_id, role)
+                )
+                """
+            )
+            cursor.execute("SHOW COLUMNS FROM isp_employee_notification_settings LIKE 'role'")
+            if cursor.fetchone() is None:
+                # Rows were first keyed by client alone — fan each saved row out
+                # to every staff role so earlier saves keep applying.
+                cursor.execute(
+                    "ALTER TABLE isp_employee_notification_settings ADD COLUMN role VARCHAR(40) NOT NULL DEFAULT '' AFTER client_id"
+                )
+                cursor.execute(
+                    "ALTER TABLE isp_employee_notification_settings DROP PRIMARY KEY, ADD PRIMARY KEY (client_id, role)"
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO isp_employee_notification_settings
+                      (client_id, role, ticket_assigned, ticket_updated, client_online, client_cannot_surf, client_expired)
+                    SELECT s.client_id, r.role, s.ticket_assigned, s.ticket_updated,
+                           s.client_online, s.client_cannot_surf, s.client_expired
+                    FROM isp_employee_notification_settings s
+                    JOIN (SELECT 'isp-technician' AS role
+                          UNION ALL SELECT 'isp-customercare'
+                          UNION ALL SELECT 'isp-manager') r
+                    WHERE s.role = ''
+                    """
+                )
+                cursor.execute("DELETE FROM isp_employee_notification_settings WHERE role = ''")
+            for column in ("ticket_assigned", "ticket_updated", "client_online", "client_cannot_surf", "client_expired"):
+                cursor.execute(f"SHOW COLUMNS FROM isp_employee_notification_settings LIKE '{column}'")
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE isp_employee_notification_settings ADD COLUMN {column} TINYINT NOT NULL DEFAULT 1"
+                    )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS isp_notification_messages (
@@ -3765,6 +3848,21 @@ def _notify_ticket_assigned(cursor, row, client_id, technician_id):
         print(f"event=ticket-assigned-sms ticket={row.get('id')} error={error}", flush=True)
 
 
+def _claim_subscriber_staff(cursor, client_id, pppoe_username, staff_id):
+    """Link a provisioned account to the staff member who brought the client
+    in — the first claimer wins, so a later submit doesn't steal the sale."""
+    if not staff_id or not pppoe_username:
+        return
+    try:
+        cursor.execute(
+            """UPDATE pppoe_subscribers SET staff_id = COALESCE(staff_id, %s)
+               WHERE client_id = %s AND pppoe_username = %s AND deleted = 0""",
+            (staff_id, client_id, pppoe_username),
+        )
+    except Exception as error:
+        print(f"event=staff-claim user={pppoe_username} error={error}", flush=True)
+
+
 def _notify_ticket_done(cursor, row):
     """Fault ticket resolved — pay-to-reconnect when the line is still unpaid,
     otherwise confirm the account is active."""
@@ -4177,13 +4275,17 @@ class PreviewPage:
 
 
 def gateway_feed_items(cursor, audience, client_id=None):
-    """Gateway notices merged into the existing feeds — same item shape."""
+    """Gateway notices merged into the existing feeds — same item shape. A
+    notice kind matching a notification event keeps it so the feed labels and
+    groups it properly; anything else stays a generic 'gateway' item."""
     items = []
+    known = ISP_NOTIFICATION_TOGGLES if audience == "client" else NOTIFICATION_TOGGLES
     for row in gateway_notify.feed_items(cursor, audience, client_id=client_id, limit=50):
+        kind = str(row.get("kind") or "")
         items.append(
             {
                 "id": f"gateway-{row['id']}",
-                "kind": "gateway",
+                "kind": kind if kind in known else "gateway",
                 "subject": row["subject"],
                 "detail": row["detail"],
                 "at": stamp(row["created_at"]),
@@ -5108,6 +5210,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.change_payroll(cursor, leaf, payload, token.get("isp_client_session")), None
         if method == "GET" and path == "/api/client/onboardings":
             return self.list_onboardings(cursor, token.get("isp_client_session")), None
+        if method == "GET" and path == "/api/client/onboardings/report":
+            return self.report_onboardings(cursor, token.get("isp_client_session")), None
         if method == "GET" and path == "/api/client/technicians":
             session = self.onboarding_session(cursor, token.get("isp_client_session"))
             cursor.execute(
@@ -5927,6 +6031,95 @@ document.getElementById('pay').onclick=async function(){{
             )
         return {"onboardings": [public_onboarding(row) for row in cursor.fetchall()]}
 
+    def report_onboardings(self, cursor, token):
+        session = self.onboarding_session(cursor, token)
+        overview = False
+        if session["opened_by"]:
+            cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
+            staff = cursor.fetchone()
+            overview = bool(staff and staff["role"] in ("isp-customercare", "isp-manager"))
+        base = """
+            SELECT o.*,
+                   tech.first_name AS tech_first, tech.last_name AS tech_last, tech.role AS tech_role,
+                   filer.first_name AS filer_first, filer.last_name AS filer_last,
+                   r.name AS router_name, r.site AS router_site,
+                   s.id AS subscriber_id, s.router_serial AS subscriber_serial,
+                   s.phone AS sub_phone, s.building_name AS sub_building, s.house_number AS sub_house
+            FROM isp_onboardings o
+            LEFT JOIN isp_client_employees tech ON tech.id = o.assigned_to
+            LEFT JOIN isp_client_employees filer ON filer.id = o.staff_id
+            LEFT JOIN isp_mikrotik_devices r ON r.id = o.router_id
+            LEFT JOIN pppoe_subscribers s
+              ON s.client_id = o.client_id AND s.deleted = 0
+             AND ((o.kind = 'fault' AND s.id = o.fault_client_id)
+                  OR (o.kind <> 'fault' AND o.pppoe_username <> '' AND s.pppoe_username = o.pppoe_username))
+        """
+        if session["opened_by"] and not overview:
+            cursor.execute(
+                base + """ WHERE o.client_id = %s AND ((o.assigned_to IS NULL AND o.status = 'new') OR o.assigned_to = %s OR o.staff_id = %s)
+                       ORDER BY o.created_at DESC""",
+                (session["account_id"], session["opened_by"], session["opened_by"]),
+            )
+        else:
+            cursor.execute(base + " WHERE o.client_id = %s ORDER BY o.created_at DESC", (session["account_id"],))
+        rows = cursor.fetchall()
+        sub_ids = sorted({str(row["subscriber_id"]) for row in rows if row.get("subscriber_id")})
+        payments = {}
+        if sub_ids:
+            marks = ",".join(["%s"] * len(sub_ids))
+            cursor.execute(
+                f"""SELECT subscriber_id, amount, method, mpesa_reference, created_at
+                    FROM pppoe_payments WHERE client_id = %s AND subscriber_id IN ({marks})
+                    ORDER BY created_at DESC""",
+                (session["account_id"], *sub_ids),
+            )
+            for pay in cursor.fetchall():
+                bucket = payments.setdefault(str(pay["subscriber_id"]), {"total": 0.0, "count": 0, "latest": None})
+                bucket["total"] += float(pay["amount"] or 0)
+                bucket["count"] += 1
+                if bucket["latest"] is None:
+                    bucket["latest"] = pay
+        items = []
+        for row in rows:
+            client = str(row["fault_client"] or "") if row["kind"] == "fault" else f"{row['first_name']} {row['last_name']}".strip()
+            location = " · ".join(
+                part
+                for part in (str(row["building_name"] or row["sub_building"] or ""), str(row["house_number"] or row["sub_house"] or ""))
+                if part
+            )
+            filer = f"{row['filer_first'] or ''} {row['filer_last'] or ''}".strip()
+            if not filer and row["staff_id"] and str(row["staff_id"]) == str(row["client_id"]):
+                filer = "Account owner"
+            gadgets = [part for part in (str(row["serial"] or row["subscriber_serial"] or ""), str(row["router_name"] or "")) if part]
+            pay = payments.get(str(row["subscriber_id"])) if row.get("subscriber_id") else None
+            latest = pay["latest"] if pay else None
+            items.append(
+                {
+                    "id": row["id"],
+                    "kind": row["kind"],
+                    "status": row["status"],
+                    "client": client,
+                    "phone": str(row["phone"] or row["sub_phone"] or ""),
+                    "email": str(row["email"] or ""),
+                    "location": location,
+                    "package": str(row["package_name"] or ""),
+                    "employee": f"{row['tech_first'] or ''} {row['tech_last'] or ''}".strip(),
+                    "employeeRole": str(row["tech_role"] or ""),
+                    "filedBy": filer,
+                    "gadgets": " · ".join(gadgets),
+                    "payments": pay["count"] if pay else 0,
+                    "paidTotal": f"{pay['total']:.2f}" if pay else "",
+                    "paymentMethod": str(latest["method"] or "") if latest else "",
+                    "paymentRef": str(latest["mpesa_reference"] or "") if latest else "",
+                    "paidAt": str(latest["created_at"]) if latest else "",
+                    "createdAt": str(row["created_at"]),
+                    "completedAt": str(row["completed_at"] or ""),
+                    "faultDetails": str(row["fault_details"] or ""),
+                    "returnReason": str(row["return_reason"] or ""),
+                }
+            )
+        return {"report": items}
+
     def create_onboarding(self, cursor, payload, token):
         session = self.onboarding_session(cursor, token)
         if not session["opened_by"]:
@@ -6009,6 +6202,7 @@ document.getElementById('pay').onclick=async function(){{
                     "startDate": date.today().isoformat() if free else None,
                 },
             )
+        _claim_subscriber_staff(cursor, session["account_id"], pppoe_username, session["opened_by"])
         cursor.execute(
             """INSERT INTO isp_onboardings
                (id, client_id, staff_id, first_name, last_name, phone, email, building_name, house_number, package_name, router_id, package_id, serial, pppoe_username, pppoe_password, status, submitted_at)
@@ -6123,6 +6317,15 @@ document.getElementById('pay').onclick=async function(){{
                 (target_id, row["id"]),
             )
             _notify_ticket_assigned(cursor, row, session["account_id"], target_id)
+            import pppoe_notify
+
+            pppoe_notify.notify_staff(
+                cursor,
+                session["account_id"],
+                target_id,
+                "ticketAssigned",
+                pppoe_notify.ticket_staff_values(row),
+            )
         elif action == "activate":
             if session["opened_by"]:
                 cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
@@ -6184,6 +6387,7 @@ document.getElementById('pay').onclick=async function(){{
                         (row["pppoe_username"], row["client_id"]),
                     )
                     existing = cursor.fetchone()
+                    _claim_subscriber_staff(cursor, row["client_id"], row["pppoe_username"], row["staff_id"])
                 if paid:
                     # renew() converts the amount into whole days on the
                     # package, writes the invoice + payment, opens the
@@ -6210,6 +6414,22 @@ document.getElementById('pay').onclick=async function(){{
                     except Exception as error:
                         print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
             cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
+            import pppoe_notify
+
+            skip = set()
+            cursor.execute(
+                """SELECT staff_id FROM pppoe_subscribers
+                   WHERE pppoe_username = %s AND client_id = %s AND deleted = 0 LIMIT 1""",
+                (row["pppoe_username"], row["client_id"]),
+            )
+            claimed = cursor.fetchone() or {}
+            if claimed.get("staff_id"):
+                # The client-online SMS already goes to the staff member who
+                # owns this account — don't send them a second ticket text.
+                skip.add(str(claimed["staff_id"]))
+            pppoe_notify.notify_ticket_status(
+                cursor, row, "completed — the client is online", actor_id=session["opened_by"], skip=skip
+            )
         elif action == "return":
             if session["opened_by"]:
                 cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
@@ -6225,6 +6445,9 @@ document.getElementById('pay').onclick=async function(){{
                 "UPDATE isp_onboardings SET status = 'onboarding', return_reason = %s, submitted_at = NULL WHERE id = %s",
                 (reason, row["id"]),
             )
+            import pppoe_notify
+
+            pppoe_notify.notify_ticket_status(cursor, row, "returned for rework", actor_id=session["opened_by"])
         elif not session["opened_by"]:
             raise ApiError(403, "Sign in as a staff member to work on tickets.")
         elif action == "claim":
@@ -6235,12 +6458,18 @@ document.getElementById('pay').onclick=async function(){{
                 (session["opened_by"], row["id"]),
             )
             _notify_ticket_assigned(cursor, row, session["account_id"], session["opened_by"])
+            import pppoe_notify
+
+            pppoe_notify.notify_ticket_status(cursor, row, "in progress", actor_id=session["opened_by"])
         else:
             if row["status"] != "onboarding" or row["assigned_to"] != session["opened_by"]:
                 raise ApiError(409, "Pick up the ticket before onboarding it.")
             if row["kind"] == "fault":
                 cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
                 _notify_ticket_done(cursor, row)
+                import pppoe_notify
+
+                pppoe_notify.notify_ticket_status(cursor, row, "completed", actor_id=session["opened_by"])
                 cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row["id"],))
                 return {"onboarding": public_onboarding(cursor.fetchone())}
             router_id = str(payload.get("routerId", "")).strip()[:36] or None
@@ -6331,6 +6560,10 @@ document.getElementById('pay').onclick=async function(){{
                         (row["id"],),
                     )
                     raise
+            _claim_subscriber_staff(cursor, row["client_id"], pppoe_username, session["opened_by"])
+            import pppoe_notify
+
+            pppoe_notify.notify_ticket_status(cursor, row, "waiting for activation", actor_id=session["opened_by"])
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row["id"],))
         return {"onboarding": public_onboarding(cursor.fetchone())}
 
@@ -9668,18 +9901,39 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute("SELECT * FROM isp_hotspot_notification_settings WHERE client_id = %s", (client_id,))
         return cursor.fetchone()
 
+    def isp_employee_notification_rows(self, cursor, client_id):
+        cursor.execute(
+            "SELECT * FROM isp_employee_notification_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        return {row["role"]: row for row in cursor.fetchall()}
+
     def read_notifications(self, cursor, token):
         client_id = self.require_notification_client(cursor, token)
+        settings_row = self.isp_notification_row(cursor, client_id) or {}
         return {
             "notifications": public_notification_settings(
-                self.isp_notification_row(cursor, client_id), ISP_NOTIFICATION_TOGGLES
+                settings_row, ISP_NOTIFICATION_TOGGLES
             ),
+            "notificationOptions": {
+                "massDisconnect": {
+                    "count": int(settings_row.get("mass_disconnect_count") or 5),
+                    "windowMinutes": int(settings_row.get("mass_disconnect_minutes") or 5),
+                }
+            },
             "clientNotifications": public_notification_settings(
                 self.isp_client_notification_row(cursor, client_id), ISP_CLIENT_NOTIFICATION_TOGGLES
             ),
             "hotspotNotifications": public_notification_settings(
                 self.isp_hotspot_notification_row(cursor, client_id), ISP_HOTSPOT_NOTIFICATION_TOGGLES
             ),
+            "employeeNotifications": {
+                role: public_notification_settings(
+                    self.isp_employee_notification_rows(cursor, client_id).get(role),
+                    ISP_EMPLOYEE_NOTIFICATION_TOGGLES,
+                )
+                for role in CLIENT_STAFF_ROLE_LABELS
+            },
             "notificationMessages": load_notification_messages(
                 cursor, ISP_NOTIFICATION_DEFAULT_MESSAGES, client_id=client_id, audience="me"
             ),
@@ -9689,6 +9943,9 @@ document.getElementById('pay').onclick=async function(){{
             "hotspotNotificationMessages": load_notification_messages(
                 cursor, ISP_HOTSPOT_NOTIFICATION_DEFAULT_MESSAGES, client_id=client_id, audience="hotspot"
             ),
+            "employeeNotificationMessages": load_notification_messages(
+                cursor, ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES, client_id=client_id, audience="employee"
+            ),
         }
 
     def save_notification_message(self, cursor, payload, token):
@@ -9697,7 +9954,7 @@ document.getElementById('pay').onclick=async function(){{
         key = str(payload.get("key") or "").strip()
         defaults = ISP_NOTIFICATION_MESSAGE_DEFAULTS.get(audience)
         if defaults is None:
-            raise ApiError(400, "Choose the me, client, or hotspot notification audience.")
+            raise ApiError(400, "Choose the me, client, hotspot, or employee notification audience.")
         save_notification_message_row(
             cursor,
             key,
@@ -9710,22 +9967,44 @@ document.getElementById('pay').onclick=async function(){{
 
     def save_notifications(self, cursor, payload, token):
         client_id = self.require_notification_client(cursor, token)
-        current = public_notification_settings(self.isp_notification_row(cursor, client_id), ISP_NOTIFICATION_TOGGLES)
+        settings_row = self.isp_notification_row(cursor, client_id) or {}
+        current = public_notification_settings(settings_row, ISP_NOTIFICATION_TOGGLES)
         submitted = payload.get("notifications") or {}
         fields = {key: 1 if bool(submitted.get(key, current[key])) else 0 for key in ISP_NOTIFICATION_TOGGLES}
+        options = (payload.get("notificationOptions") or {}).get("massDisconnect") or {}
+        mass_count = int(settings_row.get("mass_disconnect_count") or 5)
+        mass_minutes = int(settings_row.get("mass_disconnect_minutes") or 5)
+        if "count" in options:
+            try:
+                mass_count = int(options["count"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "Choose how many client routers count as a mass disconnect.")
+            if not 2 <= mass_count <= 500:
+                raise ApiError(400, "Choose between 2 and 500 client routers for the mass disconnect alert.")
+        if "windowMinutes" in options:
+            try:
+                mass_minutes = int(options["windowMinutes"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "Choose the minutes window for the mass disconnect alert.")
+            if not 1 <= mass_minutes <= 60:
+                raise ApiError(400, "Choose a mass disconnect window between 1 and 60 minutes.")
         cursor.execute(
             """
             INSERT INTO isp_notification_settings (
               client_id, mikrotik_onboarded, mikrotik_unreachable, mikrotik_no_internet, client_cannot_surf,
-              clients_moved, uplink_renewal_near, usage_limit_hit, subscription_ending, communications_failed,
+              clients_moved, mass_disconnect, mass_disconnect_count, mass_disconnect_minutes,
+              uplink_renewal_near, usage_limit_hit, subscription_ending, communications_failed,
               payments_failed, server_unreachable
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
               mikrotik_onboarded = VALUES(mikrotik_onboarded),
               mikrotik_unreachable = VALUES(mikrotik_unreachable),
               mikrotik_no_internet = VALUES(mikrotik_no_internet),
               client_cannot_surf = VALUES(client_cannot_surf),
               clients_moved = VALUES(clients_moved),
+              mass_disconnect = VALUES(mass_disconnect),
+              mass_disconnect_count = VALUES(mass_disconnect_count),
+              mass_disconnect_minutes = VALUES(mass_disconnect_minutes),
               uplink_renewal_near = VALUES(uplink_renewal_near),
               usage_limit_hit = VALUES(usage_limit_hit),
               subscription_ending = VALUES(subscription_ending),
@@ -9740,6 +10019,9 @@ document.getElementById('pay').onclick=async function(){{
                 fields["mikrotikNoInternet"],
                 fields["clientCannotSurf"],
                 fields["clientsMoved"],
+                fields["massDisconnect"],
+                mass_count,
+                mass_minutes,
                 fields["uplinkRenewalNear"],
                 fields["usageLimitHit"],
                 fields["subscriptionEnding"],
@@ -9818,6 +10100,41 @@ document.getElementById('pay').onclick=async function(){{
                     hotspot_fields["maintenance"],
                 ),
             )
+        if "employeeNotifications" in payload:
+            employee_rows = self.isp_employee_notification_rows(cursor, client_id)
+            employee_submitted = payload.get("employeeNotifications") or {}
+            for role in CLIENT_STAFF_ROLE_LABELS:
+                role_current = public_notification_settings(
+                    employee_rows.get(role), ISP_EMPLOYEE_NOTIFICATION_TOGGLES
+                )
+                role_submitted = employee_submitted.get(role) or {}
+                employee_fields = {
+                    key: 1 if bool(role_submitted.get(key, role_current[key])) else 0
+                    for key in ISP_EMPLOYEE_NOTIFICATION_TOGGLES
+                }
+                cursor.execute(
+                    """
+                    INSERT INTO isp_employee_notification_settings (
+                      client_id, role, ticket_assigned, ticket_updated, client_online,
+                      client_cannot_surf, client_expired
+                    ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON DUPLICATE KEY UPDATE
+                      ticket_assigned = VALUES(ticket_assigned),
+                      ticket_updated = VALUES(ticket_updated),
+                      client_online = VALUES(client_online),
+                      client_cannot_surf = VALUES(client_cannot_surf),
+                      client_expired = VALUES(client_expired)
+                    """,
+                    (
+                        client_id,
+                        role,
+                        employee_fields["ticketAssigned"],
+                        employee_fields["ticketUpdated"],
+                        employee_fields["clientOnline"],
+                        employee_fields["clientCannotSurf"],
+                        employee_fields["clientExpired"],
+                    ),
+                )
         return self.read_notifications(cursor, token)
 
     def active_sms_row(self, cursor, client_id):
@@ -12016,6 +12333,127 @@ def reconcile_loop():
             print(f"event=reconcile error={error}", flush=True)
 
 
+# Session stops caused by the network itself (redials displaced by a new
+# login, our own PoD/CoA kicks, billing timeouts) never count toward a mass
+# disconnect — only links that dropped on the wire do.
+MASS_DROP_IGNORED_CAUSES = (
+    "superseded",
+    "admin-reset",
+    "nas-request",
+    "host-request",
+    "session-timeout",
+    "idle-timeout",
+    "user-error",
+    "callback",
+    "port-preempted",
+)
+MASS_DROP_LOOKBACK_MINUTES = 60
+
+
+def detect_mass_disconnects(connect):
+    """Alert an ISP when many PPPoE sessions drop inside a short window.
+
+    Stops are clustered per client account: a burst begins at its first stop
+    and absorbs every stop within `mass_disconnect_minutes` of it. Reaching
+    `mass_disconnect_count` distinct accounts writes one deduped gateway
+    notice — a single CPE bouncing, or drops spread over time, stays silent.
+    """
+    db = connect()
+    try:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT client_id, mass_disconnect, mass_disconnect_count, mass_disconnect_minutes
+                FROM isp_notification_settings
+                """
+            )
+            prefs = {row["client_id"]: row for row in cursor.fetchall()}
+            marks = ", ".join(["%s"] * len(MASS_DROP_IGNORED_CAUSES))
+            cursor.execute(
+                f"""
+                SELECT a.username, a.acctstoptime, s.client_id,
+                       COALESCE(d.name, a.nasipaddress) AS router_name
+                FROM radacct a
+                JOIN pppoe_subscribers s
+                  ON s.pppoe_username = a.username AND s.deleted = 0
+                LEFT JOIN isp_mikrotik_devices d
+                  ON d.tunnel_ip = a.nasipaddress AND d.client_id = s.client_id
+                WHERE a.acctstoptime IS NOT NULL
+                  AND a.acctstoptime >= DATE_SUB(NOW(), INTERVAL %s MINUTE)
+                  AND (a.acctterminatecause IS NULL
+                       OR a.acctterminatecause NOT IN ({marks}))
+                ORDER BY a.acctstoptime
+                """,
+                [MASS_DROP_LOOKBACK_MINUTES, *MASS_DROP_IGNORED_CAUSES],
+            )
+            stops_by_client = {}
+            for row in cursor.fetchall():
+                if row["acctstoptime"]:
+                    stops_by_client.setdefault(row["client_id"], []).append(row)
+            for client_id, stops in stops_by_client.items():
+                pref = prefs.get(client_id) or {}
+                if pref and not pref.get("mass_disconnect", 1):
+                    continue
+                minimum = max(2, int(pref.get("mass_disconnect_count") or 5))
+                minutes = min(
+                    MASS_DROP_LOOKBACK_MINUTES,
+                    max(1, int(pref.get("mass_disconnect_minutes") or 5)),
+                )
+                window = timedelta(minutes=minutes)
+                clusters = []
+                for stop in stops:
+                    if clusters and stop["acctstoptime"] - clusters[-1][0] <= window:
+                        clusters[-1][1].append(stop)
+                    else:
+                        clusters.append((stop["acctstoptime"], [stop]))
+                template = None
+                for start, cluster in clusters:
+                    users = {stop["username"] for stop in cluster}
+                    if len(users) < minimum:
+                        continue
+                    routers = sorted({stop["router_name"] for stop in cluster if stop["router_name"]})
+                    routers_text = (
+                        ", ".join(routers[:3]) + f" +{len(routers) - 3} more"
+                        if len(routers) > 3
+                        else ", ".join(routers) or "the network"
+                    )
+                    if template is None:
+                        template = resolve_notification_message(
+                            cursor,
+                            ISP_NOTIFICATION_DEFAULT_MESSAGES,
+                            "massDisconnect",
+                            client_id=client_id,
+                            audience="me",
+                        )
+                    subject = f"{len(users)} clients dropped at once"
+                    detail = fill_notification_message(
+                        template,
+                        {"count": len(users), "routers": routers_text, "minutes": minutes},
+                    )
+                    item = gateway_notify.notice(
+                        "client", "massDisconnect", subject, detail, client_id=client_id
+                    )
+                    # A deterministic id per burst keeps the repeat sweeps that
+                    # re-derive this cluster from alerting twice.
+                    item["id"] = str(
+                        uuid.uuid5(
+                            uuid.NAMESPACE_URL,
+                            f"isp-mass-drop:{client_id}:{start.strftime('%Y-%m-%d %H:%M:%S')}",
+                        )
+                    )
+                    try:
+                        gateway_notify.send(cursor, item)
+                    except pymysql.err.IntegrityError:
+                        # Burst already alerted — refresh subject/detail so the
+                        # feed reflects the cluster's full size as it grows.
+                        cursor.execute(
+                            "UPDATE gateway_notifications SET subject = %s, detail = %s WHERE id = %s",
+                            (subject, detail, item["id"]),
+                        )
+    finally:
+        db.close()
+
+
 def radius_sweep_loop():
     """Retire radacct rows whose NAS stopped accounting — a powered-off router
     never sends Stop, and without a sweep stale rows pin subscribers 'surfing'."""
@@ -12026,6 +12464,10 @@ def radius_sweep_loop():
             radius_server.sweep_stale_sessions(connect)
         except Exception as error:
             print(f"event=radius-sweep error={error}", flush=True)
+        try:
+            detect_mass_disconnects(connect)
+        except Exception as error:
+            print(f"event=mass-disconnect error={error}", flush=True)
 
 
 def gateway_sweep_loop():
