@@ -3,6 +3,7 @@ import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
 import { useEffect, useState } from "react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { CustomerCareMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { clientPage } from "@/lib/accounts";
@@ -33,62 +34,99 @@ type ReportRow = {
   returnReason: string;
 };
 
-const reportHead = [
-  "Client",
-  "Phone",
-  "Type",
-  "Status",
-  "Employee",
-  "Filed by",
-  "Location",
-  "Package",
-  "Gadgets",
-  "Paid (KSh)",
-  "Method",
-  "Reference",
-  "Paid at",
-  "Created",
-  "Completed",
-];
+const reportHead = ["Client", "Ticket", "Payment", "Location & gadgets", "Sales agent", "Technician"];
 
 function badgeLabel(status: string) {
-  return status === "new" ? "New" : status === "onboarding" ? "Onboarding" : status === "pending_activation" ? "Pending activation" : "Completed";
+  return status === "new"
+    ? "New"
+    : status === "onboarding"
+      ? "Onboarding"
+      : status === "pending_activation"
+        ? "Pending activation"
+        : "Completed";
 }
 
-function reportCells(row: ReportRow) {
-  return [
-    row.client,
-    row.phone,
-    row.kind === "fault" ? "Fault" : "Onboarding",
-    badgeLabel(row.status),
-    row.employee || "—",
-    row.filedBy || "—",
-    row.location || "—",
-    row.package || "—",
-    row.gadgets || "—",
-    row.paidTotal || "—",
-    row.paymentMethod || "—",
-    row.paymentRef || "—",
-    row.paidAt || "—",
-    row.createdAt,
-    row.completedAt || "—",
-  ];
+function badgeTone(status: string): StatusTone {
+  return status === "completed" ? "active" : status === "onboarding" ? "pending" : "due";
+}
+
+type CellLines = { client: string[]; ticket: string[]; payment: string[]; place: string[]; agent: string[]; tech: string[] };
+
+function reportLines(row: ReportRow): CellLines {
+  const paymentMeta = [row.paymentMethod, row.paymentRef].filter(Boolean).join(" · ");
+  return {
+    client: [row.client, row.phone].filter(Boolean),
+    ticket: [[row.kind === "fault" ? "Fault" : "Onboarding", row.package].filter(Boolean).join(" · "), badgeLabel(row.status)],
+    payment: row.paidTotal
+      ? [`KSh ${row.paidTotal}`, paymentMeta || "—", row.paidAt].filter(Boolean)
+      : ["—"],
+    place: [row.location, row.gadgets].filter(Boolean),
+    agent: [row.filedBy || "—", `Filed ${row.createdAt}`],
+    tech: [row.employee || "—", row.completedAt ? `Completed ${row.completedAt}` : "In progress"],
+  };
+}
+
+function reportCells(row: ReportRow): string[] {
+  const lines = reportLines(row);
+  return [lines.client, lines.ticket, lines.payment, lines.place, lines.agent, lines.tech].map((cell) =>
+    cell.filter((line) => line !== "—").join(" · ") || "—",
+  );
+}
+
+function collectedTotal(rows: ReportRow[]) {
+  return rows.reduce((sum, row) => sum + (Number(row.paidTotal) || 0), 0);
+}
+
+function money(value: number) {
+  return value.toLocaleString("en-KE", { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 }
 
 function downloadReportPdf(rows: ReportRow[]) {
   const doc = new jsPDF({ orientation: "landscape", unit: "pt" });
-  doc.setFontSize(14);
-  doc.text("Ticket report", 40, 36);
-  doc.setFontSize(9);
+  const width = doc.internal.pageSize.getWidth();
+  const accent: [number, number, number] = [79, 70, 229];
+
+  doc.setFillColor(...accent);
+  doc.rect(0, 0, width, 6, "F");
+  doc.setFont("helvetica", "bold");
+  doc.setFontSize(18);
+  doc.setTextColor(24, 32, 48);
+  doc.text("Ticket report", 40, 44);
+  doc.setFont("helvetica", "normal");
+  doc.setFontSize(9.5);
   doc.setTextColor(110);
-  doc.text(`Generated ${new Date().toLocaleString()} · ${rows.length} ticket${rows.length === 1 ? "" : "s"}`, 40, 50);
+  doc.text(
+    `Generated ${new Date().toLocaleString()} · ${rows.length} ticket${rows.length === 1 ? "" : "s"} · KSh ${money(collectedTotal(rows))} collected`,
+    40,
+    60,
+  );
+
   autoTable(doc, {
-    startY: 60,
+    startY: 74,
     head: [reportHead],
-    body: rows.map(reportCells),
-    styles: { fontSize: 7.5, cellPadding: 4 },
-    headStyles: { fillColor: [24, 32, 48], fontSize: 7.5 },
-    alternateRowStyles: { fillColor: [245, 247, 250] },
+    body: rows.map((row) => {
+      const lines = reportLines(row);
+      return [lines.client, lines.ticket, lines.payment, lines.place, lines.agent, lines.tech].map((cell) =>
+        cell.join("\n"),
+      );
+    }),
+    styles: { fontSize: 8, cellPadding: { top: 5, bottom: 5, left: 7, right: 7 }, textColor: [40, 48, 64], valign: "top", lineColor: [226, 230, 238], lineWidth: 0.5 },
+    headStyles: { fillColor: accent, textColor: [255, 255, 255], fontSize: 8, fontStyle: "bold", cellPadding: { top: 6, bottom: 6, left: 7, right: 7 } },
+    alternateRowStyles: { fillColor: [247, 248, 252] },
+    columnStyles: {
+      0: { cellWidth: 130 },
+      1: { cellWidth: 120 },
+      2: { cellWidth: 120 },
+      4: { cellWidth: 120 },
+      5: { cellWidth: 120 },
+    },
+    margin: { left: 40, right: 40 },
+    didDrawPage: () => {
+      const page = `Page ${doc.getNumberOfPages()}`;
+      doc.setFontSize(8);
+      doc.setTextColor(150);
+      doc.text(page, width - 40 - doc.getTextWidth(page), doc.internal.pageSize.getHeight() - 20);
+    },
   });
   doc.save(`ticket-report-${new Date().toISOString().slice(0, 10)}.pdf`);
 }
@@ -125,13 +163,15 @@ export function ClientTicketReportPage() {
     };
   }, []);
 
+  const completed = reportRows?.filter((row) => row.status === "completed").length ?? 0;
+
   return (
     <div className="page-shell py-6 sm:py-8">
       <div className="page-header">
         <div className="page-header-text">
           <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Ticket report</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
-            Every ticket with the client, the employee involved, payments, gadgets used, and location.
+            Every ticket with the client, who filed it, who handled it, payments, and gadgets used.
           </p>
         </div>
         <div className="page-header-actions">
@@ -161,8 +201,22 @@ export function ClientTicketReportPage() {
         <CustomerCareMobileNav />
       ) : null}
       {reportError ? <p className="notice mt-4" role="alert">{reportError}</p> : null}
+      {reportRows && reportRows.length > 0 ? (
+        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+          {[
+            { label: "Tickets", value: String(reportRows.length) },
+            { label: "Completed", value: String(completed) },
+            { label: "Collected", value: `KSh ${money(collectedTotal(reportRows))}` },
+          ].map((stat) => (
+            <div key={stat.label} className="panel px-4 py-3.5">
+              <p className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">{stat.label}</p>
+              <p className="mt-1 text-lg font-semibold tracking-tight text-foreground">{stat.value}</p>
+            </div>
+          ))}
+        </div>
+      ) : null}
       <div className="table-wrap mt-4">
-        <table className="data-table min-w-[110rem]">
+        <table className="data-table min-w-[46rem]">
           <thead>
             <tr>
               {reportHead.map((head) => (
@@ -192,11 +246,48 @@ export function ClientTicketReportPage() {
             ) : (
               reportRows.map((row) => (
                 <tr key={row.id}>
-                  {reportCells(row).map((cell, index) => (
-                    <td key={index} className="whitespace-nowrap px-4 py-3">
-                      {cell}
-                    </td>
-                  ))}
+                  <td className="px-4 py-3.5 align-top">
+                    <p className="font-semibold text-foreground">{row.client}</p>
+                    {row.phone ? <p className="mt-0.5 text-xs text-muted-foreground">{row.phone}</p> : null}
+                  </td>
+                  <td className="px-4 py-3.5 align-top">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge tone={row.kind === "fault" ? "error" : "neutral"}>
+                        {row.kind === "fault" ? "Fault" : "Onboarding"}
+                      </StatusBadge>
+                      <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
+                    </div>
+                    {row.package ? <p className="mt-1.5 text-xs text-muted-foreground">{row.package}</p> : null}
+                  </td>
+                  <td className="px-4 py-3.5 align-top">
+                    {row.paidTotal ? (
+                      <>
+                        <p className="font-semibold text-foreground">KSh {row.paidTotal}</p>
+                        {[row.paymentMethod, row.paymentRef].some(Boolean) ? (
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {[row.paymentMethod, row.paymentRef].filter(Boolean).join(" · ")}
+                          </p>
+                        ) : null}
+                        {row.paidAt ? <p className="mt-0.5 text-xs text-muted-foreground">{row.paidAt}</p> : null}
+                      </>
+                    ) : (
+                      <span className="text-muted-foreground">—</span>
+                    )}
+                  </td>
+                  <td className="max-w-64 px-4 py-3.5 align-top">
+                    <p className="text-foreground">{row.location || "—"}</p>
+                    {row.gadgets ? <p className="mt-0.5 text-xs text-muted-foreground">{row.gadgets}</p> : null}
+                  </td>
+                  <td className="px-4 py-3.5 align-top">
+                    <p className="font-semibold text-foreground">{row.filedBy || "—"}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">Filed {row.createdAt}</p>
+                  </td>
+                  <td className="px-4 py-3.5 align-top">
+                    <p className="font-semibold text-foreground">{row.employee || "—"}</p>
+                    <p className="mt-0.5 text-xs text-muted-foreground">
+                      {row.completedAt ? `Completed ${row.completedAt}` : "In progress"}
+                    </p>
+                  </td>
                 </tr>
               ))
             )}
