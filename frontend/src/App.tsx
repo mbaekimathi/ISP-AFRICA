@@ -32,6 +32,7 @@ import { ClientStaffDashboardPage } from "@/pages/ClientStaffDashboardPage";
 import { ClientStaffPage } from "@/pages/ClientStaffPage";
 import { ClientPerformanceSettingsPage, ClientStaffPerformanceDetailPage, ClientStaffPerformancePage } from "@/pages/ClientStaffPerformancePage";
 import { ChatPage } from "@/pages/ChatPage";
+import { ClientTicketReportPage } from "@/pages/ClientTicketReportPage";
 import { ClientTicketsPage } from "@/pages/ClientTicketsPage";
 import { ClientUsagePage } from "@/pages/ClientUsagePage";
 import { PayrollAccountPage, PayrollPage } from "@/pages/PayrollPage";
@@ -79,6 +80,7 @@ const clientPages = (
   <>
     <Route path="dashboard" element={<DashboardPage />} />
     <Route path="tickets" element={<ClientTicketsPage />} />
+    <Route path="tickets/report" element={<ClientTicketReportPage />} />
     <Route path="chat" element={<ChatPage />} />
     <Route path="mikrotiks" element={<MikrotiksPage />} />
     <Route path="mikrotiks/onboard" element={<OnboardMikrotikPage />} />
@@ -163,6 +165,7 @@ export function App() {
             <Route index element={<Navigate to="dashboard" replace />} />
             <Route path="dashboard" element={<ClientStaffDashboardPage />} />
             <Route path="tickets" element={<ClientTicketsPage />} />
+            <Route path="tickets/report" element={<ClientTicketReportPage />} />
             <Route path="chat" element={<ChatPage />} />
             <Route path="onboard" element={<ClientOnboardPage />} />
             <Route path="materials" element={<SectionPage title="Materials" />} />
@@ -174,6 +177,7 @@ export function App() {
             <Route index element={<Navigate to="dashboard" replace />} />
             <Route path="dashboard" element={<ClientStaffDashboardPage />} />
             <Route path="tickets" element={<ClientTicketsPage />} />
+            <Route path="tickets/report" element={<ClientTicketReportPage />} />
             <Route path="chat" element={<ChatPage />} />
             <Route path="clients" element={<ClientsPage key="pppoe" kind="pppoe" />} />
             <Route path="clients/hotspot" element={<ClientsPage key="hotspot" kind="hotspot" />} />

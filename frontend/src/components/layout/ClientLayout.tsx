@@ -118,6 +118,8 @@ const customerClientLinks = [
 
 const createTicketLinks = [{ label: "Create ticket", to: "/tickets?add=1" }];
 
+const ticketReportLink = { label: "Ticket report", to: "/tickets/report" };
+
 function pagePath(pathname: string, code: string | null | undefined) {
   const stripped = pathname.replace(STAFF_ROLE_SEGMENT, "");
   if (!code) return stripped;
@@ -185,8 +187,11 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "PPPoE-clients", to: "/clients" },
     ];
   }
+  if (pathname === "/tickets/report" || pathname.endsWith("/tickets/report")) {
+    return [{ label: "All tickets", to: "/tickets" }];
+  }
   if (pathname === "/tickets" || pathname.endsWith("/tickets")) {
-    return createTicketLinks;
+    return [...createTicketLinks, ticketReportLink];
   }
   if (pathname === "/chat" || pathname.endsWith("/chat")) {
     return chatLinks;
@@ -275,11 +280,14 @@ export function ClientLayout() {
             ? onboardLinks
             : page === "/chat"
               ? technicianLinks
-              : page === "/tickets"
-                ? ticketLinks.map((item) => ({
-                      ...item,
-                      label: item.status ? `${item.label} (${ticketCounts[item.status] ?? 0})` : item.label,
-                    }))
+              : page === "/tickets" || page === "/tickets/report"
+                ? [
+                      ...ticketLinks.map((item) => ({
+                        ...item,
+                        label: item.status ? `${item.label} (${ticketCounts[item.status] ?? 0})` : item.label,
+                      })),
+                      ticketReportLink,
+                    ]
                 : []
         ).map((item) => ({
           ...item,
@@ -290,8 +298,8 @@ export function ClientLayout() {
             ? customercareLinks
             : page === "/chat"
               ? customercareLinks
-              : page === "/tickets"
-                ? createTicketLinks
+              : page === "/tickets" || page === "/tickets/report"
+                ? [...createTicketLinks, ticketReportLink]
                 : page.startsWith("/clients")
                   ? customerClientLinks
                   : []
