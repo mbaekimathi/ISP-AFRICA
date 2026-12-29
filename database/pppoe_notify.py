@@ -21,6 +21,7 @@ NOTIFY_SUBJECTS = {
     "sessionEnding": "Session ending",
     "sessionExpired": "Session expired",
     "maintenance": "Maintenance",
+    "employeeWelcome": "Welcome aboard",
     "ticketAssigned": "Ticket assigned",
     "ticketUpdated": "Ticket update",
     "clientOnline": "Client online",
@@ -156,16 +157,49 @@ def notify_staff(cursor, client_id, staff_id, event_key, values=None):
         return False
 
 
-def ticket_staff_values(row):
-    """Shared {ticket}/{client} placeholders for staff ticket SMS."""
+def ticket_sms_values(row):
+    """Shared placeholders for ticket SMS — {ticket}/{client} plus the
+    client's phone, location, scheduled visit, and what the job is about, so
+    a single text equips the reader without opening the portal."""
     fault = str(row.get("kind") or "") == "fault"
     if fault:
         client = str(row.get("fault_client") or "").strip()
     else:
         client = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+    phone = str(row.get("phone") or "").strip()
+    location = ", ".join(
+        part
+        for part in (
+            str(row.get("building_name") or "").strip(),
+            str(row.get("house_number") or "").strip(),
+        )
+        if part
+    )
+    package = str(row.get("package_name") or "").strip()
+    if fault:
+        request = str(row.get("fault_details") or "").strip() or "reported fault"
+    else:
+        request = f"new installation — {package}" if package else "new installation"
+    visit = row.get("scheduled_date")
+    date_text = visit.strftime("%d %b %Y") if hasattr(visit, "strftime") else str(visit or "").strip()
+    parts = []
+    if phone:
+        parts.append(f"Phone: {phone}")
+    if location:
+        parts.append(f"Location: {location}")
+    parts.append(f"Request: {request}")
+    if date_text:
+        parts.append(f"Visit: {date_text}")
     return {
         "ticket": "fault ticket" if fault else "onboarding ticket",
         "client": client or "a client",
+        "phone": phone,
+        "location": location,
+        "package": package,
+        "request": request,
+        "date": date_text,
+        "visit": f"Visit: {date_text}. " if date_text else "",
+        "details": ". ".join(parts) + ".",
     }
 
 
@@ -178,7 +212,7 @@ def notify_ticket_staff(cursor, row, event_key, actor_id=None, extra=None, skip=
     if actor_id:
         targets.discard(str(actor_id))
     targets -= {str(item) for item in (skip or ())}
-    values = {**ticket_staff_values(row), **(extra or {})}
+    values = {**ticket_sms_values(row), **(extra or {})}
     sent = False
     for staff_id in targets:
         try:
@@ -230,6 +264,10 @@ def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key):
         }
     values["client"] = values.get("name") or "a client"
     values["status"] = str(row.get("status") or "").replace("_", " ")
+    contact = values["client"]
+    if values.get("phone"):
+        contact = f"{contact} — {values['phone']}"
+    values["contact"] = contact
     return notify_staff(cursor, client_id, staff_id, event_key, values)
 
 
@@ -267,6 +305,14 @@ def subscriber_message_values(cursor, row, extra=None):
         expiry_text = expiry.strftime("%d %b %Y")
     else:
         expiry_text = str(expiry or "").strip() or "soon"
+    location = ", ".join(
+        part
+        for part in (
+            str(row.get("building_name") or "").strip(),
+            str(row.get("house_number") or "").strip(),
+        )
+        if part
+    )
     amount = row.get("amount")
     if amount is None:
         amount = row.get("price") or row.get("package_price") or ""
@@ -287,6 +333,8 @@ def subscriber_message_values(cursor, row, extra=None):
         "router": str(row.get("router_name") or "").strip() or "your router",
         "ssid": str(row.get("wifi_ssid") or "").strip(),
         "wifiPassword": str(row.get("wifi_password") or "").strip(),
+        "location": location,
+        "where": f" at {location}" if location else "",
     }
     if extra:
         values.update(extra)
@@ -307,6 +355,129 @@ def send_client_sms(cursor, client_id, phone, message, subject="Client notificat
             result = api_mod.send_sms(sms, phone, message)
     api_mod.log_communication_dispatch(cursor, client_id, "sms", mode, phone, subject, message, result)
     return result
+
+
+def send_client_whatsapp(cursor, client_id, phone, message, subject="Client notification"):
+    import api as api_mod
+
+    mode, whatsapp = api_mod.load_active_channel(cursor, client_id, "whatsapp")
+    if not whatsapp:
+        result = {"ok": False, "reason": "No WhatsApp gateway is configured."}
+    else:
+        result = api_mod.send_whatsapp(whatsapp, phone, message)
+    api_mod.log_communication_dispatch(
+        cursor, client_id, "whatsapp", mode, phone, subject, message, result
+    )
+    return result
+
+
+def send_client_email(cursor, client_id, address, subject, text_body, html_body=""):
+    import api as api_mod
+
+    mode, mail = api_mod.load_active_channel(cursor, client_id, "email")
+    if not mail:
+        result = {"ok": False, "reason": "No email gateway is configured."}
+    else:
+        result = api_mod.send_email(mail, address, subject, text_body, html_body)
+    api_mod.log_communication_dispatch(
+        cursor, client_id, "email", mode, address, subject, text_body, result
+    )
+    return result
+
+
+def _welcome_email_html(message, link):
+    import html as html_lib
+
+    safe_message = html_lib.escape(message)
+    button = ""
+    if link:
+        safe_link = html_lib.escape(link, quote=True)
+        button = (
+            f'<p><a href="{safe_link}" style="display:inline-block;padding:12px 18px;'
+            'background:#5b21b6;color:#fff;border-radius:10px;text-decoration:none;'
+            'font-weight:600">Open the staff portal</a></p>'
+        )
+    return (
+        '<!doctype html><html><body style="font-family:Segoe UI,Arial,sans-serif;'
+        f'line-height:1.5;color:#0f172a"><p>{safe_message}</p>{button}</body></html>'
+    )
+
+
+def notify_employee_welcome(cursor, client_id, staff, password, link):
+    """Welcome a newly registered ISP employee on every channel — SMS and
+    WhatsApp to their phone, email to their address — with their sign-in
+    details. It runs at registration (active or pending) because the
+    password is only readable before it is hashed."""
+    subject = NOTIFY_SUBJECTS.get("employeeWelcome", "Welcome aboard")
+    if not client_id or not staff:
+        return False
+    try:
+        role = str(staff.get("role") or "").strip()
+        phone = str(staff.get("phone") or "").strip()
+        email = str(staff.get("email") or "").strip()
+        if not employee_pref_enabled(cursor, client_id, role, "employeeWelcome"):
+            _dispatch_skip(
+                cursor, client_id, phone, subject,
+                "The employeeWelcome notification is turned off in settings.",
+            )
+            return False
+        import api as api_mod
+
+        template = resolve_employee_message(cursor, client_id, "employeeWelcome")
+        if not template:
+            _dispatch_skip(
+                cursor, client_id, phone, subject, "No notification message is configured."
+            )
+            return False
+        cursor.execute(
+            "SELECT company_name FROM isp_company_settings WHERE client_id = %s",
+            (client_id,),
+        )
+        company = str((cursor.fetchone() or {}).get("company_name") or "").strip()
+        if not company:
+            cursor.execute(
+                "SELECT first_name, last_name FROM isp_clients WHERE id = %s",
+                (client_id,),
+            )
+            owner = cursor.fetchone() or {}
+            company = (
+                f"{owner.get('first_name') or ''} {owner.get('last_name') or ''}".strip()
+                or "the team"
+            )
+        pending = str(staff.get("status") or "") != "active"
+        values = {
+            "name": f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip()
+            or "there",
+            "company": company,
+            "role": api_mod.CLIENT_STAFF_ROLE_LABELS.get(role) or "a team member",
+            "loginCode": str(staff.get("login_code") or ""),
+            "password": str(password or ""),
+            "link": link or "the client sign-in page",
+            "approval": " Sign-in opens once your account is approved." if pending else "",
+        }
+        message = api_mod.fill_notification_message(template, values).strip()
+        if not message:
+            return False
+        sent = False
+        if phone:
+            result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+            sent = bool(result.get("ok")) or sent
+            result = send_client_whatsapp(cursor, client_id, phone, message, subject=subject)
+            sent = bool(result.get("ok")) or sent
+        if email:
+            result = send_client_email(
+                cursor, client_id, email, subject, message,
+                _welcome_email_html(message, link),
+            )
+            sent = bool(result.get("ok")) or sent
+        return sent
+    except Exception as error:
+        print(f"event=staff-welcome staff={staff.get('id')} error={error}", flush=True)
+        _dispatch_skip(
+            cursor, client_id, str(staff.get("phone") or ""), subject,
+            str(error)[:400] or "The welcome could not be prepared.",
+        )
+        return False
 
 
 def _dispatch_skip(cursor, client_id, phone, subject, reason):
@@ -550,6 +721,7 @@ def _subscriber_billing_row(cursor, subscriber_id):
         """
         SELECT s.id, s.client_id, s.first_name, s.last_name, s.phone, s.pppoe_username, s.status,
                s.pay_token, s.wifi_ssid, s.wifi_password, s.staff_id, s.password_sealed,
+               s.building_name, s.house_number,
                sub.expiry_date, sub.price, sub.billing_status,
                sub.ending_notice_on, sub.expired_notice_on,
                p.name AS package_name, p.download_mbps, p.upload_mbps, d.name AS router_name

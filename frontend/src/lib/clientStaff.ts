@@ -37,6 +37,7 @@ export type ClientStaffInput = {
   loginCode: string;
   password: string;
   photoDataUrl: string;
+  role?: ClientStaffRole | "";
 };
 
 export async function listClientStaff(): Promise<ClientStaff[]> {

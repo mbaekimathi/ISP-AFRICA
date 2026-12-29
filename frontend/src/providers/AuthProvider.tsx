@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { approveAccount, enterClientPortal, loginWithCode, logoutAccount, readSession, registerAccount, updateAccountProfile, type AccountInput, type PublicAccount } from "@/lib/accounts";
+import { applyAppIdentity, syncClientAppIdentity } from "@/lib/appIdentity";
 import { logoutEmployee } from "@/lib/employees";
 import { activePortal, clearActivePortal, rememberPortal } from "@/lib/portal";
 
@@ -47,6 +48,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("isp-active-account", onPortal);
     };
   }, []);
+
+  // The signed-in ISP's company name becomes the installed-app name (the
+  // manifest resolves it server-side; this keeps iOS meta + the install
+  // banner in step).
+  useEffect(() => {
+    if (!user) {
+      applyAppIdentity(null);
+      return;
+    }
+    void syncClientAppIdentity();
+  }, [user]);
 
   const register = useCallback(async (input: AccountInput) => {
     await registerAccount(input);

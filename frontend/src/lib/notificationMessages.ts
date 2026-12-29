@@ -35,6 +35,7 @@ export type IspHotspotNotificationKey =
   | "maintenance";
 
 export type IspEmployeeNotificationKey =
+  | "employeeWelcome"
   | "ticketAssigned"
   | "ticketUpdated"
   | "clientOnline"
@@ -167,9 +168,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     detail:
       "Message the PPPoE subscriber when a new account is registered, with the payment link that activates it once they pay.",
     channel: "sms",
-    placeholders: ["name", "package", "speed", "username", "password", "amount", "link", "ssid", "wifiPassword"],
+    placeholders: ["name", "package", "speed", "username", "password", "amount", "link", "ssid", "wifiPassword", "location", "where"],
     defaultMessage:
-      "Hi {name}, your {package} ({speed}) account has been created. PPPoE username: {username}, password: {password}. Pay KSh {amount} to activate it: {link}",
+      "Hi {name}, your {package} ({speed}) account has been created{where}. PPPoE username: {username}, password: {password}. Pay KSh {amount} to activate it: {link}",
     group: "Account",
   },
   {
@@ -177,9 +178,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     label: "Their account is activated",
     detail: "Welcome the PPPoE subscriber when a new account or package starts.",
     channel: "sms",
-    placeholders: ["name", "package", "speed", "expiry", "username", "password", "ssid", "wifiPassword"],
+    placeholders: ["name", "package", "speed", "expiry", "username", "password", "ssid", "wifiPassword", "location", "where"],
     defaultMessage:
-      "Welcome {name}. Your {package} ({speed}) account is now active until {expiry}. PPPoE username: {username}, password: {password}.",
+      "Welcome {name}. Your {package} ({speed}) account{where} is now active until {expiry}. PPPoE username: {username}, password: {password}.",
     group: "Account",
   },
   {
@@ -237,9 +238,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     detail:
       "Message the client when a technician picks up or is allocated to their onboarding or support ticket.",
     channel: "sms",
-    placeholders: ["name", "technician"],
+    placeholders: ["name", "technician", "ticket", "request", "visit", "phone", "location", "package", "date", "details"],
     defaultMessage:
-      "Hi {name}, a technician ({technician}) has been assigned to your service request and will contact you shortly.",
+      "Hi {name}, a technician, {technician}, has been assigned to your {ticket}: {request}. {visit}They will contact you shortly.",
     group: "Support & maintenance",
   },
   {
@@ -247,8 +248,8 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     label: "Their ticket is closed as successful",
     detail: "Message the client when staff manually close their ticket with a successful outcome.",
     channel: "sms",
-    placeholders: ["name"],
-    defaultMessage: "Hi {name}, your service request has been resolved. Thank you for your patience.",
+    placeholders: ["name", "ticket", "request", "phone", "location", "package", "date", "details"],
+    defaultMessage: "Hi {name}, your {ticket} ({request}) has been resolved. Thank you for your patience.",
     group: "Support & maintenance",
   },
   {
@@ -257,9 +258,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     detail:
       "Message the client when staff manually close their ticket because the work could not be completed — include {reason} to pass on the captured reason.",
     channel: "sms",
-    placeholders: ["name", "reason"],
+    placeholders: ["name", "ticket", "request", "reason", "phone", "location", "package", "date", "details"],
     defaultMessage:
-      "Hi {name}, your service request could not be completed. {reason}Please contact us for help.",
+      "Hi {name}, your {ticket} ({request}) could not be completed. {reason}Please contact us for help.",
     group: "Support & maintenance",
   },
   {
@@ -326,13 +327,24 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
 
 export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotificationKey>[] = [
   {
+    key: "employeeWelcome",
+    label: "They are added to the team",
+    detail:
+      "Welcome a new staff member with their sign-in code, password, and portal link — sent over SMS, WhatsApp, and email when their account is registered.",
+    channel: "sms",
+    placeholders: ["name", "company", "role", "loginCode", "password", "link", "approval"],
+    defaultMessage:
+      "Welcome {name} to {company}! You have been added as {role}. Sign in at {link} — login code {loginCode}, password {password}.{approval}",
+    group: "Account",
+  },
+  {
     key: "ticketAssigned",
     label: "They are assigned a ticket",
     detail: "Message the staff member when an onboarding or fault ticket is allocated to them.",
     channel: "sms",
-    placeholders: ["name", "ticket", "client"],
+    placeholders: ["name", "ticket", "client", "phone", "location", "request", "package", "date", "details"],
     defaultMessage:
-      "Hi {name}, the {ticket} for {client} has been assigned to you — open Tickets to work on it.",
+      "Hi {name}, {ticket} assigned to you — {client}. {details} Open Tickets to work on it.",
     group: "Tickets",
   },
   {
@@ -341,8 +353,8 @@ export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotifi
     detail:
       "Message the staff who filed or are working a ticket when its status changes — e.g. when a client's activation closes it.",
     channel: "sms",
-    placeholders: ["name", "ticket", "client", "status"],
-    defaultMessage: "Hi {name}, the {ticket} for {client} is now {status}.",
+    placeholders: ["name", "ticket", "client", "status", "phone", "location", "request", "package", "date", "details"],
+    defaultMessage: "Hi {name}, the {ticket} for {client} is now {status}. {details}",
     group: "Tickets",
   },
   {
@@ -351,8 +363,8 @@ export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotifi
     detail:
       "Message the staff member who brought in the client when the account starts surfing — e.g. after an activation payment.",
     channel: "sms",
-    placeholders: ["name", "client", "package", "expiry"],
-    defaultMessage: "Hi {name}, your client {client} is online — their {package} account is now surfing.",
+    placeholders: ["name", "contact", "client", "phone", "package", "expiry", "location", "where"],
+    defaultMessage: "Hi {name}, your client {contact} is online{where} — their {package} account is now surfing.",
     group: "Clients they brought in",
   },
   {
@@ -361,8 +373,8 @@ export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotifi
     detail:
       "Message the staff member who brought in the client when the account is suspended, disconnected, or cancelled.",
     channel: "sms",
-    placeholders: ["name", "client", "package", "status"],
-    defaultMessage: "Hi {name}, your client {client} cannot surf — their account is {status}.",
+    placeholders: ["name", "contact", "client", "phone", "package", "status", "location", "where"],
+    defaultMessage: "Hi {name}, your client {contact} cannot surf{where} — their account is {status}.",
     group: "Clients they brought in",
   },
   {
@@ -370,9 +382,9 @@ export const employeeNotificationEvents: NotificationEventItem<IspEmployeeNotifi
     label: "Their client's account expires",
     detail: "Message the staff member who brought in the client when the subscription runs out.",
     channel: "sms",
-    placeholders: ["name", "client", "package", "expiry"],
+    placeholders: ["name", "contact", "client", "phone", "package", "expiry", "location", "where"],
     defaultMessage:
-      "Hi {name}, your client {client}'s {package} account expired on {expiry}. Follow up for renewal.",
+      "Hi {name}, the {package} account of your client {contact} expired on {expiry}. Follow up for renewal.",
     group: "Clients they brought in",
   },
 ];

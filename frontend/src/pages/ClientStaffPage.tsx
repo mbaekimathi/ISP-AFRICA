@@ -34,6 +34,7 @@ type Draft = {
   loginCode: string;
   password: string;
   confirmPassword: string;
+  role: ClientStaffRole | "";
 };
 
 type DraftErrors = Partial<Record<keyof Draft | "photo" | "form", string>>;
@@ -46,6 +47,7 @@ const emptyDraft: Draft = {
   loginCode: "",
   password: "",
   confirmPassword: "",
+  role: "",
 };
 
 function validate(draft: Draft, isEdit: boolean): DraftErrors {
@@ -122,6 +124,7 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
       loginCode: member.loginCode,
       password: "",
       confirmPassword: "",
+      role: member.role ?? "",
     });
     setPhoto(member.photoDataUrl.startsWith("data:image/jpeg") ? member.photoDataUrl : "");
     setErrors({});
@@ -206,6 +209,7 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
         loginCode: draft.loginCode,
         password: draft.password,
         photoDataUrl: photo,
+        role: draft.role,
       };
       if (editing) {
         applyUpdate(await updateClientStaff(editing.id, input));
@@ -429,7 +433,7 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                 <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
                   {editing
                     ? "Update their details — leave the password blank to keep the current one. Changing the password signs them out."
-                    : "They sign in on the client login page once you approve them here. The login code must be different from every other sign-in."}
+                    : "Pick a role to activate them now, or leave it blank to approve them later. They'll get their sign-in details and the portal link by SMS, WhatsApp, and email."}
                 </Dialog.Description>
               </div>
             </div>
@@ -529,6 +533,28 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                   />
                 </FormField>
               </div>
+              {!editing ? (
+                <FormField
+                  id="staff-role"
+                  label="Role"
+                  hint="A role activates them right away — leave blank to choose it on approval."
+                >
+                  <select
+                    id="staff-role"
+                    name="role"
+                    className="field"
+                    value={draft.role}
+                    onChange={(event) => update("role", event.target.value)}
+                  >
+                    <option value="">Decide on approval</option>
+                    {clientStaffRoles.map((role) => (
+                      <option key={role.value} value={role.value}>
+                        {role.label}
+                      </option>
+                    ))}
+                  </select>
+                </FormField>
+              ) : null}
               <div className="border-t border-border/80 pt-4">
                 <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
                   Sign-in details

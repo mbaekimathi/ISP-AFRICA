@@ -105,6 +105,24 @@ approving it runs `provision_ticket_account` (shared with `create_onboarding`
 and the `onboard` action), which is when the `accountCreated` pay-link SMS
 goes out, and moves the ticket to `pending_activation`.
 
+## Ticket edits
+
+`POST /api/client/onboardings/:id/update` (`change_onboarding`, "update" action)
+edits any ticket that is not `completed`/`cancelled` — surfaced as the Edit
+dialog on `/tickets` (`ClientTicketsPage`, also reachable from the details
+sheet). Owner + dispatch roles edit any open ticket; other staff only tickets
+they filed (`staff_id`) or hold (`assigned_to`), gated in the UI by
+`canEditTicket(overview, myStaffId, row)`. Fault tickets take `faultDetails`,
+`scheduledDate`, and either `faultClientId` (re-snapshots the subscriber's
+contact + package onto the row, same as filing) or empty + manual contact
+fields for an unregistered client. Onboarding tickets take the
+`clean_ticket_details` contact fields plus `package_name`/`scheduled_date`;
+`pppoe_*`, `router_id`, `package_id`, `serial`, `wifi_*` stay editable only
+while the account is unprovisioned (`new`/`onboarding`) — at
+`pending_activation` they belong to the subscriber record and are frozen.
+Edits update the ticket row only (it's a snapshot — the linked subscriber is
+untouched) and send no SMS.
+
 ## Manual ticket close
 
 `POST /api/client/onboardings/:id/close` (`change_onboarding`, dispatcher roles
@@ -129,6 +147,25 @@ label — they can't sign in until approved, but the ticket waits in their
 queue). `POST /api/client/onboardings/:id/reassign` accepts the same statuses;
 an empty `assignedTo` releases the ticket back to `new` (the "Return to new
 queue" option). `notify_staff` skips the assignment SMS for non-active staff.
+
+## Ticket SMS detail
+
+Every ticket SMS — client (`technicianAssigned`, `ticketResolved`,
+`ticketFailed`) and employee (`ticketAssigned`, `ticketUpdated`) — is filled
+from `pppoe_notify.ticket_sms_values(row)`, which exposes `{ticket}`,
+`{client}`, `{phone}`, `{location}` (building + house), `{request}` (fault
+details or "new installation — {package}"), `{package}`, `{date}`/`{visit}`
+(scheduled visit), and `{details}` (a pre-composed "Phone: … Location: …
+Request: … Visit: …" block). The default templates use them so staff get the
+client's contact, site, and job reason in one text; `ticketFailed`'s `{reason}`
+stays the close reason. `notify_subscriber_staff` adds `{contact}`
+(client + phone) and `subscriber_message_values` adds `{location}`/`{where}`
+(" at …"), so `clientOnline`/`clientCannotSurf`/`clientExpired` and
+`accountCreated`/`accountActivated` can carry the client's site too —
+`_subscriber_billing_row` selects `building_name`/`house_number` for that.
+Frontend placeholder lists + defaults live in `notificationMessages.ts` and
+must mirror `ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES` /
+`ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES`.
 
 ## Date adjustments
 
@@ -215,6 +252,21 @@ suspended/disconnected/cancelled→`clientCannotSurf`). "Their client" is
 `set_status`/`activate` take `announce=False` to stay silent during the
 startup `provision_pending_onboardings` repair.
 
+## Staff welcome
+
+`create_client_staff` (`POST /api/client/staff`) accepts an optional `role` —
+picking one in the Add-employee dialog creates the row `active` directly (no
+approval step); a blank keeps `pending` and the role is still chosen on
+approve. Either way `pppoe_notify.notify_employee_welcome` fires the
+`employeeWelcome` event at registration (the only time the plaintext
+password exists) on all three channels — `send_client_sms` +
+`send_client_whatsapp` to the phone and `send_client_email` to the address —
+each logged to `isp_communication_dispatches`. The message carries
+`{company}` (`isp_company_settings.company_name`, owner-name fallback),
+`{role}` (label or "a team member"), `{loginCode}`/`{password}`, `{link}`
+(`{request_public_base}/{dashboardCode}/hr`), and `{approval}` (pending-only
+sign-in note).
+
 ## Communications
 
 `/account/settings/isp-communications` is the status page (per-channel API
@@ -262,3 +314,23 @@ dispatch powers) is hard-coded to `isp-customercare`/`isp-manager` in
 `list_onboardings`, `report_onboardings`, `change_onboarding`, and the
 frontend `overview`/`canDispatch` gates — other roles see only tickets they
 filed, hold, or that sit unclaimed in `new`.
+
+## PWA / app install
+
+`GET /manifest.webmanifest` is served dynamically by `api.py`
+(`serve_manifest` + `manifest_app_name`) — the installable app name is the
+signed-in ISP's `isp_company_settings.company_name` (employee sessions get
+`company_profile_settings`), falling back to the static manifest's "ISP
+CENTRIC". The `<link rel="manifest">` in `index.html` needs
+`crossorigin="use-credentials"` or the cookie never reaches the endpoint;
+the response sends `Vary: Cookie`. `push-sw.js` never caches the manifest —
+bump `APP_CACHE` when icons change. `pwa.ts` treats the app as installed via
+display-mode media + `navigator.standalone` + `getInstalledRelatedApps()`
+(the manifest lists itself in `related_applications`); `InstallAppBanner`
+(`components/layout/InstallAppBanner.tsx`, mounted in `App.tsx`) is the
+"download the app" card — suppressed when installed and for 7 days after
+dismissal (`localStorage["isp-install-dismissed-at"]`), with an iOS Share →
+Add to Home Screen path. `lib/appIdentity.ts` mirrors the company name into
+`apple-mobile-web-app-title`/`og:site_name` and feeds the banner label.
+Icons are generated by `python frontend/scripts/generate_icons.py` (Pillow,
+4× supersampled) → `frontend/public/icons/`.

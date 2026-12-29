@@ -12,6 +12,7 @@ import {
   type PublicEmployee,
 } from "@/lib/employees";
 import { logoutAccount } from "@/lib/accounts";
+import { applyAppIdentity, syncEmployeeAppIdentity } from "@/lib/appIdentity";
 import { activePortal, clearActivePortal, rememberPortal } from "@/lib/portal";
 
 type EmployeeAuthValue = {
@@ -59,6 +60,15 @@ export function EmployeeAuthProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("isp-active-account", onPortal);
     };
   }, []);
+
+  // Employee sessions install under the platform company name.
+  useEffect(() => {
+    if (!employee) {
+      applyAppIdentity(null);
+      return;
+    }
+    void syncEmployeeAppIdentity();
+  }, [employee]);
 
   const register = useCallback(async (input: EmployeeInput) => {
     await registerEmployee(input);

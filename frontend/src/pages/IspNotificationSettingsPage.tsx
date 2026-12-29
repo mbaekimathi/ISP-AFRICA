@@ -92,6 +92,7 @@ const hotspotDefaults: HotspotNotificationSettings = {
 };
 
 const employeeRoleDefaults: EmployeeRoleSettings = {
+  employeeWelcome: true,
   ticketAssigned: true,
   ticketUpdated: true,
   clientOnline: true,

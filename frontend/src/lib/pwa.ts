@@ -20,9 +20,28 @@ const listeners = new Set<() => void>();
 
 function detectInstalled() {
   if (typeof window === "undefined") return false;
-  const standalone = window.matchMedia?.("(display-mode: standalone)").matches ?? false;
+  const modes = ["standalone", "fullscreen", "minimal-ui", "window-controls-overlay"];
+  const standalone = modes.some((mode) => window.matchMedia?.(`(display-mode: ${mode})`).matches ?? false);
   const iosStandalone = (navigator as { standalone?: boolean }).standalone === true;
   return standalone || iosStandalone;
+}
+
+/* The browser already knows this device installed the app (e.g. the user is
+   browsing in a tab while the PWA sits on the home screen) — in that case
+   beforeinstallprompt simply never fires, so ask the OS directly. */
+function checkInstalledRelated() {
+  const nav = navigator as Navigator & {
+    getInstalledRelatedApps?: () => Promise<{ platform?: string; url?: string }[]>;
+  };
+  nav
+    .getInstalledRelatedApps?.()
+    .then((apps) => {
+      if (!apps?.some((app) => app.platform === "webapp" || app.url?.includes("manifest"))) return;
+      installed = true;
+      deferredPrompt = null;
+      emit();
+    })
+    .catch(() => {});
 }
 
 export function isIos() {
@@ -72,6 +91,18 @@ export function registerPwa() {
     deferredPrompt = null;
     emit();
   });
+
+  // Landing inside the installed window (or an install finishing while the
+  // tab is open) flips the display-mode — keep the snapshot in step.
+  const displayMode = window.matchMedia?.("(display-mode: standalone)");
+  displayMode?.addEventListener?.("change", (event) => {
+    if (event.matches && !installed) {
+      installed = true;
+      deferredPrompt = null;
+      emit();
+    }
+  });
+  checkInstalledRelated();
 
   const hadController = Boolean(navigator.serviceWorker.controller);
   let refreshing = false;

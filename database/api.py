@@ -1543,6 +1543,7 @@ ISP_HOTSPOT_NOTIFICATION_TOGGLES = {
 
 
 ISP_EMPLOYEE_NOTIFICATION_TOGGLES = {
+    "employeeWelcome": "employee_welcome",
     "ticketAssigned": "ticket_assigned",
     "ticketUpdated": "ticket_updated",
     "clientOnline": "client_online",
@@ -1583,20 +1584,20 @@ ISP_NOTIFICATION_DEFAULT_MESSAGES = {
 
 ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES = {
     "accountCreated": (
-        "Hi {name}, your {package} ({speed}) account has been created. "
+        "Hi {name}, your {package} ({speed}) account has been created{where}. "
         "PPPoE username: {username}, password: {password}. "
         "Pay KSh {amount} to activate it: {link}"
     ),
     "technicianAssigned": (
-        "Hi {name}, a technician ({technician}) has been assigned to your "
-        "service request and will contact you shortly."
+        "Hi {name}, a technician, {technician}, has been assigned to your "
+        "{ticket}: {request}. {visit}They will contact you shortly."
     ),
     "ticketResolved": (
-        "Hi {name}, your service request has been resolved. "
+        "Hi {name}, your {ticket} ({request}) has been resolved. "
         "Thank you for your patience."
     ),
     "ticketFailed": (
-        "Hi {name}, your service request could not be completed. "
+        "Hi {name}, your {ticket} ({request}) could not be completed. "
         "{reason}Please contact us for help."
     ),
     "subscriptionEnding": (
@@ -1615,7 +1616,7 @@ ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES = {
         "Hi {name}, payment of KSh {amount} received. Your {package} package is active until {expiry}."
     ),
     "accountActivated": (
-        "Welcome {name}. Your {package} ({speed}) account is now active until {expiry}. "
+        "Welcome {name}. Your {package} ({speed}) account{where} is now active until {expiry}. "
         "PPPoE username: {username}, password: {password}."
     ),
     "accountPaused": (
@@ -1647,18 +1648,22 @@ ISP_HOTSPOT_NOTIFICATION_DEFAULT_MESSAGES = {
 
 
 ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES = {
-    "ticketAssigned": (
-        "Hi {name}, the {ticket} for {client} has been assigned to you — open Tickets to work on it."
+    "employeeWelcome": (
+        "Welcome {name} to {company}! You have been added as {role}. "
+        "Sign in at {link} — login code {loginCode}, password {password}.{approval}"
     ),
-    "ticketUpdated": "Hi {name}, the {ticket} for {client} is now {status}.",
+    "ticketAssigned": (
+        "Hi {name}, {ticket} assigned to you — {client}. {details} Open Tickets to work on it."
+    ),
+    "ticketUpdated": "Hi {name}, the {ticket} for {client} is now {status}. {details}",
     "clientOnline": (
-        "Hi {name}, your client {client} is online — their {package} account is now surfing."
+        "Hi {name}, your client {contact} is online{where} — their {package} account is now surfing."
     ),
     "clientCannotSurf": (
-        "Hi {name}, your client {client} cannot surf — their account is {status}."
+        "Hi {name}, your client {contact} cannot surf{where} — their account is {status}."
     ),
     "clientExpired": (
-        "Hi {name}, your client {client}'s {package} account expired on {expiry}. Follow up for renewal."
+        "Hi {name}, the {package} account of your client {contact} expired on {expiry}. Follow up for renewal."
     ),
 }
 
@@ -3215,6 +3220,7 @@ def ensure_schema():
                 CREATE TABLE IF NOT EXISTS isp_employee_notification_settings (
                   client_id CHAR(36) NOT NULL,
                   role VARCHAR(40) NOT NULL DEFAULT '',
+                  employee_welcome TINYINT NOT NULL DEFAULT 1,
                   ticket_assigned TINYINT NOT NULL DEFAULT 1,
                   ticket_updated TINYINT NOT NULL DEFAULT 1,
                   client_online TINYINT NOT NULL DEFAULT 1,
@@ -3250,7 +3256,7 @@ def ensure_schema():
                     """
                 )
                 cursor.execute("DELETE FROM isp_employee_notification_settings WHERE role = ''")
-            for column in ("ticket_assigned", "ticket_updated", "client_online", "client_cannot_surf", "client_expired"):
+            for column in ("employee_welcome", "ticket_assigned", "ticket_updated", "client_online", "client_cannot_surf", "client_expired"):
                 cursor.execute(f"SHOW COLUMNS FROM isp_employee_notification_settings LIKE '{column}'")
                 if cursor.fetchone() is None:
                     cursor.execute(
@@ -3741,6 +3747,7 @@ def clean_staff(payload):
     login_code = str(payload.get("loginCode", "")).strip()
     password = str(payload.get("password", "")).strip()
     photo = str(payload.get("photoDataUrl", ""))
+    role = str(payload.get("role", "")).strip()
     if not first or not last or len(first) > 60 or len(last) > 60:
         raise ApiError(400, "Enter the employee's first and last name.")
     if len(title) > 60:
@@ -3756,6 +3763,8 @@ def clean_staff(payload):
         raise ApiError(400, "The password must be numbers only, at least 6 digits.")
     if photo and (not photo.startswith("data:image/jpeg") or len(photo) > 200_000):
         raise ApiError(400, "The profile photo could not be accepted.")
+    if role and role not in CLIENT_STAFF_ROLES:
+        raise ApiError(400, "Choose a valid role for this employee.")
     return {
         "first": first,
         "last": last,
@@ -3766,6 +3775,7 @@ def clean_staff(payload):
         "login_code": login_code,
         "password": password,
         "photo": photo,
+        "role": role,
     }
 
 
@@ -3912,6 +3922,7 @@ def public_onboarding(row):
         "assignedTo": row["assigned_to"],
         "kind": row["kind"],
         "faultClient": row["fault_client"],
+        "faultClientId": row["fault_client_id"],
         "faultDetails": row["fault_details"] or "",
         "scheduledDate": str(row["scheduled_date"] or ""),
         "returnReason": row["return_reason"] or "",
@@ -3957,17 +3968,26 @@ def _notify_ticket_assigned(cursor, row, client_id, technician_id):
 
     try:
         cursor.execute(
-            "SELECT first_name, last_name FROM isp_client_employees WHERE id = %s",
+            "SELECT first_name, last_name, phone FROM isp_client_employees WHERE id = %s",
             (technician_id,),
         )
-        staff = cursor.fetchone()
-        technician = (
-            f"{staff['first_name'] or ''} {staff['last_name'] or ''}".strip() if staff else ""
-        ) or "our technician"
+        staff = cursor.fetchone() or {}
+        technician = f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip()
+        tech_phone = str(staff.get("phone") or "").strip()
+        if technician and tech_phone:
+            technician = f"{technician} ({tech_phone})"
+        elif tech_phone:
+            technician = tech_phone
+        if not technician:
+            technician = "our technician"
         recipient = _ticket_notify_recipient(cursor, row)
         if recipient:
             pppoe_notify.notify_ticket_client(
-                cursor, client_id, recipient, "technicianAssigned", {"technician": technician}
+                cursor,
+                client_id,
+                recipient,
+                "technicianAssigned",
+                {**pppoe_notify.ticket_sms_values(row), "technician": technician},
             )
     except Exception as error:
         print(f"event=ticket-assigned-sms ticket={row.get('id')} error={error}", flush=True)
@@ -4009,7 +4029,10 @@ def _notify_ticket_closed(cursor, row, outcome, reason=""):
             row.get("client_id"),
             recipient,
             event_key,
-            {"reason": f"Reason: {reason}. " if reason else ""},
+            {
+                **pppoe_notify.ticket_sms_values(row),
+                "reason": f"Reason: {reason}. " if reason else "",
+            },
         )
     except Exception as error:
         print(f"event=ticket-close-sms ticket={row.get('id')} error={error}", flush=True)
@@ -5236,6 +5259,9 @@ class Handler(BaseHTTPRequestHandler):
         path = urlparse(self.path).path
         try:
             if method == "GET" and not path.startswith("/api/"):
+                if path == "/manifest.webmanifest":
+                    status = self.serve_manifest()
+                    return
                 status = self.serve_static(path)
                 return
             bucket = "callback" if path.startswith("/api/daraja/") else ("auth" if path in AUTH_PATHS else "api")
@@ -6716,7 +6742,7 @@ document.getElementById('pay').onclick=async function(){{
 
     def change_onboarding(self, cursor, leaf, payload, token):
         row_id, _, action = leaf.partition("/")
-        if action not in {"claim", "onboard", "activate", "reassign", "return", "close", "approve"}:
+        if action not in {"claim", "onboard", "activate", "reassign", "return", "close", "approve", "update"}:
             raise ApiError(404, "That ticket request was not found.")
         session = self.onboarding_session(cursor, token)
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s AND client_id = %s", (row_id, session["account_id"]))
@@ -6773,6 +6799,147 @@ document.getElementById('pay').onclick=async function(){{
             import pppoe_notify
 
             pppoe_notify.notify_ticket_status(cursor, row, outcome, actor_id=session["opened_by"])
+        elif action == "update":
+            # Open tickets stay editable — closed ones are frozen. Dispatch
+            # roles and the owner can fix any ticket; other staff only the
+            # ones they filed or hold.
+            if row["status"] in ("completed", "cancelled"):
+                raise ApiError(409, "That ticket is already closed.")
+            if (
+                session["opened_by"]
+                and _staff_role(cursor, session["opened_by"]) not in ("isp-customercare", "isp-manager")
+                and str(row["staff_id"]) != str(session["opened_by"])
+                and str(row["assigned_to"] or "") != str(session["opened_by"])
+            ):
+                raise ApiError(403, "You can only edit tickets you filed or hold.")
+            updates = {}
+            if payload.get("scheduledDate") is not None:
+                scheduled = str(payload.get("scheduledDate") or "").strip()
+                if scheduled:
+                    try:
+                        scheduled = date.fromisoformat(scheduled).isoformat()
+                    except ValueError:
+                        raise ApiError(400, "Enter a valid date for the visit.")
+                    updates["scheduled_date"] = scheduled
+                else:
+                    updates["scheduled_date"] = None
+            if row["kind"] == "fault":
+                details = str(payload.get("faultDetails", "")).strip()
+                if len(details) < 3:
+                    raise ApiError(400, "Describe the fault briefly.")
+                updates["fault_details"] = details
+                fault_client_id = str(payload.get("faultClientId", "") or "").strip()[:36] or None
+                if fault_client_id:
+                    # Pointing the ticket at another registered client
+                    # re-snapshots their details, exactly like filing does.
+                    cursor.execute(
+                        """SELECT s.first_name, s.last_name, s.phone, s.email,
+                                  s.building_name, s.house_number, p.name AS package_name
+                           FROM pppoe_subscribers s
+                           LEFT JOIN isp_packages p ON p.id = s.package_id
+                           WHERE s.id = %s AND s.client_id = %s AND s.deleted = 0""",
+                        (fault_client_id, session["account_id"]),
+                    )
+                    sub = cursor.fetchone()
+                    if not sub:
+                        raise ApiError(400, "Choose the client facing the fault.")
+                    updates.update(
+                        {
+                            "first_name": str(sub["first_name"] or "")[:60],
+                            "last_name": str(sub["last_name"] or "")[:60],
+                            "phone": str(sub["phone"] or "")[:20],
+                            "email": str(sub["email"] or "")[:120],
+                            "building_name": str(sub["building_name"] or "")[:120],
+                            "house_number": str(sub["house_number"] or "")[:40],
+                            "package_name": str(sub["package_name"] or "")[:120],
+                            "fault_client": (
+                                f"{sub['first_name'] or ''} {sub['last_name'] or ''}".strip()
+                                or str(payload.get("faultClient", "")).strip()
+                            )[:120],
+                            "fault_client_id": fault_client_id,
+                        }
+                    )
+                else:
+                    # Unregistered client — the ticket row is their only record.
+                    first = str(payload.get("firstName", "")).strip()[:60]
+                    last = str(payload.get("lastName", "")).strip()[:60]
+                    phone = str(payload.get("phone", "")).strip()[:20]
+                    email = str(payload.get("email", "")).strip()[:120]
+                    if len(first) < 2 or len(last) < 2:
+                        raise ApiError(400, "Enter the client's first and last name.")
+                    digits = re.sub(r"\D", "", phone)
+                    if len(digits) < 10 or len(digits) > 15:
+                        raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
+                    if email and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+                        raise ApiError(400, "Enter a valid email address.")
+                    updates.update(
+                        {
+                            "first_name": first,
+                            "last_name": last,
+                            "phone": phone,
+                            "email": email,
+                            "building_name": str(payload.get("buildingName", "")).strip()[:120],
+                            "house_number": str(payload.get("houseNumber", "")).strip()[:40],
+                            "fault_client": f"{first} {last}".strip()[:120],
+                            "fault_client_id": None,
+                        }
+                    )
+            else:
+                fields = self.clean_ticket_details(payload)
+                updates.update(
+                    {
+                        "first_name": fields["first"],
+                        "last_name": fields["last"],
+                        "phone": fields["phone"],
+                        "email": fields["email"],
+                        "building_name": fields["building"],
+                        "house_number": fields["house"],
+                        "package_name": fields["package_name"],
+                    }
+                )
+                if row["status"] != "pending_activation":
+                    # Service fields stay editable until the account is
+                    # provisioned — after that they belong to the subscriber
+                    # record and are frozen here.
+                    pppoe_username = pppoe_service.clean_username(payload.get("pppoeUsername"))[:64]
+                    pppoe_password = str(payload.get("pppoePassword", ""))[:64]
+                    if not pppoe_service.USERNAME_PATTERN.fullmatch(pppoe_username):
+                        raise ApiError(400, "Use 3 to 64 letters, numbers, hyphens, or underscores for the PPPoE username.")
+                    if not pppoe_service.password_ok(pppoe_password):
+                        raise ApiError(400, pppoe_service.PASSWORD_HINT)
+                    router_id = str(payload.get("routerId", "") or "").strip()[:36] or None
+                    package_id = str(payload.get("packageId", "") or "").strip()[:36] or None
+                    if router_id:
+                        cursor.execute(
+                            "SELECT id FROM isp_mikrotik_devices WHERE id = %s AND client_id = %s",
+                            (router_id, session["account_id"]),
+                        )
+                        if not cursor.fetchone():
+                            raise ApiError(400, "That router is not part of this account.")
+                    if package_id:
+                        cursor.execute(
+                            "SELECT id FROM isp_packages WHERE id = %s AND client_id = %s",
+                            (package_id, session["account_id"]),
+                        )
+                        if not cursor.fetchone():
+                            raise ApiError(400, "That package is not part of this account.")
+                    updates.update(
+                        {
+                            "pppoe_username": pppoe_username,
+                            "pppoe_password": pppoe_password,
+                            "router_id": router_id,
+                            "package_id": package_id,
+                            "serial": str(payload.get("serial", "")).strip()[:64],
+                            "wifi_ssid": str(payload.get("wifiName", "")).strip()[:64],
+                            "wifi_password": str(payload.get("wifiPassword", ""))[:64],
+                        }
+                    )
+            if updates:
+                assignments = ", ".join(f"{column} = %s" for column in updates)
+                cursor.execute(
+                    f"UPDATE isp_onboardings SET {assignments} WHERE id = %s",
+                    (*updates.values(), row["id"]),
+                )
         elif action == "reassign":
             if session["opened_by"]:
                 cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
@@ -6803,7 +6970,7 @@ document.getElementById('pay').onclick=async function(){{
                     session["account_id"],
                     target_id,
                     "ticketAssigned",
-                    pppoe_notify.ticket_staff_values(row),
+                    pppoe_notify.ticket_sms_values(row),
                 )
             else:
                 # Empty target hands the ticket back to the pool — it shows up
@@ -7311,8 +7478,8 @@ document.getElementById('pay').onclick=async function(){{
             """
             INSERT INTO isp_client_employees (
               id, client_id, first_name, last_name, title, email, phone,
-              login_code, password_salt, password_hash, photo_data_url, status
-            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, 'pending')
+              login_code, password_salt, password_hash, photo_data_url, status, role
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 staff_id,
@@ -7326,10 +7493,23 @@ document.getElementById('pay').onclick=async function(){{
                 salt,
                 password_hash,
                 fields["photo"],
+                "active" if fields["role"] else "pending",
+                fields["role"] or None,
             ),
         )
         cursor.execute("SELECT * FROM isp_client_employees WHERE id = %s", (staff_id,))
-        return public_client_employee(cursor.fetchone())
+        staff = cursor.fetchone()
+        cursor.execute("SELECT client_code FROM isp_clients WHERE id = %s", (client_id,))
+        client_code = (cursor.fetchone() or {}).get("client_code")
+        base = self.request_public_base(cursor)
+        link = f"{base}/{display_account_code(client_code)}/hr" if base and client_code else ""
+        try:
+            import pppoe_notify
+
+            pppoe_notify.notify_employee_welcome(cursor, client_id, staff, fields["password"], link)
+        except Exception as error:
+            print(f"event=staff-welcome staff={staff_id} error={error}", flush=True)
+        return public_client_employee(staff)
 
     def change_client_staff(self, cursor, leaf, payload, token):
         client_id = require_owner_client(cursor, token, "staff accounts")
@@ -12729,6 +12909,99 @@ document.getElementById('pay').onclick=async function(){{
         self.wfile.write(body)
         return 200
 
+    def manifest_app_name(self, cursor):
+        """The install name for this browser — the signed-in ISP's company
+        name, or the platform company for employee sessions."""
+        jar = self.cookies()
+        client_id = session_account_id(cursor, jar.get("isp_client_session"), "client")
+        if client_id:
+            cursor.execute(
+                "SELECT company_name FROM isp_company_settings WHERE client_id = %s",
+                (client_id,),
+            )
+            row = cursor.fetchone()
+            if row and str(row["company_name"] or "").strip():
+                return str(row["company_name"]).strip()
+            return None
+        if session_account_id(cursor, jar.get("isp_employee_session"), "employee"):
+            cursor.execute("SELECT company_name FROM company_profile_settings WHERE id = 1")
+            row = cursor.fetchone()
+            if row and str(row["company_name"] or "").strip():
+                return str(row["company_name"]).strip()
+        return None
+
+    def serve_manifest(self):
+        """The PWA manifest, personalised: the installed app carries the
+        signed-in ISP's company name instead of the platform name. The link
+        tag opts into credentials (crossorigin=use-credentials) so the
+        session cookie arrives here; Vary keeps shared caches honest."""
+        manifest = None
+        root = web_root()
+        if root is not None:
+            body = cached_static(root / "manifest.webmanifest")
+            if body:
+                try:
+                    manifest = json.loads(body)
+                except (ValueError, UnicodeDecodeError):
+                    manifest = None
+        if not isinstance(manifest, dict):
+            manifest = dict(DEFAULT_MANIFEST)
+        app_name = None
+        try:
+            with connect() as db:
+                with db.cursor() as cursor:
+                    app_name = self.manifest_app_name(cursor)
+        except pymysql.MySQLError:
+            app_name = None
+        if app_name:
+            manifest["name"] = app_name
+            words = app_name.split()
+            manifest["short_name"] = (
+                app_name if len(app_name) <= 12
+                else words[0] if words and 3 <= len(words[0]) <= 12
+                else app_name[:12].rstrip()
+            )
+        # Listing our own webapp lets getInstalledRelatedApps() report "this
+        # app is already installed" to a browser-tab session.
+        host = (self.headers.get("Host") or "").strip()
+        if host and len(host) <= 253:
+            scheme = "https" if self.secure_transport() else "http"
+            manifest["related_applications"] = [
+                {"platform": "webapp", "url": f"{scheme}://{host}/manifest.webmanifest"}
+            ]
+        body = json.dumps(manifest, ensure_ascii=False, default=jsonable).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Vary", "Cookie")
+        self.security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+        return 200
+
+
+# Fallback when the built manifest cannot be read — mirrors
+# frontend/public/manifest.webmanifest so installs still work.
+DEFAULT_MANIFEST = {
+    "name": "ISP CENTRIC — ISP Billing and Network Management",
+    "short_name": "ISP CENTRIC",
+    "description": "Manage subscribers, tickets, billing, and network operations — now with a chat-style assistant.",
+    "id": "/",
+    "start_url": "/",
+    "scope": "/",
+    "display": "standalone",
+    "orientation": "any",
+    "background_color": "#080D18",
+    "theme_color": "#0B1220",
+    "categories": ["business", "productivity", "utilities"],
+    "icons": [
+        {"src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png"},
+        {"src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png"},
+        {"src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable"},
+        {"src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
+    ],
+}
 
 STATIC_CACHE = {}
 STATIC_CACHE_LOCK = threading.Lock()

@@ -11,6 +11,7 @@ import {
   FileText,
   Inbox,
   MapPin,
+  Pencil,
   Phone,
   Router,
   Undo2,
@@ -28,7 +29,7 @@ import { DialogHeader, FormSection } from "@/components/ui/DialogHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { FormField } from "@/components/ui/FormField";
 import { PeriodCalendar, type PeriodMode } from "@/components/ui/PeriodCalendar";
-import { StatusBadge } from "@/components/ui/StatusBadge";
+import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { CustomerCareMobileNav, SalesMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { clientPage } from "@/lib/accounts";
@@ -60,11 +61,15 @@ type Ticket = {
   packageId: string | null;
   serial: string;
   pppoeUsername: string;
+  pppoePassword: string;
   wifiName: string;
+  wifiPassword: string;
   status: string;
   assignedTo: string | null;
+  onboardedBy: string | null;
   kind: string;
   faultClient: string;
+  faultClientId: string | null;
   faultDetails: string;
   scheduledDate: string;
   returnReason: string;
@@ -122,6 +127,73 @@ const emptyFaultClient = {
   buildingName: "",
   houseNumber: "",
 };
+
+type EditDraft = {
+  firstName: string;
+  lastName: string;
+  phone: string;
+  email: string;
+  buildingName: string;
+  houseNumber: string;
+  packageName: string;
+  scheduledDate: string;
+  faultClientId: string;
+  faultDetails: string;
+  routerId: string;
+  packageId: string;
+  serial: string;
+  pppoeUsername: string;
+  pppoePassword: string;
+  wifiName: string;
+  wifiPassword: string;
+};
+
+const emptyEdit: EditDraft = {
+  firstName: "",
+  lastName: "",
+  phone: "",
+  email: "",
+  buildingName: "",
+  houseNumber: "",
+  packageName: "",
+  scheduledDate: "",
+  faultClientId: "",
+  faultDetails: "",
+  routerId: "",
+  packageId: "",
+  serial: "",
+  pppoeUsername: "",
+  pppoePassword: "",
+  wifiName: "",
+  wifiPassword: "",
+};
+
+type FaultClientOption = {
+  id: string;
+  label: string;
+  phone: string;
+  location: string;
+  packageName: string;
+  speed: string;
+  routerName: string;
+  routerStatus: string;
+};
+
+const CLIENT_STATE_META: Record<string, { rank: number; label: string; tone: StatusTone }> = {
+  not_surfing: { rank: 0, label: "Not surfing", tone: "offline" },
+  pending_activation: { rank: 0, label: "Pending activation", tone: "pending" },
+  disconnected: { rank: 1, label: "Disconnected", tone: "error" },
+  disconnecting: { rank: 1, label: "Disconnecting", tone: "error" },
+  suspended: { rank: 1, label: "Suspended", tone: "suspended" },
+  suspended_online: { rank: 1, label: "Suspended", tone: "suspended" },
+  expired: { rank: 2, label: "Expired", tone: "expired" },
+  expired_online: { rank: 2, label: "Expired", tone: "expired" },
+  surfing: { rank: 3, label: "Surfing", tone: "online" },
+};
+
+function clientStateMeta(status: string) {
+  return CLIENT_STATE_META[status] ?? { rank: 4, label: "Unknown", tone: "neutral" as StatusTone };
+}
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const isoOf = (d: Date) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
@@ -239,6 +311,12 @@ function hasTicketAction(overview: boolean, row: Ticket) {
     : row.status === "new" || row.status === "onboarding";
 }
 
+function canEditTicket(overview: boolean, staffId: string | null, row: Ticket) {
+  if (row.status === "completed" || row.status === "cancelled") return false;
+  if (overview) return true;
+  return Boolean(staffId && (row.assignedTo === staffId || row.onboardedBy === staffId));
+}
+
 export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
   const faultOnly = kind === "fault";
   usePageMeta(
@@ -269,9 +347,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
   const [faultMode, setFaultMode] = useState<"existing" | "new">("existing");
   const [faultNew, setFaultNew] = useState(emptyFaultClient);
   const [faultDate, setFaultDate] = useState(todayStamp);
-  const [subscribers, setSubscribers] = useState<
-    { id: string; label: string; phone: string; location: string; packageName: string; speed: string; routerName: string }[]
-  >([]);
+  const [subscribers, setSubscribers] = useState<FaultClientOption[]>([]);
   const [faultQuery, setFaultQuery] = useState("");
   const [faultFocus, setFaultFocus] = useState(false);
   const [usernameEdited, setUsernameEdited] = useState(false);
@@ -323,9 +399,15 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                 packageName: String(item.packageName ?? ""),
                 speed: down || up ? `${down}/${up} Mbps` : "",
                 routerName: String(item.routerName ?? ""),
+                routerStatus: String(item.routerStatus ?? ""),
               };
             })
-            .filter((item) => item.id),
+            .filter((item) => item.id)
+            .sort(
+              (a, b) =>
+                clientStateMeta(a.routerStatus).rank - clientStateMeta(b.routerStatus).rank ||
+                a.label.localeCompare(b.label),
+            ),
         );
       })
       .catch(() => setSubscribers([]));
@@ -343,6 +425,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
     !user?.delegate ||
     (user.delegate.kind === "isp-employee" &&
       (user.delegate.role === "isp-customercare" || user.delegate.role === "isp-manager"));
+  const myStaffId = user?.delegate?.kind === "isp-employee" ? user.delegate.id ?? null : null;
   const [technicians, setTechnicians] = useState<{ id: string; name: string; status?: string }[]>([]);
   useEffect(() => {
     if (!overview) return;
@@ -362,6 +445,15 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
   const [activateTarget, setActivateTarget] = useState<Ticket | null>(null);
   const [activateDraft, setActivateDraft] = useState({ amount: "", reference: "" });
   const [activatePackages, setActivatePackages] = useState<PackageOption[]>([]);
+
+  const [editTarget, setEditTarget] = useState<Ticket | null>(null);
+  const [editDraft, setEditDraft] = useState<EditDraft>(emptyEdit);
+  const [editFaultMode, setEditFaultMode] = useState<"existing" | "new">("existing");
+  const [editFaultQuery, setEditFaultQuery] = useState("");
+  const [editFaultFocus, setEditFaultFocus] = useState(false);
+  const [editPackages, setEditPackages] = useState<PackageOption[]>([]);
+  const [showEditPassword, setShowEditPassword] = useState(false);
+  const [showEditWifiPassword, setShowEditWifiPassword] = useState(false);
 
   const activatePackage = activatePackages.find((item) => item.id === activateTarget?.packageId);
   const activateAmount = Number(activateDraft.amount);
@@ -456,6 +548,146 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
     }
   }
 
+  function setEditField(field: keyof EditDraft, value: string) {
+    const next =
+      field === "email"
+        ? value.toLowerCase()
+        : field === "firstName" || field === "lastName" || field === "buildingName" || field === "houseNumber" || field === "packageName"
+          ? value.toUpperCase()
+          : value;
+    setEditDraft((current) => ({ ...current, [field]: next }));
+  }
+
+  function openEdit(row: Ticket) {
+    setEditDraft({
+      firstName: row.firstName,
+      lastName: row.lastName,
+      phone: row.phone,
+      email: row.email,
+      buildingName: row.buildingName,
+      houseNumber: row.houseNumber,
+      packageName: row.packageName,
+      scheduledDate: row.scheduledDate,
+      faultClientId: row.faultClientId ?? "",
+      faultDetails: row.faultDetails,
+      routerId: row.routerId ?? "",
+      packageId: row.packageId ?? "",
+      serial: row.serial,
+      pppoeUsername: row.pppoeUsername,
+      pppoePassword: row.pppoePassword,
+      wifiName: row.wifiName,
+      wifiPassword: row.wifiPassword,
+    });
+    setEditFaultMode(row.faultClientId ? "existing" : "new");
+    setEditFaultQuery("");
+    setEditFaultFocus(false);
+    setEditPackages([]);
+    setShowEditPassword(false);
+    setShowEditWifiPassword(false);
+    setFormError("");
+    setEditTarget(row);
+  }
+
+  async function submitEdit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!editTarget) return;
+    let payload: Record<string, unknown>;
+    if (editTarget.kind === "fault") {
+      if (editFaultMode === "existing") {
+        if (!editDraft.faultClientId) {
+          setFormError("Choose the client facing the fault.");
+          return;
+        }
+      } else {
+        if (editDraft.firstName.trim().length < 2 || editDraft.lastName.trim().length < 2) {
+          setFormError("Enter the client's first and last name.");
+          return;
+        }
+        const digits = editDraft.phone.replace(/\D/g, "");
+        if (digits.length < 10 || digits.length > 15) {
+          setFormError("Enter a phone number with 10 to 15 digits.");
+          return;
+        }
+      }
+      if (editDraft.faultDetails.trim().length < 3) {
+        setFormError("Describe the fault briefly.");
+        return;
+      }
+      payload = {
+        faultClientId: editFaultMode === "existing" ? editDraft.faultClientId : "",
+        faultDetails: editDraft.faultDetails.trim(),
+        scheduledDate: editDraft.scheduledDate,
+        ...(editFaultMode === "new"
+          ? {
+              firstName: editDraft.firstName.trim(),
+              lastName: editDraft.lastName.trim(),
+              phone: editDraft.phone.trim(),
+              email: editDraft.email.trim(),
+              buildingName: editDraft.buildingName.trim(),
+              houseNumber: editDraft.houseNumber.trim(),
+            }
+          : {}),
+      };
+    } else {
+      if (editDraft.firstName.trim().length < 2 || editDraft.lastName.trim().length < 2) {
+        setFormError("Enter the client's first and last name.");
+        return;
+      }
+      const digits = editDraft.phone.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 15) {
+        setFormError("Enter a phone number with 10 to 15 digits.");
+        return;
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editDraft.email.trim())) {
+        setFormError("Enter a valid email address.");
+        return;
+      }
+      const serviceEditable = editTarget.status !== "pending_activation";
+      if (serviceEditable && (editDraft.pppoeUsername.trim().length < 3 || editDraft.pppoePassword.trim().length < 4)) {
+        setFormError("Enter the PPPoE username and password.");
+        return;
+      }
+      payload = {
+        firstName: editDraft.firstName.trim(),
+        lastName: editDraft.lastName.trim(),
+        phone: editDraft.phone.trim(),
+        email: editDraft.email.trim(),
+        buildingName: editDraft.buildingName.trim(),
+        houseNumber: editDraft.houseNumber.trim(),
+        packageName: editDraft.packageName.trim(),
+        scheduledDate: editDraft.scheduledDate,
+        ...(serviceEditable
+          ? {
+              routerId: editDraft.routerId,
+              packageId: editDraft.packageId,
+              serial: editDraft.serial.trim(),
+              pppoeUsername: editDraft.pppoeUsername.trim(),
+              pppoePassword: editDraft.pppoePassword,
+              wifiName: editDraft.wifiName.trim(),
+              wifiPassword: editDraft.wifiPassword,
+            }
+          : {}),
+      };
+    }
+    setSaving(true);
+    setFormError("");
+    try {
+      applyUpdate(
+        (
+          await apiRequest<{ onboarding: Ticket }>(`/api/client/onboardings/${editTarget.id}/update`, {
+            method: "POST",
+            body: JSON.stringify(payload),
+          })
+        ).onboarding,
+      );
+      setEditTarget(null);
+    } catch (cause) {
+      setFormError(cause instanceof Error ? cause.message : "The ticket could not be updated.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function approve(row: Ticket) {
     setBusyId(row.id);
     setNotice("");
@@ -507,14 +739,20 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           : filtered.filter((row) => row.status === tabs.find((item) => item.id === tab)?.status);
   const periodNoun = periodMode === "day" ? "on this day" : "in this range";
   const faultTerm = faultQuery.trim().toLowerCase();
-  const faultMatches = (
-    faultTerm
-      ? subscribers.filter(
-          (item) => item.label.toLowerCase().includes(faultTerm) || item.phone.toLowerCase().includes(faultTerm),
-        )
-      : subscribers
-  ).slice(0, 8);
+  const faultMatches = faultTerm
+    ? subscribers.filter(
+        (item) => item.label.toLowerCase().includes(faultTerm) || item.phone.toLowerCase().includes(faultTerm),
+      )
+    : subscribers;
   const faultClient = subscribers.find((item) => item.id === faultClientId);
+  const editFaultTerm = editFaultQuery.trim().toLowerCase();
+  const editFaultMatches = editFaultTerm
+    ? subscribers.filter(
+        (item) => item.label.toLowerCase().includes(editFaultTerm) || item.phone.toLowerCase().includes(editFaultTerm),
+      )
+    : subscribers;
+  const editFaultClient = subscribers.find((item) => item.id === editDraft.faultClientId);
+  const editSelectedPackage = editPackages.find((item) => item.id === editDraft.packageId);
 
   useEffect(() => {
     let stopped = false;
@@ -542,6 +780,16 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
       .then((body) => setPackages(body.packages))
       .catch(() => setPackages([]));
   }, [service.routerId]);
+
+  useEffect(() => {
+    if (!editTarget || !editDraft.routerId) {
+      setEditPackages([]);
+      return;
+    }
+    apiRequest<{ packages: PackageOption[] }>(`/api/routers/${editDraft.routerId}/packages`)
+      .then((body) => setEditPackages(body.packages))
+      .catch(() => setEditPackages([]));
+  }, [editTarget, editDraft.routerId]);
 
   function applyUpdate(updated: Ticket) {
     setRows((current) => current?.map((row) => (row.id === updated.id ? updated : row)) ?? null);
@@ -774,6 +1022,12 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
             Onboard
           </PrimaryButton>
         ) : null}
+        {canEditTicket(overview, myStaffId, row) ? (
+          <SecondaryButton type="button" disabled={busyId === row.id} onClick={() => openEdit(row)}>
+            <Pencil className="h-4 w-4" aria-hidden="true" />
+            Edit
+          </SecondaryButton>
+        ) : null}
       </>
     );
   }
@@ -897,6 +1151,9 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                                     <Wrench className="h-4 w-4" />
                                   </span>
                                   <p className="truncate font-semibold">{faultClient.label}</p>
+                                  <StatusBadge tone={clientStateMeta(faultClient.routerStatus).tone}>
+                                    {clientStateMeta(faultClient.routerStatus).label}
+                                  </StatusBadge>
                                 </div>
                                 <button
                                   type="button"
@@ -957,7 +1214,12 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                                     }}
                                   >
                                     <span className="truncate">{item.label}</span>
-                                    <span className="shrink-0 text-xs text-muted-foreground">{item.phone}</span>
+                                    <span className="flex shrink-0 items-center gap-2">
+                                      <StatusBadge tone={clientStateMeta(item.routerStatus).tone}>
+                                        {clientStateMeta(item.routerStatus).label}
+                                      </StatusBadge>
+                                      <span className="text-xs text-muted-foreground">{item.phone}</span>
+                                    </span>
                                   </button>
                                 </li>
                               ))}
@@ -1276,7 +1538,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                 {row.status === "cancelled" && row.closeReason ? (
                   <p className="truncate text-caption font-medium text-destructive">Closed — failed: {row.closeReason}</p>
                 ) : null}
-                {hasTicketAction(overview, row) ? (
+                {hasTicketAction(overview, row) || canEditTicket(overview, myStaffId, row) ? (
                   <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-3">
                     {rowActions(row)}
                   </div>
@@ -1382,7 +1644,9 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                   <td className="px-5 py-3">
                     <div className="flex flex-wrap items-center justify-end gap-2">
                       {rowActions(row)}
-                      {!hasTicketAction(overview, row) ? <span className="text-muted-foreground">—</span> : null}
+                      {!hasTicketAction(overview, row) && !canEditTicket(overview, myStaffId, row) ? (
+                        <span className="text-muted-foreground">—</span>
+                      ) : null}
                     </div>
                   </td>
                 </tr>
@@ -1486,12 +1750,341 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                 {detailsTarget.status === "cancelled" && detailsTarget.closeReason ? (
                   <p className="mt-3 text-sm font-medium text-destructive">Closed — failed: {detailsTarget.closeReason}</p>
                 ) : null}
-                <div className="mt-5 flex justify-end border-t border-border/80 pt-4">
+                <div className="mt-5 flex justify-end gap-2 border-t border-border/80 pt-4">
+                  {canEditTicket(overview, myStaffId, detailsTarget) ? (
+                    <SecondaryButton
+                      type="button"
+                      onClick={() => {
+                        const row = detailsTarget;
+                        setDetailsTarget(null);
+                        openEdit(row);
+                      }}
+                    >
+                      <Pencil className="h-4 w-4" aria-hidden="true" />
+                      Edit
+                    </SecondaryButton>
+                  ) : null}
                   <SecondaryButton type="button" onClick={() => setDetailsTarget(null)}>
                     Close
                   </SecondaryButton>
                 </div>
               </>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+
+      {/* ---- edit dialog ---- */}
+      <Dialog.Root open={editTarget !== null} onOpenChange={(next) => (next ? undefined : setEditTarget(null))}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content max-w-2xl">
+            <DialogHeader
+              icon={<Pencil className="h-5 w-5" />}
+              tone="accent"
+              title={`Edit ${editTarget ? ticketName(editTarget) : "ticket"}`}
+              description="Update the details on this ticket — it stays in the same queue."
+            />
+            {editTarget ? (
+              <form className="grid gap-5" onSubmit={submitEdit} noValidate>
+                {editTarget.kind === "fault" ? (
+                  <div className="grid gap-4">
+                    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Fault client">
+                      {([
+                        { id: "existing", label: "Registered client", icon: UserRoundCheck },
+                        { id: "new", label: "New client", icon: UserRoundPlus },
+                      ] as const).map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          aria-pressed={editFaultMode === option.id}
+                          onClick={() => setEditFaultMode(option.id)}
+                          className={cn(
+                            "flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-sm font-semibold transition duration-fast ease-out",
+                            editFaultMode === option.id
+                              ? "border-primary bg-primary/10 text-primary shadow-xs"
+                              : "border-border bg-surface text-muted-foreground hover:border-input hover:text-foreground",
+                          )}
+                        >
+                          <option.icon className="h-4 w-4" aria-hidden="true" />
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                    {editFaultMode === "new" ? (
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <FormField id="ed-fault-first" label="First name">
+                          <input id="ed-fault-first" className="field" value={editDraft.firstName} onChange={(e) => setEditField("firstName", e.target.value)} />
+                        </FormField>
+                        <FormField id="ed-fault-last" label="Last name">
+                          <input id="ed-fault-last" className="field" value={editDraft.lastName} onChange={(e) => setEditField("lastName", e.target.value)} />
+                        </FormField>
+                        <FormField id="ed-fault-phone" label="Phone number">
+                          <input id="ed-fault-phone" className="field" value={editDraft.phone} onChange={(e) => setEditField("phone", e.target.value)} />
+                        </FormField>
+                        <FormField id="ed-fault-email" label="Email" hint="Optional">
+                          <input id="ed-fault-email" className="field" type="email" value={editDraft.email} onChange={(e) => setEditField("email", e.target.value)} />
+                        </FormField>
+                        <FormField id="ed-fault-building" label="Building / location" hint="Optional">
+                          <input id="ed-fault-building" className="field" value={editDraft.buildingName} onChange={(e) => setEditField("buildingName", e.target.value)} />
+                        </FormField>
+                        <FormField id="ed-fault-house" label="House number" hint="Optional">
+                          <input id="ed-fault-house" className="field" value={editDraft.houseNumber} onChange={(e) => setEditField("houseNumber", e.target.value)} />
+                        </FormField>
+                      </div>
+                    ) : (
+                      <FormField id="ed-fault-client" label="Client facing the fault">
+                        <div className="relative">
+                          {editDraft.faultClientId ? (
+                            <div className="rounded-xl border border-border bg-surface-muted/50 p-3.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <span className="icon-tile icon-tile-danger h-9 w-9" aria-hidden="true">
+                                    <Wrench className="h-4 w-4" />
+                                  </span>
+                                  <p className="truncate font-semibold">
+                                    {editFaultClient?.label ?? editTarget.faultClient}
+                                  </p>
+                                  {editFaultClient ? (
+                                    <StatusBadge tone={clientStateMeta(editFaultClient.routerStatus).tone}>
+                                      {clientStateMeta(editFaultClient.routerStatus).label}
+                                    </StatusBadge>
+                                  ) : null}
+                                </div>
+                                <button
+                                  type="button"
+                                  className="shrink-0 text-sm font-semibold text-primary transition hover:text-primary-hover"
+                                  onClick={() => {
+                                    setEditField("faultClientId", "");
+                                    setEditFaultQuery("");
+                                  }}
+                                >
+                                  Change
+                                </button>
+                              </div>
+                              {editFaultClient ? (
+                                <dl className="mt-2.5 grid gap-x-6 gap-y-1.5 sm:grid-cols-2">
+                                  {[
+                                    { label: "Phone", value: editFaultClient.phone },
+                                    { label: "Location", value: editFaultClient.location },
+                                    { label: "Package", value: editFaultClient.packageName },
+                                    { label: "Speed", value: editFaultClient.speed },
+                                    { label: "Router", value: editFaultClient.routerName },
+                                  ].map((item) => (
+                                    <div key={item.label} className="flex items-baseline justify-between gap-2 text-sm">
+                                      <dt className="text-muted-foreground">{item.label}</dt>
+                                      <dd className="min-w-0 truncate font-medium text-foreground">{item.value || "—"}</dd>
+                                    </div>
+                                  ))}
+                                </dl>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <input
+                              id="ed-fault-client"
+                              className="field"
+                              autoComplete="off"
+                              placeholder="Search by name or phone number…"
+                              value={editFaultQuery}
+                              onFocus={() => setEditFaultFocus(true)}
+                              onBlur={() => window.setTimeout(() => setEditFaultFocus(false), 150)}
+                              onChange={(event) => setEditFaultQuery(event.target.value)}
+                            />
+                          )}
+                          {editFaultFocus && !editDraft.faultClientId ? (
+                            <ul
+                              className="absolute left-0 right-0 z-20 mt-1 max-h-56 overflow-auto rounded-xl border border-border bg-surface-raised py-1 shadow-lift"
+                              role="listbox"
+                            >
+                              {editFaultMatches.length === 0 ? (
+                                <li className="px-3 py-2 text-sm text-muted-foreground">No matching clients.</li>
+                              ) : null}
+                              {editFaultMatches.map((item) => (
+                                <li key={item.id} role="option" aria-selected={false}>
+                                  <button
+                                    type="button"
+                                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm transition hover:bg-surface-muted"
+                                    onMouseDown={(event) => {
+                                      event.preventDefault();
+                                      setEditField("faultClientId", item.id);
+                                      setEditFaultQuery("");
+                                      setEditFaultFocus(false);
+                                    }}
+                                  >
+                                    <span className="truncate">{item.label}</span>
+                                    <span className="flex shrink-0 items-center gap-2">
+                                      <StatusBadge tone={clientStateMeta(item.routerStatus).tone}>
+                                        {clientStateMeta(item.routerStatus).label}
+                                      </StatusBadge>
+                                      <span className="text-xs text-muted-foreground">{item.phone}</span>
+                                    </span>
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                      </FormField>
+                    )}
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <FormField id="ed-fault-date" label="Date to be done">
+                        <input
+                          id="ed-fault-date"
+                          className="field"
+                          type="date"
+                          value={editDraft.scheduledDate}
+                          onChange={(event) => setEditField("scheduledDate", event.target.value)}
+                        />
+                      </FormField>
+                    </div>
+                    <FormField id="ed-fault-details" label="Fault details">
+                      <textarea
+                        id="ed-fault-details"
+                        className="field min-h-24"
+                        placeholder="Briefly explain the fault"
+                        value={editDraft.faultDetails}
+                        onChange={(event) => setEditField("faultDetails", event.target.value)}
+                      />
+                    </FormField>
+                  </div>
+                ) : (
+                  <>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <FormField id="ed-first" label="First name">
+                        <input id="ed-first" className="field" value={editDraft.firstName} onChange={(e) => setEditField("firstName", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-last" label="Last name">
+                        <input id="ed-last" className="field" value={editDraft.lastName} onChange={(e) => setEditField("lastName", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-phone" label="Phone number">
+                        <input id="ed-phone" className="field" value={editDraft.phone} onChange={(e) => setEditField("phone", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-email" label="Email">
+                        <input id="ed-email" className="field" type="email" value={editDraft.email} onChange={(e) => setEditField("email", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-building" label="Building name" hint="Optional">
+                        <input id="ed-building" className="field" value={editDraft.buildingName} onChange={(e) => setEditField("buildingName", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-house" label="House number" hint="Optional">
+                        <input id="ed-house" className="field" value={editDraft.houseNumber} onChange={(e) => setEditField("houseNumber", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-package" label="Package" hint="Optional">
+                        <input id="ed-package" className="field" value={editDraft.packageName} onChange={(e) => setEditField("packageName", e.target.value)} />
+                      </FormField>
+                      <FormField id="ed-date" label="Date to be done" hint="Optional">
+                        <input
+                          id="ed-date"
+                          className="field"
+                          type="date"
+                          value={editDraft.scheduledDate}
+                          onChange={(event) => setEditField("scheduledDate", event.target.value)}
+                        />
+                      </FormField>
+                    </div>
+                    {editTarget.status !== "pending_activation" ? (
+                      <>
+                        <FormSection title="Service">
+                          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                            <FormField id="ed-router" label="MikroTik router" hint="Optional — picked again at onboarding.">
+                              <select
+                                id="ed-router"
+                                className="field"
+                                value={editDraft.routerId}
+                                onChange={(e) =>
+                                  setEditDraft((c) => ({ ...c, routerId: e.target.value, packageId: "" }))
+                                }
+                              >
+                                <option value="">Choose a router</option>
+                                {routers.map((item) => (
+                                  <option key={item.id} value={item.id}>{item.name} ({item.tunnelStatus})</option>
+                                ))}
+                              </select>
+                            </FormField>
+                            <FormField
+                              id="ed-package-pick"
+                              label="Package"
+                              hint={editSelectedPackage ? `${editSelectedPackage.downloadMbps}/${editSelectedPackage.uploadMbps} Mbps · KSh ${editSelectedPackage.price}` : "Choose a router first."}
+                            >
+                              <select
+                                id="ed-package-pick"
+                                className="field"
+                                value={editDraft.packageId}
+                                disabled={!editDraft.routerId}
+                                onChange={(e) => setEditDraft((c) => ({ ...c, packageId: e.target.value }))}
+                              >
+                                <option value="">Choose a package</option>
+                                {editPackages.map((item) => (
+                                  <option key={item.id} value={item.id}>{item.name} · {item.downloadMbps}/{item.uploadMbps} Mbps · KSh {item.price}</option>
+                                ))}
+                              </select>
+                            </FormField>
+                            <FormField id="ed-serial" label="Router / ONU serial" hint="Optional — scan or type the serial number.">
+                              <input id="ed-serial" className="field" value={editDraft.serial} onChange={(e) => setEditField("serial", e.target.value)} />
+                            </FormField>
+                          </div>
+                        </FormSection>
+                        <FormSection title="PPPoE credentials">
+                          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                            <FormField id="ed-pppoe-user" label="PPPoE username">
+                              <input id="ed-pppoe-user" className="field" value={editDraft.pppoeUsername} onChange={(e) => setEditField("pppoeUsername", e.target.value)} />
+                            </FormField>
+                            <FormField id="ed-pppoe-pass" label="PPPoE password">
+                              <div className="flex flex-wrap gap-2">
+                                <input
+                                  id="ed-pppoe-pass"
+                                  className="field min-w-0 flex-1"
+                                  type={showEditPassword ? "text" : "password"}
+                                  value={editDraft.pppoePassword}
+                                  onChange={(e) => setEditField("pppoePassword", e.target.value)}
+                                />
+                                <SecondaryButton type="button" onClick={() => setShowEditPassword((c) => !c)}>
+                                  {showEditPassword ? "Hide" : "Show"}
+                                </SecondaryButton>
+                                <SecondaryButton type="button" onClick={() => setEditField("pppoePassword", generatePassword())}>
+                                  New
+                                </SecondaryButton>
+                              </div>
+                            </FormField>
+                          </div>
+                        </FormSection>
+                        <FormSection title="WiFi details" hint="Sent to the client with their account details.">
+                          <div className="mt-3 grid gap-4 sm:grid-cols-2">
+                            <FormField id="ed-ssid" label="WiFi name (SSID)">
+                              <input id="ed-ssid" className="field" value={editDraft.wifiName} onChange={(e) => setEditField("wifiName", e.target.value)} />
+                            </FormField>
+                            <FormField id="ed-wifi-pass" label="WiFi password">
+                              <div className="flex flex-wrap gap-2">
+                                <input
+                                  id="ed-wifi-pass"
+                                  className="field min-w-0 flex-1"
+                                  type={showEditWifiPassword ? "text" : "password"}
+                                  value={editDraft.wifiPassword}
+                                  onChange={(e) => setEditField("wifiPassword", e.target.value)}
+                                />
+                                <SecondaryButton type="button" onClick={() => setShowEditWifiPassword((c) => !c)}>
+                                  {showEditWifiPassword ? "Hide" : "Show"}
+                                </SecondaryButton>
+                                <SecondaryButton type="button" onClick={() => setEditField("wifiPassword", generatePassword())}>
+                                  New
+                                </SecondaryButton>
+                              </div>
+                            </FormField>
+                          </div>
+                        </FormSection>
+                      </>
+                    ) : null}
+                  </>
+                )}
+                {formError ? <p className="text-sm text-destructive" role="alert">{formError}</p> : null}
+                <div className="flex justify-end gap-2 border-t border-border/80 pt-4">
+                  <SecondaryButton type="button" onClick={() => setEditTarget(null)} disabled={saving}>
+                    Cancel
+                  </SecondaryButton>
+                  <PrimaryButton type="submit" disabled={saving}>
+                    {saving ? "Saving…" : "Save changes"}
+                  </PrimaryButton>
+                </div>
+              </form>
             ) : null}
           </Dialog.Content>
         </Dialog.Portal>

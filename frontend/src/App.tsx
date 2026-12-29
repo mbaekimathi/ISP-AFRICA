@@ -2,6 +2,7 @@ import { Boxes, UserRound } from "lucide-react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { EmployeeLayout } from "@/components/layout/EmployeeLayout";
+import { InstallAppBanner } from "@/components/layout/InstallAppBanner";
 import { PublicLayout } from "@/components/layout/PublicLayout";
 import { CompanyAdvertsPage } from "@/pages/employee/CompanyAdvertsPage";
 import { CompanyCommunicationStatusPage } from "@/pages/employee/CompanyCommunicationStatusPage";
@@ -289,6 +290,7 @@ export function App() {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <InstallAppBanner />
         </TunnelAlertProvider>
         </EmployeeAuthProvider>
       </AuthProvider>

@@ -1,8 +1,8 @@
 /* ISP-CENTRIC service worker — app shell cache (offline + auto updates) and
    push alerts in a single worker so one registration covers everything. */
 
-const APP_CACHE = "isp-centric-app-v1";
-const APP_SHELL = ["/", "/favicon.svg", "/manifest.webmanifest", "/icons/icon-192.png"];
+const APP_CACHE = "isp-centric-app-v2";
+const APP_SHELL = ["/", "/favicon.svg", "/icons/icon-192.png"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -34,6 +34,8 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
+  // The manifest is resolved per session (installed-app name) — never cache it.
+  if (url.pathname === "/manifest.webmanifest") return;
 
   if (request.mode === "navigate") {
     event.respondWith(
@@ -95,8 +97,8 @@ self.addEventListener("push", (event) => {
     self.registration.showNotification(data.title || "ISP-CENTRIC", {
       body: data.body || "",
       tag: data.tag || "isp-centric",
-      icon: "/favicon.svg",
-      badge: "/favicon.svg",
+      icon: "/icons/icon-192.png",
+      badge: "/icons/icon-192.png",
       data: { url: data.url || "/" },
       renotify: true,
       silent: false,
