@@ -12,3 +12,4 @@ frontend/dist/
 *.log
 *.tsbuildinfo
 nul
+.verify-shots/

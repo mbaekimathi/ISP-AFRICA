@@ -4,7 +4,7 @@
 
 import { apiRequest } from "@/lib/api";
 
-export type ChatRole = "owner" | "isp-technician" | "isp-customercare" | "isp-manager";
+export type ChatRole = "owner" | "isp-technician" | "isp-customercare" | "isp-manager" | "isp-sales";
 
 export type ChatTicket = {
   id: string;
@@ -26,6 +26,7 @@ export type ChatTicket = {
   faultClient: string;
   faultDetails: string;
   returnReason: string;
+  pendingApproval?: boolean;
   createdAt: string;
 };
 
@@ -190,7 +191,10 @@ function card(ticket: ChatTicket, options: ChatOption[] = []): ChatMessage {
     if (ticket.pppoeUsername) lines.push({ label: "PPPoE", value: ticket.pppoeUsername });
   }
   if (ticket.returnReason) lines.push({ label: "Returned", value: ticket.returnReason });
-  lines.push({ label: "Status", value: statusLabel(ticket.status) });
+  lines.push({
+    label: "Status",
+    value: statusLabel(ticket.status) + (ticket.pendingApproval ? " · awaiting approval" : ""),
+  });
   return bot("", {
     kind: "card",
     text: `${ticketRef(ticket.id)} · ${ticketTitle(ticket)}`,
@@ -283,7 +287,7 @@ export class Assistant {
   }
 
   private get canDispatch() {
-    return this.role !== "isp-technician";
+    return this.role === "owner" || this.role === "isp-customercare" || this.role === "isp-manager";
   }
 
   private get isStaff() {
@@ -295,8 +299,12 @@ export class Assistant {
     const options: ChatOption[] = [];
     const id = ticket.id;
     if (ticket.status === "new") {
-      if (this.isStaff) options.push({ label: "Claim", command: `cmd:claim ${id}`, tone: "primary" });
-      if (this.canDispatch) options.push({ label: "Assign to…", command: `cmd:reassign ${id}` });
+      if (ticket.pendingApproval) {
+        if (this.canDispatch) options.push({ label: "Approve", command: `cmd:approve ${id}`, tone: "primary" });
+      } else {
+        if (this.isStaff) options.push({ label: "Claim", command: `cmd:claim ${id}`, tone: "primary" });
+        if (this.canDispatch) options.push({ label: "Assign to…", command: `cmd:reassign ${id}` });
+      }
     } else if (ticket.status === "onboarding") {
       if (this.isStaff)
         options.push({
@@ -418,6 +426,7 @@ export class Assistant {
         return this.say(threadId, arg, flow);
       case "claim":
       case "activate":
+      case "approve":
         return this.simpleAction(threadId, arg, verb);
       case "onboard":
         return this.onboardCommand(threadId, arg);
@@ -578,7 +587,11 @@ export class Assistant {
     return this.showTicket(ticketId);
   }
 
-  private async simpleAction(threadId: string, ticketId: string, action: "claim" | "activate"): Promise<ChatMessage[]> {
+  private async simpleAction(
+    threadId: string,
+    ticketId: string,
+    action: "claim" | "activate" | "approve",
+  ): Promise<ChatMessage[]> {
     const id = await this.resolveTicketId(threadId, ticketId);
     if (!id) return [errorMsg("Which ticket? Open it first, then try again.")];
     try {
@@ -586,7 +599,9 @@ export class Assistant {
       const done =
         action === "claim"
           ? `Claimed *${ticketRef(updated.id)}* — it's assigned to you now.`
-          : `*${ticketRef(updated.id)}* activated — the client is live.`;
+          : action === "approve"
+            ? `*${ticketRef(updated.id)}* approved — the ticket can move forward now.`
+            : `*${ticketRef(updated.id)}* activated — the client is live.`;
       return [bot(done), card(updated, this.actionsFor(updated))];
     } catch (cause) {
       return [errorMsg(cause instanceof Error ? cause.message : "That action failed.")];
@@ -877,7 +892,12 @@ export class Assistant {
     try {
       const ticket = await createTicket({ kind: "onboarding", ...draft });
       return [
-        bot(`Ticket *${ticketRef(ticket.id)}* created for *${ticketTitle(ticket)}*. A technician can pick it up now.`),
+        bot(
+          `Ticket *${ticketRef(ticket.id)}* created for *${ticketTitle(ticket)}*. ` +
+            (ticket.pendingApproval
+              ? "It needs approval before it can be picked up."
+              : "A technician can pick it up now."),
+        ),
         card(ticket, this.actionsFor(ticket)),
       ];
     } catch (cause) {
@@ -898,7 +918,10 @@ export class Assistant {
         faultDetails: flow.details,
       });
       return [
-        bot(`Fault ticket *${ticketRef(ticket.id)}* logged for *${flow.clientName}*.`),
+        bot(
+          `Fault ticket *${ticketRef(ticket.id)}* logged for *${flow.clientName}*.` +
+            (ticket.pendingApproval ? " It's waiting for approval before work starts." : ""),
+        ),
         card(ticket, this.actionsFor(ticket)),
       ];
     } catch (cause) {

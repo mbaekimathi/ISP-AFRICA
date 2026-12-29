@@ -1,15 +1,17 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { UserRound } from "lucide-react";
-import type { FormEvent } from "react";
+import { CalendarDays, CirclePlus, Clock3, MapPin, Phone, UserRoundPlus, Users } from "lucide-react";
+import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { TechnicianMobileNav } from "@/components/staff/TechnicianNav";
-import { PageHeader } from "@/components/ui/DetailGrid";
+import { DialogHeader, FormSection } from "@/components/ui/DialogHeader";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { FormField } from "@/components/ui/FormField";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
+import { cn } from "@/lib/cn";
 
 const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz0123456789";
 
@@ -37,6 +39,7 @@ type Onboarding = {
   pppoeUsername: string;
   pppoePassword: string;
   status: string;
+  pendingApproval: boolean;
   createdAt: string;
 };
 
@@ -84,10 +87,14 @@ function validate(draft: Draft): DraftErrors {
   return errors;
 }
 
+function initials(row: Onboarding) {
+  return `${row.firstName[0] ?? ""}${row.lastName[0] ?? ""}`.toUpperCase() || "?";
+}
+
 export function ClientOnboardPage() {
   usePageMeta("Onboard client — ISP CENTRIC", "Register a new client account for activation.");
   const [allRows, setAllRows] = useState<Onboarding[] | null>(null);
-  const rows = allRows?.filter((row) => row.status === "pending_activation") ?? null;
+  const rows = allRows?.filter((row) => row.status === "pending_activation" || row.pendingApproval) ?? null;
   const [listError, setListError] = useState("");
   const [searchParams, setSearchParams] = useSearchParams();
   const [formOpen, setFormOpen] = useState(false);
@@ -196,39 +203,39 @@ export function ClientOnboardPage() {
     }
   }
 
+  const summary = [
+    { label: "Pending activation", value: rows?.length ?? 0, icon: Clock3, tile: "icon-tile-warning" },
+    { label: "All registrations", value: allRows?.length ?? 0, icon: Users, tile: "icon-tile-primary" },
+  ];
+
   return (
-    <div className="page-shell py-8">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <PageHeader
-          title="New client onboarding"
-          description="Register a client's details. Their account stays pending until it is activated."
-        />
-        <Dialog.Root open={dialogOpen} onOpenChange={(next) => (next ? setFormOpen(true) : closeForm())}>
-          <Dialog.Trigger asChild>
-            <PrimaryButton type="button" className="lg:hidden">
-              Onboard client
-            </PrimaryButton>
-          </Dialog.Trigger>
-          <Dialog.Portal>
+    <div className="page-shell py-6 sm:py-8">
+      <div className="page-header">
+        <div className="page-header-text">
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Technician</p>
+          <h1 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl">New client onboarding</h1>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            Register a client's details — the account is created once a manager approves it, then stays pending
+            until it is activated.
+          </p>
+        </div>
+        <div className="page-header-actions">
+          <Dialog.Root open={dialogOpen} onOpenChange={(next) => (next ? setFormOpen(true) : closeForm())}>
+            <Dialog.Trigger asChild>
+              <PrimaryButton type="button">
+                <CirclePlus className="h-4 w-4" aria-hidden="true" />
+                Onboard client
+              </PrimaryButton>
+            </Dialog.Trigger>
+            <Dialog.Portal>
               <Dialog.Overlay className="dialog-overlay" />
               <Dialog.Content className="dialog-content max-w-2xl">
-                <div className="flex items-start gap-3.5">
-                  <span
-                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 text-primary"
-                    aria-hidden="true"
-                  >
-                    <UserRound className="h-5 w-5" />
-                  </span>
-                  <div className="min-w-0">
-                    <Dialog.Title className="text-base font-semibold tracking-tight text-foreground">
-                      Register a client
-                    </Dialog.Title>
-                    <Dialog.Description className="mt-1 text-sm leading-6 text-muted-foreground">
-                      The account is created right away — the client gets an SMS with the link to pay and
-                      activate.
-                    </Dialog.Description>
-                  </div>
-                </div>
+                <DialogHeader
+                  icon={<UserRoundPlus className="h-5 w-5" />}
+                  tone="accent"
+                  title="Register a client"
+                  description="The account is created once a manager approves the ticket — the client then gets an SMS with the link to pay and activate."
+                />
                 <form className="grid gap-5" onSubmit={onSubmit} noValidate>
                   <div className="grid gap-4 sm:grid-cols-2">
                     <FormField id="onb-first" label="First name" error={errors.firstName}>
@@ -271,10 +278,7 @@ export function ClientOnboardPage() {
                       />
                     </FormField>
                   </div>
-                  <div className="border-t border-border/80 pt-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                      PPPoE credentials
-                    </p>
+                  <FormSection title="PPPoE credentials">
                     <div className="mt-3 grid gap-4 sm:grid-cols-2">
                       <FormField
                         id="onb-pppoe-user"
@@ -312,11 +316,8 @@ export function ClientOnboardPage() {
                         </div>
                       </FormField>
                     </div>
-                  </div>
-                  <div className="border-t border-border/80 pt-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                      Installation details
-                    </p>
+                  </FormSection>
+                  <FormSection title="Installation details">
                     <div className="mt-3 grid gap-4 sm:grid-cols-2">
                       <FormField id="onb-building" label="Building name" hint="Optional">
                         <input
@@ -337,9 +338,8 @@ export function ClientOnboardPage() {
                         />
                       </FormField>
                     </div>
-                  </div>
-                  <div className="border-t border-border/80 pt-4">
-                    <p className="text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">Service</p>
+                  </FormSection>
+                  <FormSection title="Service">
                     <div className="mt-3 grid gap-4 sm:grid-cols-2">
                       <FormField id="onb-router" label="MikroTik router" error={errors.routerId}>
                         <select
@@ -399,7 +399,7 @@ export function ClientOnboardPage() {
                         />
                       </FormField>
                     </div>
-                  </div>
+                  </FormSection>
                   {errors.form ? (
                     <p className="text-sm text-destructive" role="alert">
                       {errors.form}
@@ -415,50 +415,115 @@ export function ClientOnboardPage() {
                   </div>
                 </form>
               </Dialog.Content>
-          </Dialog.Portal>
-        </Dialog.Root>
+            </Dialog.Portal>
+          </Dialog.Root>
+        </div>
       </div>
+
+      <section className="mt-5 grid grid-cols-2 gap-3" aria-label="Onboarding summary">
+        {summary.map((stat, index) => (
+          <div
+            key={stat.label}
+            className="stat-tile animate-rise"
+            style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
+          >
+            <span className={cn("icon-tile h-10 w-10", stat.tile)} aria-hidden="true">
+              <stat.icon className="h-5 w-5" />
+            </span>
+            <span className="min-w-0">
+              <span className="block text-xl font-bold tracking-tight tabular">
+                {allRows === null ? "—" : stat.value}
+              </span>
+              <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                {stat.label}
+              </span>
+            </span>
+          </div>
+        ))}
+      </section>
+
       <TechnicianMobileNav />
       {listError ? (
         <p className="mt-4 notice" role="alert">
           {listError}
         </p>
       ) : null}
+
+      <div className="section-heading mt-8">
+        <h2>Waiting for activation</h2>
+        <span className="section-count">{rows?.length ?? 0}</span>
+      </div>
       {rows === null ? (
-        <div className="mt-4 grid gap-3">
-          <div className="panel h-20 animate-pulse" />
-          <div className="panel h-20 animate-pulse" />
+        <div className="mt-3 grid gap-3">
+          <div className="panel flex items-center gap-4 p-4" aria-hidden="true">
+            <div className="skeleton h-12 w-12 rounded-2xl" />
+            <div className="grid flex-1 gap-2">
+              <div className="skeleton h-4 w-2/5" />
+              <div className="skeleton h-3.5 w-3/5" />
+            </div>
+          </div>
+          <div className="panel flex items-center gap-4 p-4" aria-hidden="true">
+            <div className="skeleton h-12 w-12 rounded-2xl" />
+            <div className="grid flex-1 gap-2">
+              <div className="skeleton h-4 w-2/5" />
+              <div className="skeleton h-3.5 w-3/5" />
+            </div>
+          </div>
         </div>
       ) : rows.length === 0 ? (
-        <div className="panel mt-4 p-6 text-sm text-muted-foreground">
-          No accounts pending activation. Register a client to see them here.
+        <div className="mt-3">
+          <EmptyState
+            icon={<Clock3 />}
+            title="No accounts pending activation"
+            description="Register a client and their pending account will appear here."
+          />
         </div>
       ) : (
-        <div className="mt-4 grid gap-3">
-          {rows.map((row) => (
-            <article key={row.id} className="panel flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4">
+        <div className="mt-3 grid gap-3">
+          {rows.map((row, index) => (
+            <article
+              key={row.id}
+              className="panel hover-lift animate-rise flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4"
+              style={{ "--rise-delay": `${index * 45}ms` } as CSSProperties}
+            >
               <span
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
+                className="icon-tile icon-tile-primary h-12 w-12 rounded-2xl text-sm font-bold"
                 aria-hidden="true"
               >
-                {`${row.firstName[0] ?? ""}${row.lastName[0] ?? ""}`.toUpperCase()}
+                {initials(row)}
               </span>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="truncate text-base font-semibold">
+                  <p className="truncate text-base font-semibold tracking-tight">
                     {row.firstName} {row.lastName}
                   </p>
-                  <StatusBadge tone="due">Pending activation</StatusBadge>
+                  <StatusBadge tone="due">
+                    {row.pendingApproval ? "Awaiting approval" : "Pending activation"}
+                  </StatusBadge>
+                  {row.packageName ? <StatusBadge tone="neutral">{row.packageName}</StatusBadge> : null}
                 </div>
-                <p className="truncate text-sm text-muted-foreground">
-                  {row.phone} · {row.email}
+                <p className="mt-1 flex min-w-0 items-center gap-1.5 truncate text-sm text-muted-foreground">
+                  <Phone className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <a
+                    href={`tel:${row.phone.replace(/[^+\d]/g, "")}`}
+                    className="truncate font-medium text-foreground hover:text-primary hover:underline"
+                  >
+                    {row.phone}
+                  </a>
+                  {row.email ? <span className="truncate">· {row.email}</span> : null}
                 </p>
-                <p className="truncate text-caption text-muted-foreground">
-                  {[row.buildingName, row.houseNumber].filter(Boolean).join(" · ") || "No address"}
-                  {row.packageName ? ` · ${row.packageName}` : ""}
-                  {row.serial ? ` · SN ${row.serial}` : ""} · Registered {row.createdAt}
+                <p className="mt-0.5 flex min-w-0 items-center gap-1.5 truncate text-caption text-muted-foreground">
+                  <MapPin className="h-3 w-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">
+                    {[row.buildingName, row.houseNumber].filter(Boolean).join(" · ") || "No address"}
+                    {row.serial ? ` · SN ${row.serial}` : ""}
+                  </span>
                 </p>
               </div>
+              <p className="flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
+                <CalendarDays className="h-3.5 w-3.5" aria-hidden="true" />
+                {row.createdAt}
+              </p>
             </article>
           ))}
         </div>

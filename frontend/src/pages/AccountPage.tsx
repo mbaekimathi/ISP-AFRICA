@@ -24,6 +24,7 @@ export function AccountPage() {
   }
 
   if (user.status !== "approved") {
+    const suspended = user.status === "suspended";
     return (
       <div className="page-shell py-8">
         <article className="card p-5">
@@ -35,11 +36,15 @@ export function AccountPage() {
                 className="h-10 w-10 rounded-full border border-border object-cover"
               />
               <div>
-                <h1 className="text-base font-semibold">Waiting for approval</h1>
-                <p className="mt-0.5 text-sm text-muted-foreground">The ISP client account stays closed until this registration is approved.</p>
+                <h1 className="text-base font-semibold">{suspended ? "Account suspended" : "Waiting for approval"}</h1>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  {suspended
+                    ? "This ISP client account has been suspended by ISP CENTRIC."
+                    : "The ISP client account stays closed until this registration is approved."}
+                </p>
               </div>
             </div>
-            <StatusBadge tone="due">Pending</StatusBadge>
+            <StatusBadge tone={suspended ? "suspended" : "due"}>{suspended ? "Suspended" : "Pending"}</StatusBadge>
           </div>
           <div className="mt-3">
             <DetailGrid

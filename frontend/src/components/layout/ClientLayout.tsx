@@ -15,16 +15,16 @@ import { useAuth } from "@/providers/AuthProvider";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 const CODE_SEGMENT = /^\/[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}(?=\/|$)/;
-const STAFF_ROLE_SEGMENT = /^\/isp-(?:technician|customercare|manager)(?=\/|$)/;
+const STAFF_ROLE_SEGMENT = /^\/isp-(?:technician|customercare|manager|sales)(?=\/|$)/;
 
 const sectionLinks = [
   { label: "Chats", to: "/chat" },
   { label: "Mikrotiks", to: "/mikrotiks" },
   { label: "Clients", to: "/clients" },
   { label: "Tickets", to: "/tickets" },
-  { label: "Billings", to: "/billings" },
   { label: "HR", to: "/hr" },
   { label: "Communications", to: "/account/settings/isp-communications" },
+  { label: "Accounts", to: "/accounts" },
 ];
 
 const mikrotikLinks = [
@@ -103,6 +103,17 @@ const customercareLinks = [
   { label: "Chats", to: "/chat" },
   { label: "Tickets", to: "/tickets" },
   { label: "Clients", to: "/clients" },
+  { label: "Accounts", to: "/accounts" },
+];
+
+const managerLinks = [
+  { label: "Chats", to: "/chat" },
+  { label: "Tickets", to: "/tickets" },
+];
+
+const salesLinks = [
+  { label: "Chats", to: "/chat" },
+  { label: "Tickets", to: "/tickets" },
 ];
 
 const chatLinks = [
@@ -205,6 +216,30 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
   if (/(?:^|\/)hr\/performance\/[^/]+$/.test(pathname) && !pathname.endsWith("/settings")) {
     return staffPerformanceLinks;
   }
+  if (pathname === "/accounts/expenses" || pathname.endsWith("/accounts/expenses")) {
+    return [
+      { label: "Register expense", to: "/accounts/expenses?expense=1" },
+      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+      { label: "Accounts", to: "/accounts" },
+      { label: "Stock", to: "/stock" },
+      { label: "Billings", to: "/billings" },
+    ];
+  }
+  if (pathname === "/accounts" || pathname.endsWith("/accounts")) {
+    return [
+      { label: "Billings", to: "/billings" },
+      { label: "Stock", to: "/stock" },
+      { label: "Expenses", to: "/accounts/expenses" },
+      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+    ];
+  }
+  if (pathname === "/stock" || pathname === "/stock/movement") {
+    return [
+      { label: "Register stock", to: "/stock?register=1" },
+      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+      { label: "Accounts", to: "/accounts" },
+    ];
+  }
   if (pathname === "/billings" || pathname.endsWith("/billings") || pathname.startsWith("/billings/")) {
     return [
       { label: "Transactions", to: "/billings" },
@@ -280,7 +315,7 @@ export function ClientLayout() {
             ? onboardLinks
             : page === "/chat"
               ? technicianLinks
-              : page === "/tickets" || page === "/tickets/report"
+              : page === "/tickets" || page === "/tickets/report" || page === "/faulty"
                 ? [
                       ...ticketLinks.map((item) => ({
                         ...item,
@@ -302,8 +337,41 @@ export function ClientLayout() {
                 ? [...createTicketLinks, ticketReportLink]
                 : page.startsWith("/clients")
                   ? customerClientLinks
-                  : []
+                  : page === "/accounts/expenses"
+                    ? [
+                        { label: "Register expense", to: "/accounts/expenses?expense=1" },
+                        { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+                        { label: "Accounts", to: "/accounts" },
+                        { label: "Stock", to: "/stock" },
+                      ]
+                    : page === "/accounts"
+                      ? [
+                          { label: "Stock", to: "/stock" },
+                          { label: "Expenses", to: "/accounts/expenses" },
+                          { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+                        ]
+                      : page === "/stock" || page === "/stock/movement"
+                        ? [
+                            { label: "Register stock", to: "/stock?register=1" },
+                            { label: "Buy stock", to: "/accounts/expenses?stock=1" },
+                            { label: "Accounts", to: "/accounts" },
+                          ]
+                        : []
           ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))
+        : staffRole === "isp-manager"
+          ? (page === "/dashboard" || page === "/chat"
+              ? managerLinks
+              : page === "/tickets" || page === "/tickets/report"
+                ? [...createTicketLinks, ticketReportLink]
+                : []
+            ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))
+        : staffRole === "isp-sales"
+          ? (page === "/dashboard" || page === "/chat"
+              ? salesLinks
+              : page === "/tickets" || page === "/tickets/report"
+                ? [...createTicketLinks, ticketReportLink]
+                : []
+            ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))
         : isStaff
         ? []
         : linksForPage(page, Boolean(user?.advertsEnabled)).map((item) => ({

@@ -72,6 +72,8 @@ const meDefaults: NotificationSettings = {
 const clientDefaults: ClientNotificationSettings = {
   accountCreated: true,
   technicianAssigned: true,
+  ticketResolved: true,
+  ticketFailed: true,
   subscriptionEnding: true,
   subscriptionExpired: true,
   paymentReceived: true,

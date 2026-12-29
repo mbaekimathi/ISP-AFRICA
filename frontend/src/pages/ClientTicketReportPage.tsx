@@ -1,10 +1,11 @@
-import { Download, FileSpreadsheet } from "lucide-react";
+import { CheckCircle2, Download, FileSpreadsheet, LifeBuoy, Wallet } from "lucide-react";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
+import type { CSSProperties } from "react";
 import { useEffect, useState } from "react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
-import { CustomerCareMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
+import { CustomerCareMobileNav, SalesMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { clientPage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
@@ -32,6 +33,8 @@ type ReportRow = {
   completedAt: string;
   faultDetails: string;
   returnReason: string;
+  closeReason: string;
+  pendingApproval: boolean;
 };
 
 const reportHead = ["Client", "Ticket", "Payment", "Location & gadgets", "Sales agent", "Technician"];
@@ -43,11 +46,13 @@ function badgeLabel(status: string) {
       ? "Onboarding"
       : status === "pending_activation"
         ? "Pending activation"
-        : "Completed";
+        : status === "cancelled"
+          ? "Cancelled"
+          : "Completed";
 }
 
 function badgeTone(status: string): StatusTone {
-  return status === "completed" ? "active" : status === "onboarding" ? "pending" : "due";
+  return status === "completed" ? "active" : status === "cancelled" ? "error" : status === "onboarding" ? "pending" : "due";
 }
 
 type CellLines = { client: string[]; ticket: string[]; payment: string[]; place: string[]; agent: string[]; tech: string[] };
@@ -56,13 +61,20 @@ function reportLines(row: ReportRow): CellLines {
   const paymentMeta = [row.paymentMethod, row.paymentRef].filter(Boolean).join(" · ");
   return {
     client: [row.client, row.phone].filter(Boolean),
-    ticket: [[row.kind === "fault" ? "Fault" : "Onboarding", row.package].filter(Boolean).join(" · "), badgeLabel(row.status)],
+    ticket: [
+      [row.kind === "fault" ? "Fault" : "Onboarding", row.package].filter(Boolean).join(" · "),
+      badgeLabel(row.status) + (row.pendingApproval ? " · awaiting approval" : ""),
+      ...(row.closeReason ? [`Failed: ${row.closeReason}`] : []),
+    ],
     payment: row.paidTotal
       ? [`KSh ${row.paidTotal}`, paymentMeta || "—", row.paidAt].filter(Boolean)
       : ["—"],
     place: [row.location, row.gadgets].filter(Boolean),
     agent: [row.filedBy || "—", `Filed ${row.createdAt}`],
-    tech: [row.employee || "—", row.completedAt ? `Completed ${row.completedAt}` : "In progress"],
+    tech: [
+      row.employee || "—",
+      row.completedAt ? `${row.status === "cancelled" ? "Closed" : "Completed"} ${row.completedAt}` : "In progress",
+    ],
   };
 }
 
@@ -169,7 +181,8 @@ export function ClientTicketReportPage() {
     <div className="page-shell py-6 sm:py-8">
       <div className="page-header">
         <div className="page-header-text">
-          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Ticket report</h1>
+          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Tickets</p>
+          <h1 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl">Ticket report</h1>
           <p className="mt-1 text-sm leading-6 text-muted-foreground">
             Every ticket with the client, who filed it, who handled it, payments, and gadgets used.
           </p>
@@ -200,17 +213,31 @@ export function ClientTicketReportPage() {
       {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-customercare" ? (
         <CustomerCareMobileNav />
       ) : null}
+      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-sales" ? (
+        <SalesMobileNav />
+      ) : null}
       {reportError ? <p className="notice mt-4" role="alert">{reportError}</p> : null}
       {reportRows && reportRows.length > 0 ? (
-        <div className="mt-5 grid gap-3 sm:grid-cols-3">
+        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
           {[
-            { label: "Tickets", value: String(reportRows.length) },
-            { label: "Completed", value: String(completed) },
-            { label: "Collected", value: `KSh ${money(collectedTotal(reportRows))}` },
-          ].map((stat) => (
-            <div key={stat.label} className="panel px-4 py-3.5">
-              <p className="text-caption font-semibold uppercase tracking-wide text-muted-foreground">{stat.label}</p>
-              <p className="mt-1 text-lg font-semibold tracking-tight text-foreground">{stat.value}</p>
+            { label: "Tickets", value: String(reportRows.length), icon: LifeBuoy, tile: "icon-tile-primary" },
+            { label: "Completed", value: String(completed), icon: CheckCircle2, tile: "icon-tile-success" },
+            { label: "Collected", value: `KSh ${money(collectedTotal(reportRows))}`, icon: Wallet, tile: "icon-tile-accent" },
+          ].map((stat, index) => (
+            <div
+              key={stat.label}
+              className="stat-tile animate-rise max-sm:last:col-span-2"
+              style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
+            >
+              <span className={`icon-tile h-10 w-10 ${stat.tile}`} aria-hidden="true">
+                <stat.icon className="h-5 w-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-xl font-bold tracking-tight tabular">{stat.value}</span>
+                <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                  {stat.label}
+                </span>
+              </span>
             </div>
           ))}
         </div>
@@ -256,8 +283,12 @@ export function ClientTicketReportPage() {
                         {row.kind === "fault" ? "Fault" : "Onboarding"}
                       </StatusBadge>
                       <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
+                      {row.pendingApproval ? <StatusBadge tone="due">Awaiting approval</StatusBadge> : null}
                     </div>
                     {row.package ? <p className="mt-1.5 text-xs text-muted-foreground">{row.package}</p> : null}
+                    {row.closeReason ? (
+                      <p className="mt-1 text-xs font-medium text-destructive">Failed: {row.closeReason}</p>
+                    ) : null}
                   </td>
                   <td className="px-4 py-3.5 align-top">
                     {row.paidTotal ? (
@@ -285,7 +316,9 @@ export function ClientTicketReportPage() {
                   <td className="px-4 py-3.5 align-top">
                     <p className="font-semibold text-foreground">{row.employee || "—"}</p>
                     <p className="mt-0.5 text-xs text-muted-foreground">
-                      {row.completedAt ? `Completed ${row.completedAt}` : "In progress"}
+                      {row.completedAt
+                        ? `${row.status === "cancelled" ? "Closed" : "Completed"} ${row.completedAt}`
+                        : "In progress"}
                     </p>
                   </td>
                 </tr>

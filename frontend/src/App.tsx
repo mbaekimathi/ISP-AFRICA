@@ -1,3 +1,4 @@
+import { Boxes, UserRound } from "lucide-react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { EmployeeLayout } from "@/components/layout/EmployeeLayout";
@@ -20,7 +21,9 @@ import { EmployeeLoginPage } from "@/pages/employee/EmployeeLoginPage";
 import { EmployeeReviewsPage } from "@/pages/employee/EmployeeReviewsPage";
 import { EmployeeSignUpPage } from "@/pages/employee/EmployeeSignUpPage";
 import { SystemPerformancePage } from "@/pages/employee/SystemPerformancePage";
+import { ExpensesPage } from "@/pages/ExpensesPage";
 import { AccountPage } from "@/pages/AccountPage";
+import { AccountsPage } from "@/pages/AccountsPage";
 import { AccountSettingsPage } from "@/pages/AccountSettingsPage";
 import { BillingsPage } from "@/pages/BillingsPage";
 import { BillingResetConfirmPage } from "@/pages/BillingResetConfirmPage";
@@ -64,6 +67,8 @@ import { OnboardMikrotikPage } from "@/pages/OnboardMikrotikPage";
 import { ReviewsPage } from "@/pages/ReviewsPage";
 import { SectionPage } from "@/pages/SectionPage";
 import { SignUpPage } from "@/pages/SignUpPage";
+import { StockMovementPage } from "@/pages/StockMovementPage";
+import { StockPage } from "@/pages/StockPage";
 import { AboutPage } from "@/pages/public/AboutPage";
 import { FeaturesPage } from "@/pages/public/FeaturesPage";
 import { HowItWorksPage } from "@/pages/public/HowItWorksPage";
@@ -74,7 +79,7 @@ import { AuthProvider } from "@/providers/AuthProvider";
 import { EmployeeAuthProvider } from "@/providers/EmployeeAuthProvider";
 import { TunnelAlertProvider } from "@/providers/TunnelAlertProvider";
 
-const portalRoles = ["isp-technician", "isp-customercare", "isp-manager"] as const;
+const portalRoles = ["isp-technician", "isp-customercare", "isp-manager", "isp-sales"] as const;
 
 const clientPages = (
   <>
@@ -109,6 +114,10 @@ const clientPages = (
     <Route path="hr/performance" element={<ClientStaffPerformancePage />} />
     <Route path="hr/performance/settings" element={<ClientPerformanceSettingsPage />} />
     <Route path="hr/performance/:staffId" element={<ClientStaffPerformanceDetailPage />} />
+    <Route path="accounts" element={<AccountsPage />} />
+    <Route path="accounts/expenses" element={<ExpensesPage />} />
+    <Route path="stock" element={<StockPage />} />
+    <Route path="stock/movement" element={<StockMovementPage />} />
     <Route path="billings" element={<BillingsPage />} />
     <Route path="billings/gateway" element={<GatewayLedgerPage />} />
     <Route path="billings/gateway/settings" element={<GatewaySettingsPage />} />
@@ -168,9 +177,27 @@ export function App() {
             <Route path="tickets/report" element={<ClientTicketReportPage />} />
             <Route path="chat" element={<ChatPage />} />
             <Route path="onboard" element={<ClientOnboardPage />} />
-            <Route path="materials" element={<SectionPage title="Materials" />} />
-            <Route path="faulty" element={<SectionPage title="Faulty tickets" />} />
-            <Route path="account" element={<SectionPage title="My account" />} />
+            <Route
+              path="materials"
+              element={
+                <SectionPage
+                  title="Materials"
+                  description="Routers, cables and installation gear assigned to you."
+                  icon={<Boxes className="h-6 w-6" />}
+                />
+              }
+            />
+            <Route path="faulty" element={<ClientTicketsPage kind="fault" />} />
+            <Route
+              path="account"
+              element={
+                <SectionPage
+                  title="My account"
+                  description="Your staff account, role and sign-in details."
+                  icon={<UserRound className="h-6 w-6" />}
+                />
+              }
+            />
             <Route path="*" element={<Navigate to="dashboard" replace />} />
           </Route>
           <Route path="/isp-customercare/:code" element={<ClientLayout />}>
@@ -181,14 +208,28 @@ export function App() {
             <Route path="chat" element={<ChatPage />} />
             <Route path="clients" element={<ClientsPage key="pppoe" kind="pppoe" />} />
             <Route path="clients/hotspot" element={<ClientsPage key="hotspot" kind="hotspot" />} />
+            <Route path="accounts" element={<AccountsPage />} />
+            <Route path="accounts/expenses" element={<ExpensesPage />} />
+            <Route path="stock" element={<StockPage />} />
+            <Route path="stock/movement" element={<StockMovementPage />} />
+            <Route path="*" element={<Navigate to="dashboard" replace />} />
+          </Route>
+          <Route path="/isp-sales/:code" element={<ClientLayout />}>
+            <Route index element={<Navigate to="dashboard" replace />} />
+            <Route path="dashboard" element={<ClientStaffDashboardPage />} />
+            <Route path="tickets" element={<ClientTicketsPage />} />
+            <Route path="tickets/report" element={<ClientTicketReportPage />} />
+            <Route path="chat" element={<ChatPage />} />
             <Route path="*" element={<Navigate to="dashboard" replace />} />
           </Route>
           {portalRoles
-            .filter((role) => role !== "isp-technician" && role !== "isp-customercare")
+            .filter((role) => role !== "isp-technician" && role !== "isp-customercare" && role !== "isp-sales")
             .map((role) => (
               <Route key={role} path={`/${role}/:code`} element={<ClientLayout />}>
                 <Route index element={<Navigate to="dashboard" replace />} />
                 <Route path="dashboard" element={<ClientStaffDashboardPage />} />
+                <Route path="tickets" element={<ClientTicketsPage />} />
+                <Route path="tickets/report" element={<ClientTicketReportPage />} />
                 <Route path="chat" element={<ChatPage />} />
                 <Route path="*" element={<Navigate to="dashboard" replace />} />
               </Route>

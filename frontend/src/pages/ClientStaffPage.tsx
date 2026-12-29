@@ -1,14 +1,14 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { UserRound } from "lucide-react";
 import type { FormEvent } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { clientPage, fileToProfilePhoto } from "@/lib/accounts";
+import { checkLoginCode, clientPage, fileToProfilePhoto } from "@/lib/accounts";
 import {
   approveClientStaff,
   changeClientStaff,
@@ -86,6 +86,9 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [rolePicks, setRolePicks] = useState<Record<string, ClientStaffRole | "">>({});
+  const [codeStatus, setCodeStatus] = useState<"idle" | "checking" | "available" | "taken">("idle");
+  const [codeReason, setCodeReason] = useState("");
+  const codeRequest = useRef(0);
 
   const isDelegate = Boolean(user?.delegate);
   const pendingCount = staff?.filter((member) => member.status === "pending").length ?? 0;
@@ -140,6 +143,31 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
     };
   }, [isDelegate]);
 
+  useEffect(() => {
+    if (!dialogOpen || !codePattern.test(draft.loginCode)) {
+      setCodeStatus("idle");
+      setCodeReason("");
+      return;
+    }
+    setCodeStatus("checking");
+    const code = draft.loginCode;
+    const request = ++codeRequest.current;
+    const timer = window.setTimeout(() => {
+      checkLoginCode(code, "staff", editing?.id ?? "")
+        .then((result) => {
+          if (request !== codeRequest.current) return;
+          setCodeStatus(result.available ? "available" : "taken");
+          setCodeReason(result.reason);
+        })
+        .catch(() => {
+          if (request !== codeRequest.current) return;
+          setCodeStatus("idle");
+          setCodeReason("");
+        });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [draft.loginCode, dialogOpen, editing]);
+
   function update(field: keyof Draft, value: string) {
     setDraft((current) => ({ ...current, [field]: value }));
   }
@@ -162,6 +190,9 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
   async function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const nextErrors = validate(draft, Boolean(editing));
+    if (codeStatus === "taken") {
+      nextErrors.loginCode = codeReason || "That login code is already in use.";
+    }
     setErrors(nextErrors);
     if (Object.keys(nextErrors).length > 0) return;
 
@@ -190,7 +221,8 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
       setPhoto("");
       closeForm();
     } catch (cause) {
-      setErrors({ form: cause instanceof Error ? cause.message : "The employee could not be saved." });
+      const message = cause instanceof Error ? cause.message : "The employee could not be saved.";
+      setErrors(/login code is already in use/i.test(message) ? { loginCode: message } : { form: message });
     } finally {
       setPending(false);
     }
@@ -248,6 +280,15 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
       </div>
     );
   }
+
+  const codeFieldError =
+    errors.loginCode || (codeStatus === "taken" ? codeReason || "That login code is already in use." : undefined);
+  const codeHint =
+    codeStatus === "checking"
+      ? "Checking that code…"
+      : codeStatus === "available"
+        ? "That login code is available."
+        : "6 digits.";
 
   return (
     <div className="page-shell py-8">
@@ -493,7 +534,7 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                   Sign-in details
                 </p>
                 <div className="mt-3 grid gap-4 sm:grid-cols-3">
-                  <FormField id="staff-login-code" label="Login code" error={errors.loginCode} hint="6 digits.">
+                  <FormField id="staff-login-code" label="Login code" error={codeFieldError} hint={codeHint}>
                     <input
                       id="staff-login-code"
                       name="loginCode"
@@ -502,8 +543,9 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
                       autoComplete="off"
                       maxLength={6}
                       value={draft.loginCode}
-                      aria-invalid={Boolean(errors.loginCode)}
-                      aria-describedby={errors.loginCode ? "staff-login-code-error" : "staff-login-code-hint"}
+                      aria-invalid={Boolean(codeFieldError)}
+                      data-valid={codeStatus === "available" || undefined}
+                      aria-describedby={codeFieldError ? "staff-login-code-error" : "staff-login-code-hint"}
                       onChange={(event) => update("loginCode", event.target.value.replace(/\D/g, "").slice(0, 6))}
                     />
                   </FormField>

@@ -6,6 +6,7 @@ export const clientStaffRoles = [
   { value: "isp-technician", label: "ISP Technician" },
   { value: "isp-customercare", label: "ISP Customer Care" },
   { value: "isp-manager", label: "ISP Manager" },
+  { value: "isp-sales", label: "ISP Sales Agent" },
 ] as const;
 
 export type ClientStaffRole = (typeof clientStaffRoles)[number]["value"];

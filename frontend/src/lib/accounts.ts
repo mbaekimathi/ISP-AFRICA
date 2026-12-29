@@ -11,14 +11,14 @@ export type AccountInput = {
   photoDataUrl: string;
 };
 
-export type AccountStatus = "pending" | "approved";
+export type AccountStatus = "pending" | "approved" | "suspended";
 
 export type AccountDelegate = {
   kind: "isp-employee" | "staff";
   id?: string;
   name: string;
   title: string;
-  role?: "isp-technician" | "isp-customercare" | "isp-manager" | null;
+  role?: "isp-technician" | "isp-customercare" | "isp-manager" | "isp-sales" | null;
 };
 
 export type PublicAccount = {
@@ -84,9 +84,11 @@ export type LoginCodeCheck = {
 
 export async function checkLoginCode(
   loginCode: string,
-  kind: "client" | "employee" = "client",
+  kind: "client" | "employee" | "staff" = "client",
+  exclude = "",
 ): Promise<LoginCodeCheck> {
   const params = new URLSearchParams({ code: loginCode, kind });
+  if (exclude) params.set("exclude", exclude);
   return apiRequest<LoginCodeCheck>(`/api/login-code/check?${params}`);
 }
 
@@ -121,6 +123,29 @@ export async function enterClientPortal(id: string): Promise<PublicAccount> {
     body: JSON.stringify({ id }),
   });
   return withProfilePhoto(body.account);
+}
+
+export async function setAccountStatus(id: string, status: "approved" | "suspended"): Promise<PublicAccount> {
+  const body = await apiRequest<{ account: PublicAccount }>("/api/director/clients/status", {
+    method: "POST",
+    body: JSON.stringify({ id, status }),
+  });
+  return withProfilePhoto(body.account);
+}
+
+export async function updateClientAccount(id: string, input: AccountInput): Promise<PublicAccount> {
+  const body = await apiRequest<{ account: PublicAccount }>("/api/director/clients/update", {
+    method: "POST",
+    body: JSON.stringify({ id, ...input }),
+  });
+  return withProfilePhoto(body.account);
+}
+
+export async function deleteClientAccount(id: string): Promise<void> {
+  await apiRequest("/api/director/clients/delete", {
+    method: "POST",
+    body: JSON.stringify({ id }),
+  });
 }
 
 type PackageImageOptions = {

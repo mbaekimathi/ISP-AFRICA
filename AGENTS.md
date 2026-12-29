@@ -21,6 +21,24 @@ columns on both tables, entries in `ISP_PACKAGE_COLUMNS` /
 `SHOW COLUMNS` migration loops in `api.py`, `clean_package_fields`, both
 `public_*_package` mappers, and every package INSERT/UPDATE.
 
+## Director client controls
+
+`/director/:code/dashboard` (`IspClientsPage`) can suspend, edit, or delete an
+ISP client account — `POST /api/director/clients/{status,update,delete}`, all
+behind `require_reviewer`. `isp_clients.status` is `pending|approved|suspended`;
+suspend kills every `isp_sessions` row + open `isp_staff_signins` and `login`
+rejects owner and staff sign-ins (reactivate goes back through `approve_client`
+so a client_code + default packages always exist). `update_client_account` is
+`update_profile` for a target id — a password change signs the account out.
+`delete_client_account` is a hard cascade: CoA-disconnects live sessions, then
+wipes `CLIENT_DATA_TABLES` (every client_id table) plus the non-client_id
+stores — `pppoe_subscriptions`/`radcheck`/`radreply`/`radusergroup`/`radacct` by
+subscriber, `radacct` also by router tunnel IP, per-package `radgroupreply`
+(`pppoe-<package_id>`), `nas`/`isp_radius_nas`/`hotspot_limit_state` by router,
+`hotspot_events` by purchase, `settlement_batch_entries` by batch — then removes
+the id from `company_packages.availability_clients` and republishes WireGuard
+peers. `gateway_callback_events` stays (global dedupe log, no client key).
+
 ## Sub-accounts
 
 `pppoe_subscribers.phone` is only scoped per ISP account (`client_id`) — the
@@ -51,6 +69,66 @@ record `initialPayment` normally.
 Startup (`ensure_schema`) runs `provision_pending_onboardings` to create the
 missing `pppoe_subscribers` row for submitted tickets filed before
 provisioning-at-submit — without it those clients never reach `/clients`.
+
+## Fault tickets
+
+`POST /api/client/onboardings/new` with `kind='fault'` takes either a registered
+subscriber (`faultClientId` — validated against `pppoe_subscribers` and the form
+shows their name/phone/location/package/speed from `/api/pppoe/subscribers`, so
+`public_row` exports `buildingName`/`houseNumber`) or an unregistered "new
+client" whose first/last/phone/building/house land on the `isp_onboardings`
+columns only — never `pppoe_subscribers`. Both paths snapshot the client's
+contact onto the ticket row (`first_name`/`last_name`/`phone`/`building_name`/
+`house_number`/`package_name`), and `_ticket_notify_recipient` falls back to
+that snapshot when there is no linked subscriber so the `technicianAssigned`
+SMS still reaches unregistered clients. Both paths also take `scheduledDate`
+("Date to be done" in the dialog — defaults to today server-side and in the
+form) into `isp_onboardings.scheduled_date`, surfaced as `scheduledDate` on
+`public_onboarding` and the tickets report.
+
+## Ticket approval
+
+Tickets filed by non-dispatcher staff (`opened_by` is an
+`isp_client_employees` row whose role is not `isp-customercare`/`isp-manager`
+— technicians and unroled staff) carry `isp_onboardings.needs_approval = 1` and
+stay `pendingApproval` until an approver (owner, manager, or customercare)
+posts `POST /api/client/onboardings/:id/approve` (`change_onboarding`), which
+stamps `approved_by`/`approved_at` and texts the filer a `ticketUpdated`
+"approved". While pending the ticket shows in the New queue with an "Awaiting
+approval" badge but `claim`, `reassign`, and `onboard` all 409 — the first
+client SMS (`technicianAssigned`, `accountCreated`, …) can't fire. `close` is
+still allowed so approvers can kill bogus filings; `_notify_ticket_closed` is
+skipped for never-approved tickets since the client was never told about them.
+`POST /api/client/onboardings` (the technician `/onboard` page) stores the
+provisioning fields on a `status='new'` ticket instead of provisioning —
+approving it runs `provision_ticket_account` (shared with `create_onboarding`
+and the `onboard` action), which is when the `accountCreated` pay-link SMS
+goes out, and moves the ticket to `pending_activation`.
+
+## Manual ticket close
+
+`POST /api/client/onboardings/:id/close` (`change_onboarding`, dispatcher roles
++ owner only) closes any open ticket (`new`/`onboarding`/`pending_activation`)
+without running the provisioning/activation flow. The dialog on `/tickets`
+requires an `outcome` — `successful` → `status='completed'`, `failed` →
+`status='cancelled'` (previously unused enum value) — and an optional `reason`
+for failed closes lands on `isp_onboardings.close_reason` (`closeReason` on
+`public_onboarding` + the tickets report). The client is texted through the
+`ticketResolved`/`ticketFailed` client-notification keys (toggle + template
+under Notification settings, `ticket_resolved`/`ticket_failed` columns on
+`isp_client_notification_settings`); `notify_ticket_client` reaches the fault
+subscriber or the ticket's captured phone via `_ticket_notify_recipient`, and
+staff get a `ticketUpdated` "closed" SMS through `notify_ticket_status`.
+
+## Ticket allocation
+
+The Allocate/Reallocate select on `/tickets` (`ClientTicketsPage`, owner +
+customercare/manager view) is fed by `GET /api/client/technicians`, which lists
+`active` AND `pending` `isp_client_employees` (pending tagged in the option
+label — they can't sign in until approved, but the ticket waits in their
+queue). `POST /api/client/onboardings/:id/reassign` accepts the same statuses;
+an empty `assignedTo` releases the ticket back to `new` (the "Return to new
+queue" option). `notify_staff` skips the assignment SMS for non-active staff.
 
 ## Date adjustments
 
@@ -147,3 +225,40 @@ subject, detail, outcome)` — it feeds `GET /api/communications/status`. The
 company status page (`/company-settings/communications`, endpoint
 `GET /api/employee/company/communications/status`) shows the company gateways
 plus every dispatch logged with `source='company'`.
+
+## Sales console
+
+`/sales/:code/dashboard` renders `SalesDashboardPage` (wired in
+`EmployeeDashboardPage` for `employee.role === 'sales'`; other non-director
+roles still get the bare header). It is read-only — `require_company_employee`
+lets any approved employee GET the company endpoints but `write=True` needs
+director/supervisor/it-support, so the page only reads
+`/api/employee/company/{packages,adverts,notifications/feed,profile}` and
+links out to the shared company pages. Keep a snapshot of the opened record
+for Radix dialogs (`open` flag separate from the item state) or the sheet
+animates out empty. Dialog primitives in `globals.css` (`.dialog-overlay`,
+`.dialog-content`, `.dialog-sheet`) carry the shared modern styling — gradient
+hairline, glow shadow, mobile grab handle — used by every popup in all three
+portals.
+
+## Staff roles
+
+`isp_client_employees.role` values: `isp-technician` (ticket claim + field
+onboarding at `/isp-technician/:code`), `isp-customercare` (dispatch —
+reassign/activate/return/close tickets, clients/accounts/stock at
+`/isp-customercare/:code`), `isp-manager` (dispatch, dashboard + chat only),
+`isp-sales` (sales agents — dashboard, own tickets + filing, ticket report,
+chat at `/isp-sales/:code`; no dispatch or claims overview). Adding a role
+touches: `CLIENT_STAFF_ROLES`/`CLIENT_STAFF_ROLE_LABELS` in `api.py` (drives
+approval validation + per-role employee-notification rows), the
+`isp_client_employees.role` ENUM in `schema.sql`, the CREATE TABLE def and
+`ALTER ... MODIFY role` migration in `ensure_schema`, `clientStaffRoles` in
+`frontend/src/lib/clientStaff.ts` (HR approve select + notification role
+picker), the `AccountDelegate.role`/`ChatRole` unions, `portalRoles` + a
+`/{role}/:code` route block in `App.tsx`, `STAFF_ROLE_SEGMENT` and the
+per-role sidebar branch in `ClientLayout.tsx`, and a mobile nav in
+`components/staff/TechnicianNav.tsx`. "Overview" (whole-team ticket views +
+dispatch powers) is hard-coded to `isp-customercare`/`isp-manager` in
+`list_onboardings`, `report_onboardings`, `change_onboarding`, and the
+frontend `overview`/`canDispatch` gates — other roles see only tickets they
+filed, hold, or that sit unclaimed in `new`.

@@ -4,6 +4,7 @@ import { LiveLoad } from "@/components/ui/LiveLoad";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { employeeHomePath, employeeRoleLabel } from "@/lib/employees";
 import { IspClientsPage } from "@/pages/employee/IspClientsPage";
+import { SalesDashboardPage } from "@/pages/employee/SalesDashboardPage";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 export function EmployeeDashboardPage() {
@@ -27,6 +28,10 @@ export function EmployeeDashboardPage() {
 
   if (employee.role === "director") {
     return <IspClientsPage />;
+  }
+
+  if (employee.role === "sales") {
+    return <SalesDashboardPage />;
   }
 
   return (

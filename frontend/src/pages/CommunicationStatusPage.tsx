@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
-import { Mail, MessageCircle, MessageSquareText, Send, type LucideIcon } from "lucide-react";
+import { Navigate } from "react-router-dom";
+import { Send } from "lucide-react";
 import {
   type Channel,
   type CommunicationRecord,
@@ -11,7 +11,6 @@ import { LiveLoad } from "@/components/ui/LiveLoad";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { ApiRequestError, apiRequest } from "@/lib/api";
-import { clientPage } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
 
@@ -40,14 +39,10 @@ type StatusPayload = {
   dispatches: Dispatch[];
 };
 
-type ConnectionCheck = { state: "idle" | "checking" | "ok" | "failed"; reason: string };
-
-const idleCheck: ConnectionCheck = { state: "idle", reason: "" };
-
-const channels: { channel: Channel; label: string; icon: LucideIcon }[] = [
-  { channel: "sms", label: "SMS", icon: MessageSquareText },
-  { channel: "whatsapp", label: "WhatsApp", icon: MessageCircle },
-  { channel: "email", label: "Email", icon: Mail },
+const channels: { channel: Channel; label: string }[] = [
+  { channel: "sms", label: "SMS" },
+  { channel: "whatsapp", label: "WhatsApp" },
+  { channel: "email", label: "Email" },
 ];
 
 const channelChips: Record<Channel, string> = {
@@ -70,11 +65,6 @@ export function CommunicationStatusPage() {
   const { user, ready } = useAuth();
   usePageMeta("COMMUNICATION STATUS — ISP CENTRIC", "Delivery status for the SMS, WhatsApp, and email APIs.");
   const [payload, setPayload] = useState<StatusPayload | null>(null);
-  const [checks, setChecks] = useState<Record<Channel, ConnectionCheck>>({
-    sms: idleCheck,
-    whatsapp: idleCheck,
-    email: idleCheck,
-  });
   const [error, setError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
@@ -82,48 +72,12 @@ export function CommunicationStatusPage() {
   const [resending, setResending] = useState<Record<string, boolean>>({});
   const [resendNotes, setResendNotes] = useState<Record<string, string>>({});
 
-  const testConnection = useCallback((channel: Channel, source: Source) => {
-    setChecks((current) => ({ ...current, [channel]: { state: "checking", reason: "" } }));
-    apiRequest<{ test: { connected: boolean; reason: string } }>("/api/communications/test", {
-      method: "POST",
-      body: JSON.stringify({ channel, source }),
-    })
-      .then((body) => {
-        setChecks((current) => ({
-          ...current,
-          [channel]: body.test.connected
-            ? { state: "ok", reason: body.test.reason }
-            : { state: "failed", reason: body.test.reason },
-        }));
-      })
-      .catch((cause: unknown) => {
-        setChecks((current) => ({
-          ...current,
-          [channel]: {
-            state: "failed",
-            reason:
-              cause instanceof ApiRequestError
-                ? cause.message
-                : "The connection test could not be completed.",
-          },
-        }));
-      });
-  }, []);
-
   const load = useCallback(() => {
     apiRequest<StatusPayload>("/api/communications/status")
       .then((body) => {
         setPayload(body);
         setLoaded(true);
         setError("");
-        for (const item of channels) {
-          const settings = body.channels[item.channel];
-          if (settings && settings[settings.mode]) {
-            testConnection(item.channel, settings.mode);
-          } else {
-            setChecks((current) => ({ ...current, [item.channel]: idleCheck }));
-          }
-        }
       })
       .catch((cause: unknown) => {
         setLoaded(true);
@@ -132,7 +86,7 @@ export function CommunicationStatusPage() {
         );
       })
       .finally(() => setRefreshing(false));
-  }, [testConnection]);
+  }, []);
 
   const resend = useCallback(
     (item: Dispatch) => {
@@ -218,80 +172,7 @@ export function CommunicationStatusPage() {
         </p>
       ) : null}
 
-      <div className="grid gap-4 md:grid-cols-3">
-        {channels.map((item) => {
-          const settings = payload?.channels[item.channel];
-          const mode = settings?.mode ?? "own";
-          const record = settings ? settings[mode] : null;
-          const check = checks[item.channel];
-          const Icon = item.icon;
-          const off = record ? record.enabled === false : false;
-          return (
-            <div key={item.channel} className="form-card grid content-start gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="flex items-center gap-2 font-semibold text-foreground">
-                  <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-                  {item.label}
-                </span>
-                {record ? (
-                  <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    {mode === "own" ? "My API" : "Company API"}
-                  </span>
-                ) : null}
-              </div>
-              <div className="flex flex-wrap items-center gap-2" role="status">
-                {!record ? (
-                  <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Not set up
-                  </span>
-                ) : off ? (
-                  <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Turned off
-                  </span>
-                ) : check.state === "ok" ? (
-                  <span className="rounded-full border border-success-border bg-success-soft/70 px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-success">
-                    Connected
-                  </span>
-                ) : check.state === "failed" ? (
-                  <span className="rounded-full border border-destructive/30 bg-destructive/10 px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-destructive">
-                    Not connected
-                  </span>
-                ) : check.state === "checking" ? (
-                  <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                    Checking
-                  </span>
-                ) : null}
-                <span
-                  className={cn(
-                    "text-sm",
-                    check.state === "failed" && !off ? "text-destructive" : "text-muted-foreground",
-                  )}
-                >
-                  {!record
-                    ? `Set up the ${item.label} API to start sending.`
-                    : off
-                      ? `The ${item.label} channel is turned off.`
-                      : check.state === "ok"
-                        ? check.reason || "The API endpoint answered."
-                        : check.state === "failed"
-                          ? check.reason
-                          : check.state === "checking"
-                            ? "Checking the connection…"
-                            : "Connection not tested yet."}
-                </span>
-              </div>
-              <Link
-                to={clientPage(user, `/account/settings/isp-communications/${item.channel}`)}
-                className="text-sm font-medium text-primary hover:underline"
-              >
-                Open {item.label} settings →
-              </Link>
-            </div>
-          );
-        })}
-      </div>
-
-      <div className="mt-8">
+      <div>
         <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
           <h3 className="text-lg font-semibold tracking-tight text-foreground">
             Notifications

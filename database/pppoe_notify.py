@@ -10,6 +10,8 @@ NOTIFY_SUBJECTS = {
     "accountCreated": "Account created",
     "accountActivated": "Account activated",
     "technicianAssigned": "Technician assigned",
+    "ticketResolved": "Ticket resolved",
+    "ticketFailed": "Ticket closed",
     "subscriptionEnding": "Subscription ending",
     "subscriptionExpired": "Subscription expired",
     "stkPushed": "Payment prompt",
@@ -231,6 +233,31 @@ def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key):
     return notify_staff(cursor, client_id, staff_id, event_key, values)
 
 
+def _unsealed_password(row):
+    """Plain PPPoE password from the sealed column; '' when it cannot be read."""
+    sealed = str(row.get("password_sealed") or "").strip()
+    if not sealed:
+        return ""
+    try:
+        import routeros_api
+
+        return routeros_api.open_password(sealed)
+    except Exception:
+        return ""
+
+
+def _speed_text(row):
+    """"10Mbps" style label from the package's download rate (upload fallback)."""
+    for field in ("download_mbps", "upload_mbps"):
+        try:
+            mbps = int(row.get(field) or 0)
+        except (TypeError, ValueError):
+            mbps = 0
+        if mbps > 0:
+            return f"{mbps}Mbps"
+    return ""
+
+
 def subscriber_message_values(cursor, row, extra=None):
     link = payment_link(cursor, row["id"])
     name = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip() or "customer"
@@ -255,6 +282,8 @@ def subscriber_message_values(cursor, row, extra=None):
         "phone": str(row.get("phone") or "").strip(),
         "link": link or "your provider",
         "username": str(row.get("pppoe_username") or "").strip(),
+        "password": _unsealed_password(row),
+        "speed": _speed_text(row),
         "router": str(row.get("router_name") or "").strip() or "your router",
         "ssid": str(row.get("wifi_ssid") or "").strip(),
         "wifiPassword": str(row.get("wifi_password") or "").strip(),
@@ -325,6 +354,23 @@ def subscriber_message(cursor, row, event_key, extra=None):
     return message, "the message rendered empty"
 
 
+def append_pppoe_details(message, row):
+    """Tack the client's PPPoE credentials and package speed onto account
+    messages that didn't already place them — ISPs can position them via
+    {username}/{password}/{speed}."""
+    username = str(row.get("pppoe_username") or "").strip()
+    if not username or username in message:
+        return message
+    parts = [f"PPPoE username: {username}"]
+    password = _unsealed_password(row)
+    if password:
+        parts.append(f"password: {password}")
+    speed = _speed_text(row)
+    if speed:
+        parts.append(f"speed: {speed}")
+    return f"{message} {' '.join(parts)}".strip()
+
+
 def append_wifi_details(message, row):
     """Tack the client's WiFi credentials onto account messages that didn't
     already place them — ISPs can position them via {ssid}/{wifiPassword}."""
@@ -350,6 +396,7 @@ def notify_subscriber(cursor, row, event_key, extra=None):
             _dispatch_skip(cursor, client_id, phone, subject, f"The {event_key} SMS was skipped — {reason}.")
             return False
         if event_key in ("accountCreated", "accountActivated"):
+            message = append_pppoe_details(message, row)
             message = append_wifi_details(message, row)
         result = send_client_sms(cursor, client_id, phone, message, subject=subject)
         return bool(result.get("ok"))
@@ -502,10 +549,10 @@ def _subscriber_billing_row(cursor, subscriber_id):
     cursor.execute(
         """
         SELECT s.id, s.client_id, s.first_name, s.last_name, s.phone, s.pppoe_username, s.status,
-               s.pay_token, s.wifi_ssid, s.wifi_password, s.staff_id,
+               s.pay_token, s.wifi_ssid, s.wifi_password, s.staff_id, s.password_sealed,
                sub.expiry_date, sub.price, sub.billing_status,
                sub.ending_notice_on, sub.expired_notice_on,
-               p.name AS package_name, d.name AS router_name
+               p.name AS package_name, p.download_mbps, p.upload_mbps, d.name AS router_name
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
         LEFT JOIN isp_packages p ON p.id = s.package_id

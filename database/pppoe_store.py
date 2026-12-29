@@ -379,6 +379,44 @@ def ensure_schema(cursor):
         )
         """
     )
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS isp_expenses (
+          id CHAR(36) NOT NULL PRIMARY KEY,
+          client_id CHAR(36) NOT NULL,
+          kind ENUM('expense','stock') NOT NULL DEFAULT 'expense',
+          detail VARCHAR(160) NOT NULL,
+          quantity VARCHAR(60) NOT NULL DEFAULT '',
+          supplier VARCHAR(120) NOT NULL DEFAULT '',
+          supplier_phone VARCHAR(32) NOT NULL DEFAULT '',
+          amount DECIMAL(12,2) NOT NULL,
+          status ENUM('paid','unpaid') NOT NULL DEFAULT 'paid',
+          reference VARCHAR(80) NOT NULL DEFAULT '',
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_expense_client (client_id, kind, created_at)
+        )
+        """
+    )
+    cursor.execute("SHOW COLUMNS FROM isp_expenses LIKE 'supplier_phone'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE isp_expenses ADD COLUMN supplier_phone VARCHAR(32) NOT NULL DEFAULT ''")
+    cursor.execute("SHOW COLUMNS FROM isp_expenses LIKE 'status'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE isp_expenses ADD COLUMN status ENUM('paid','unpaid') NOT NULL DEFAULT 'paid'")
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS isp_stock_items (
+          id CHAR(36) NOT NULL PRIMARY KEY,
+          client_id CHAR(36) NOT NULL,
+          category VARCHAR(120) NOT NULL DEFAULT '',
+          name VARCHAR(160) NOT NULL,
+          description VARCHAR(255) NOT NULL DEFAULT '',
+          image_data_url MEDIUMTEXT NULL,
+          created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          KEY idx_stock_item (client_id, name)
+        )
+        """
+    )
 
 
 def client_id_from(cursor, token):
@@ -1109,6 +1147,8 @@ def public_row(row):
         "lastName": row["last_name"],
         "phone": row["phone"],
         "email": row["email"],
+        "buildingName": row.get("building_name") or "",
+        "houseNumber": row.get("house_number") or "",
         "username": row["pppoe_username"],
         "routerId": row["router_id"],
         "routerName": row.get("router_name") or "",
@@ -5613,6 +5653,337 @@ def record_daraja_callback(cursor, payload):
     return {"checkoutId": checkout_id, "receipt": receipt, "resultCode": result_code}
 
 
+def public_expense(row):
+    return {
+        "id": row["id"],
+        "kind": row["kind"],
+        "detail": row["detail"],
+        "quantity": row.get("quantity") or "",
+        "supplier": row.get("supplier") or "",
+        "supplierPhone": row.get("supplier_phone") or "",
+        "amount": str(row["amount"]),
+        "status": row.get("status") or "paid",
+        "reference": row.get("reference") or "",
+        "createdAt": stamp(row["created_at"]),
+    }
+
+
+def list_expenses(cursor, client_id):
+    cursor.execute(
+        """
+        SELECT * FROM isp_expenses
+        WHERE client_id = %s
+        ORDER BY created_at DESC, id DESC
+        LIMIT 500
+        """,
+        (client_id,),
+    )
+    rows = cursor.fetchall()
+    spent = sum((Decimal(str(row["amount"])) for row in rows if row["kind"] == "expense"), Decimal("0"))
+    stock = sum((Decimal(str(row["amount"])) for row in rows if row["kind"] == "stock"), Decimal("0"))
+    owed = sum(
+        (Decimal(str(row["amount"])) for row in rows if (row.get("status") or "paid") == "unpaid"),
+        Decimal("0"),
+    )
+    return {
+        "expenses": [public_expense(row) for row in rows],
+        "spent": str(spent),
+        "stock": str(stock),
+        "owed": str(owed),
+    }
+
+
+def list_suppliers(cursor, client_id, query):
+    term = str((query.get("q") or [""])[0] or "").strip()
+    sql = """
+        SELECT supplier, supplier_phone, MAX(created_at) AS last_used
+        FROM isp_expenses
+        WHERE client_id = %s AND supplier <> ''
+    """
+    args = [client_id]
+    if term:
+        like = f"%{term}%"
+        sql += " AND (supplier LIKE %s OR supplier_phone LIKE %s)"
+        args += [like, like]
+    sql += " GROUP BY supplier, supplier_phone ORDER BY last_used DESC LIMIT 8"
+    cursor.execute(sql, args)
+    return {
+        "suppliers": [
+            {"name": row["supplier"], "phone": row.get("supplier_phone") or ""}
+            for row in cursor.fetchall()
+        ]
+    }
+
+
+def stock_units(value):
+    """Leading numeric portion of a free-text quantity ('5 pcs' → 5)."""
+    text = str(value or "").strip()
+    number = ""
+    for index, character in enumerate(text):
+        if character.isdigit() or (character == "." and "." not in number and number):
+            number += character
+        else:
+            break
+    try:
+        return Decimal(number) if number and number != "." else Decimal("0")
+    except InvalidOperation:
+        return Decimal("0")
+
+
+def public_stock_item(row):
+    return {
+        "id": row["id"],
+        "category": row.get("category") or "",
+        "name": row["name"],
+        "description": row.get("description") or "",
+        "imageDataUrl": row.get("image_data_url") or "",
+        "createdAt": stamp(row["created_at"]),
+    }
+
+
+def registered_stock_items(cursor, client_id):
+    cursor.execute(
+        "SELECT * FROM isp_stock_items WHERE client_id = %s ORDER BY name",
+        (client_id,),
+    )
+    return {str(row["name"]).upper(): row for row in cursor.fetchall()}
+
+
+def list_stock(cursor, client_id):
+    registered = registered_stock_items(cursor, client_id)
+    cursor.execute(
+        """
+        SELECT * FROM isp_expenses
+        WHERE client_id = %s AND kind = 'stock'
+        ORDER BY created_at DESC, id DESC
+        LIMIT 500
+        """,
+        (client_id,),
+    )
+    items = {}
+    for row in cursor.fetchall():
+        key = str(row["detail"] or "").strip().upper()
+        if not key:
+            continue
+        bucket = items.get(key)
+        if bucket is None:
+            bucket = {
+                "item": str(row["detail"]).strip(),
+                "entries": 0,
+                "units": Decimal("0"),
+                "spent": Decimal("0"),
+                "owed": Decimal("0"),
+                "supplier": "",
+                "supplierPhone": "",
+                "lastBought": None,
+                "lastQuantity": "",
+            }
+            items[key] = bucket
+        bucket["entries"] += 1
+        bucket["units"] += stock_units(row.get("quantity"))
+        amount = Decimal(str(row["amount"]))
+        if (row.get("status") or "paid") == "unpaid":
+            bucket["owed"] += amount
+        else:
+            bucket["spent"] += amount
+        if bucket["lastBought"] is None:
+            bucket["lastBought"] = stamp(row["created_at"])
+            bucket["lastQuantity"] = str(row.get("quantity") or "")
+            bucket["supplier"] = row.get("supplier") or ""
+            bucket["supplierPhone"] = row.get("supplier_phone") or ""
+    for key, item in registered.items():
+        bucket = items.get(key)
+        if bucket is None:
+            bucket = {
+                "item": item["name"],
+                "entries": 0,
+                "units": Decimal("0"),
+                "spent": Decimal("0"),
+                "owed": Decimal("0"),
+                "supplier": "",
+                "supplierPhone": "",
+                "lastBought": None,
+                "lastQuantity": "",
+            }
+            items[key] = bucket
+        else:
+            bucket["item"] = item["name"]
+    ordered = sorted(items.values(), key=lambda bucket: bucket["item"])
+    spent = sum((bucket["spent"] for bucket in ordered), Decimal("0"))
+    owed = sum((bucket["owed"] for bucket in ordered), Decimal("0"))
+    units = sum((bucket["units"] for bucket in ordered), Decimal("0"))
+    result = []
+    for bucket in ordered:
+        entry = {
+            "item": bucket["item"],
+            "entries": bucket["entries"],
+            "units": str(bucket["units"]),
+            "spent": str(bucket["spent"]),
+            "owed": str(bucket["owed"]),
+            "supplier": bucket["supplier"],
+            "supplierPhone": bucket["supplierPhone"],
+            "lastBought": bucket["lastBought"],
+            "lastQuantity": bucket["lastQuantity"],
+            "id": None,
+            "category": "",
+            "description": "",
+            "imageDataUrl": "",
+            "registered": False,
+        }
+        item = registered.get(str(bucket["item"]).upper())
+        if item is not None:
+            mapped = public_stock_item(item)
+            entry["id"] = mapped["id"]
+            entry["category"] = mapped["category"]
+            entry["description"] = mapped["description"]
+            entry["imageDataUrl"] = mapped["imageDataUrl"]
+            entry["registered"] = True
+        result.append(entry)
+    return {
+        "items": result,
+        "spent": str(spent),
+        "owed": str(owed),
+        "units": str(units),
+    }
+
+
+def create_stock_item(cursor, client_id, payload):
+    payload = payload or {}
+    category = str(payload.get("category") or "").strip().upper()[:120]
+    if not category:
+        raise PppoeError(400, "Choose a category.")
+    name = str(payload.get("name") or "").strip().upper()[:160]
+    if not name:
+        raise PppoeError(400, "Name the stock item.")
+    description = str(payload.get("description") or "").strip().upper()[:255]
+    if not description:
+        raise PppoeError(400, "Describe the stock item.")
+    image = str(payload.get("imageDataUrl") or "").strip()
+    if image and not image.startswith("data:image/"):
+        raise PppoeError(400, "That image could not be used.")
+    if len(image) > 250_000:
+        raise PppoeError(400, "Choose a smaller image.")
+    cursor.execute(
+        "SELECT id FROM isp_stock_items WHERE client_id = %s AND UPPER(name) = %s",
+        (client_id, name),
+    )
+    if cursor.fetchone() is not None:
+        raise PppoeError(409, "That stock item is already registered.")
+    item_id = str(uuid.uuid4())
+    cursor.execute(
+        """
+        INSERT INTO isp_stock_items (id, client_id, category, name, description, image_data_url)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (item_id, client_id, category, name, description, image or None),
+    )
+    cursor.execute("SELECT * FROM isp_stock_items WHERE id = %s", (item_id,))
+    return {"item": public_stock_item(cursor.fetchone())}
+
+
+def stock_movement(cursor, client_id, query):
+    name = str((query.get("item") or [""])[0] or "").strip().upper()[:160]
+    if not name:
+        raise PppoeError(400, "Choose a stock item.")
+    cursor.execute(
+        "SELECT * FROM isp_stock_items WHERE client_id = %s AND UPPER(name) = %s",
+        (client_id, name),
+    )
+    item = cursor.fetchone()
+    cursor.execute(
+        """
+        SELECT * FROM isp_expenses
+        WHERE client_id = %s AND kind = 'stock' AND UPPER(detail) = %s
+        ORDER BY created_at DESC, id DESC
+        LIMIT 500
+        """,
+        (client_id, name),
+    )
+    rows = cursor.fetchall()
+    if item is None and not rows:
+        raise PppoeError(404, "That stock item was not found.")
+    label = item["name"] if item is not None else (rows[0]["detail"] or name)
+    units = sum((stock_units(row.get("quantity")) for row in rows), Decimal("0"))
+    spent = Decimal("0")
+    owed = Decimal("0")
+    for row in rows:
+        amount = Decimal(str(row["amount"]))
+        if (row.get("status") or "paid") == "unpaid":
+            owed += amount
+        else:
+            spent += amount
+    return {
+        "item": {
+            "id": item["id"] if item is not None else None,
+            "category": (item.get("category") or "") if item is not None else "",
+            "name": label,
+            "description": (item.get("description") or "") if item is not None else "",
+            "imageDataUrl": (item.get("image_data_url") or "") if item is not None else "",
+            "registered": item is not None,
+        },
+        "movements": [
+            {**public_expense(row), "direction": "in", "units": str(stock_units(row.get("quantity")))}
+            for row in rows
+        ],
+        "units": str(units),
+        "spent": str(spent),
+        "owed": str(owed),
+    }
+
+
+def create_expense(cursor, client_id, payload):
+    payload = payload or {}
+    kind = str(payload.get("kind") or "").strip().lower()
+    if kind not in {"expense", "stock"}:
+        raise PppoeError(400, "Choose an expense or a stock purchase.")
+    detail = str(payload.get("detail") or "").strip()[:160]
+    if not detail:
+        raise PppoeError(400, "Name the stock item." if kind == "stock" else "Describe the expense.")
+    raw_amount = str(payload.get("amount") or "").strip()
+    try:
+        amount = Decimal(raw_amount)
+    except InvalidOperation:
+        raise PppoeError(400, "Enter a valid amount.")
+    if amount <= 0:
+        raise PppoeError(400, "The amount must be more than zero.")
+    if amount > Decimal("999999999"):
+        raise PppoeError(400, "That amount is too large.")
+    status = str(payload.get("status") or "paid").strip().lower()
+    if status not in {"paid", "unpaid"}:
+        raise PppoeError(400, "Choose paid or not paid.")
+    raw_phone = str(payload.get("supplierPhone") or "").strip()
+    phone = ""
+    if raw_phone:
+        phone = pppoe_service.normalize_phone(raw_phone) or ""
+        if not phone:
+            digits = "".join(character for character in raw_phone if character.isdigit())
+            if 7 <= len(digits) <= 15:
+                phone = digits
+            else:
+                raise PppoeError(400, "Enter the supplier phone with the country code, e.g. +254712345678.")
+    expense_id = str(uuid.uuid4())
+    cursor.execute(
+        """
+        INSERT INTO isp_expenses (id, client_id, kind, detail, quantity, supplier, supplier_phone, amount, status, reference)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            expense_id,
+            client_id,
+            kind,
+            detail,
+            str(payload.get("quantity") or "").strip()[:60],
+            str(payload.get("supplier") or "").strip()[:120],
+            phone,
+            str(amount),
+            status,
+            str(payload.get("reference") or "").strip()[:80],
+        ),
+    )
+    cursor.execute("SELECT * FROM isp_expenses WHERE id = %s", (expense_id,))
+    return {"expense": public_expense(cursor.fetchone())}
+
+
 def dispatch(cursor, method, path, payload, token, query):
     if path == "/api/routers" and method == "GET":
         return {"routers": list_routers(cursor, client_id_from(cursor, token))}, None
@@ -5639,6 +6010,18 @@ def dispatch(cursor, method, path, payload, token, query):
         raise PppoeError(404, "That hotspot client was not found.")
     if path == "/api/billings/transactions" and method == "GET":
         return list_transactions(cursor, client_id_from(cursor, token), query), None
+    if path == "/api/accounts/suppliers" and method == "GET":
+        return list_suppliers(cursor, client_id_from(cursor, token), query), None
+    if path == "/api/accounts/stock" and method == "GET":
+        return list_stock(cursor, client_id_from(cursor, token)), None
+    if path == "/api/accounts/stock/items" and method == "POST":
+        return create_stock_item(cursor, client_id_from(cursor, token), payload), None
+    if path == "/api/accounts/stock/movement" and method == "GET":
+        return stock_movement(cursor, client_id_from(cursor, token), query), None
+    if path == "/api/accounts/expenses" and method == "GET":
+        return list_expenses(cursor, client_id_from(cursor, token)), None
+    if path == "/api/accounts/expenses" and method == "POST":
+        return create_expense(cursor, client_id_from(cursor, token), payload), None
     if path == "/api/billings/client-settings" and method == "GET":
         return {"settings": client_payment_settings(cursor, client_id_from(cursor, token))}, None
     if path == "/api/billings/client-settings" and method == "POST":

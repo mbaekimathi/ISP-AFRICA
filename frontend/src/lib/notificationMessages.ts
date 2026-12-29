@@ -17,6 +17,8 @@ export type IspMeNotificationKey =
 export type IspClientNotificationKey =
   | "accountCreated"
   | "technicianAssigned"
+  | "ticketResolved"
+  | "ticketFailed"
   | "subscriptionEnding"
   | "subscriptionExpired"
   | "paymentReceived"
@@ -165,9 +167,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     detail:
       "Message the PPPoE subscriber when a new account is registered, with the payment link that activates it once they pay.",
     channel: "sms",
-    placeholders: ["name", "package", "username", "password", "amount", "link", "ssid", "wifiPassword"],
+    placeholders: ["name", "package", "speed", "username", "password", "amount", "link", "ssid", "wifiPassword"],
     defaultMessage:
-      "Hi {name}, your {package} account has been created. Pay KSh {amount} to activate it: {link}",
+      "Hi {name}, your {package} ({speed}) account has been created. PPPoE username: {username}, password: {password}. Pay KSh {amount} to activate it: {link}",
     group: "Account",
   },
   {
@@ -175,8 +177,9 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     label: "Their account is activated",
     detail: "Welcome the PPPoE subscriber when a new account or package starts.",
     channel: "sms",
-    placeholders: ["name", "package", "expiry", "ssid", "wifiPassword"],
-    defaultMessage: "Welcome {name}. Your {package} account is now active until {expiry}.",
+    placeholders: ["name", "package", "speed", "expiry", "username", "password", "ssid", "wifiPassword"],
+    defaultMessage:
+      "Welcome {name}. Your {package} ({speed}) account is now active until {expiry}. PPPoE username: {username}, password: {password}.",
     group: "Account",
   },
   {
@@ -237,6 +240,26 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     placeholders: ["name", "technician"],
     defaultMessage:
       "Hi {name}, a technician ({technician}) has been assigned to your service request and will contact you shortly.",
+    group: "Support & maintenance",
+  },
+  {
+    key: "ticketResolved",
+    label: "Their ticket is closed as successful",
+    detail: "Message the client when staff manually close their ticket with a successful outcome.",
+    channel: "sms",
+    placeholders: ["name"],
+    defaultMessage: "Hi {name}, your service request has been resolved. Thank you for your patience.",
+    group: "Support & maintenance",
+  },
+  {
+    key: "ticketFailed",
+    label: "Their ticket is closed as failed",
+    detail:
+      "Message the client when staff manually close their ticket because the work could not be completed — include {reason} to pass on the captured reason.",
+    channel: "sms",
+    placeholders: ["name", "reason"],
+    defaultMessage:
+      "Hi {name}, your service request could not be completed. {reason}Please contact us for help.",
     group: "Support & maintenance",
   },
   {
