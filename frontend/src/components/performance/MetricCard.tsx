@@ -97,6 +97,7 @@ export function MetricCard({
   value,
   detail,
   points,
+  meter,
   tone = "primary",
   issue,
   selected,
@@ -107,6 +108,7 @@ export function MetricCard({
   value: ReactNode;
   detail: string;
   points?: (number | null)[];
+  meter?: number | null;
   tone?: MetricTone;
   issue?: HealthDrop | null;
   selected?: boolean;
@@ -124,6 +126,11 @@ export function MetricCard({
       </header>
       <p className={`mt-2 text-2xl font-semibold tabular ${toneClasses[tone].value}`}>{value}</p>
       <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
+      {meter != null ? (
+        <div className="live-meter mt-2.5" data-tone={tone === "warning" ? "warn" : tone === "critical" ? "crit" : undefined}>
+          <span style={{ ["--meter" as string]: `${Math.min(100, Math.max(0, meter))}%` }} />
+        </div>
+      ) : null}
       {issue ? (
         <p className={`mt-2 text-xs font-medium ${toneClasses[tone].value}`}>
           {issue.open ? `Poor for ${issue.duration}` : `Last drop ${issue.duration}`}

@@ -144,6 +144,7 @@ export function SystemPerformancePage() {
                   : `${latest.cpu.cores} cores · load ${latest.cpu.load1} / ${latest.cpu.load5} / ${latest.cpu.load15}`
               }
               points={trend((sample) => sample.cpu.percent)}
+              meter={latest.cpu.percent}
               tone={percentTone(latest.cpu.percent)}
               issue={openDropFor(drops, "CPU")}
               selected={selectedSubject === "CPU"}
@@ -155,6 +156,7 @@ export function SystemPerformancePage() {
               value={latest.memory ? `${latest.memory.percent}%` : "n/a"}
               detail={latest.memory ? `${formatBytes(latest.memory.used)} of ${formatBytes(latest.memory.total)}` : "Not reported on this host"}
               points={trend((sample) => sample.memory?.percent ?? null)}
+              meter={latest.memory?.percent ?? null}
               tone={percentTone(latest.memory?.percent ?? null)}
               issue={openDropFor(drops, "Memory")}
               selected={selectedSubject === "Memory"}
@@ -166,6 +168,7 @@ export function SystemPerformancePage() {
               value={`${latest.disk.percent}%`}
               detail={`${formatBytes(latest.disk.free)} free of ${formatBytes(latest.disk.total)}`}
               points={trend((sample) => sample.disk.percent)}
+              meter={latest.disk.percent}
               tone={percentTone(latest.disk.percent)}
               issue={openDropFor(drops, "Disk space")}
               selected={selectedSubject === "Disk space"}

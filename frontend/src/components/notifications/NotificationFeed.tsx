@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { Bell, CheckCheck, ChevronDown, type LucideIcon } from "lucide-react";
+import { ArrowRight, Bell, CheckCheck, ChevronDown, type LucideIcon } from "lucide-react";
+import { Link } from "react-router-dom";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { cn } from "@/lib/cn";
 
@@ -20,6 +21,25 @@ export type NotificationCategoryMeta = {
 };
 
 type StatusKey = "new" | "read";
+
+export type NotificationDetailLink = { to: string; label: string };
+
+function fullWhen(at: string | null) {
+  return at ? at.replace("T", " ").slice(0, 16) : "—";
+}
+
+function MetaField({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-[0.62rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+        {label}
+      </dt>
+      <dd className="mt-0.5 truncate text-xs font-medium text-foreground" title={value}>
+        {value}
+      </dd>
+    </div>
+  );
+}
 
 function FilterPill({
   active,
@@ -64,6 +84,7 @@ export function NotificationFeed<C extends string>({
   categoryOf,
   onOpenItem,
   onMarkAllRead,
+  detailLink,
   emptyNewDescription = "New alerts will show up here.",
   emptyReadDescription = "Notifications you open will be listed here.",
   emptyCategoryDescription = "No notifications in this category.",
@@ -75,6 +96,7 @@ export function NotificationFeed<C extends string>({
   categoryOf: (kind: string) => C;
   onOpenItem: (item: FeedNotification) => void;
   onMarkAllRead: () => void;
+  detailLink?: (item: FeedNotification) => NotificationDetailLink | null;
   emptyNewDescription?: string;
   emptyReadDescription?: string;
   emptyCategoryDescription?: string;
@@ -230,109 +252,143 @@ export function NotificationFeed<C extends string>({
           }
         />
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-border bg-surface shadow-xs">
-          {groups.map((group, index) => (
-            <section key={group.label} className={index > 0 ? "border-t border-border" : undefined}>
-              <header className="flex items-center justify-between gap-3 border-b border-border/70 bg-surface-muted/40 px-4 py-2 sm:px-5">
-                <h3 className="text-[0.65rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">
-                  {group.label}
-                </h3>
-                <span className="rounded-full bg-foreground/[0.06] px-2 py-0.5 text-[0.62rem] font-bold tabular text-muted-foreground">
-                  {group.rows.length}
-                </span>
+        <div className="grid gap-5">
+          {groups.map((group) => (
+            <section key={group.label}>
+              <header className="section-heading">
+                <h2>{group.label}</h2>
+                <span className="section-count">{group.rows.length}</span>
               </header>
-              <ul className="divide-y divide-border/60">
+              <ul className="mt-2.5 grid gap-2.5">
                 {group.rows.map((item) => {
                   const expanded = expandedIds.has(item.id);
                   const meta = categories[categoryOf(item.kind)];
                   const Icon = meta.icon;
+                  const link = expanded && detailLink ? detailLink(item) : null;
                   return (
                     <li key={item.id}>
-                      <button
-                        type="button"
-                        onClick={() => toggleItem(item)}
-                        aria-expanded={expanded}
+                      <article
                         className={cn(
-                          "relative grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3 text-left transition-colors duration-fast ease-out sm:gap-x-4 sm:px-5",
+                          "overflow-hidden rounded-xl border shadow-xs transition duration-fast ease-out hover:-translate-y-px hover:shadow-md",
                           item.read
-                            ? "hover:bg-surface-muted/50"
-                            : "bg-primary/[0.05] hover:bg-primary/[0.08]",
+                            ? "border-border bg-surface hover:border-primary/30"
+                            : "border-primary/40 bg-primary/[0.05] hover:border-primary/60",
                         )}
                       >
-                        {!item.read ? (
-                          <span
-                            className="absolute inset-y-0 left-0 w-[3px] bg-primary"
-                            aria-hidden="true"
-                          />
-                        ) : null}
-                        <span
-                          className={cn(
-                            "flex h-10 w-10 items-center justify-center rounded-xl",
-                            meta.chip,
-                          )}
+                        <button
+                          type="button"
+                          onClick={() => toggleItem(item)}
+                          aria-expanded={expanded}
+                          className="relative grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 px-4 py-3.5 text-left sm:gap-x-4 sm:px-5"
                         >
-                          <Icon className="h-[1.1rem] w-[1.1rem]" aria-hidden="true" />
-                        </span>
-                        <span className="min-w-0">
-                          <span className="flex items-center gap-2">
+                          {!item.read ? (
                             <span
-                              className={cn(
-                                "truncate text-sm text-foreground",
-                                item.read ? "font-medium" : "font-semibold",
-                              )}
-                            >
-                              {item.subject}
-                            </span>
-                            {!item.read ? (
+                              className="absolute inset-y-0 left-0 w-[3px] rounded-r bg-primary"
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <span
+                            className={cn(
+                              "flex h-11 w-11 items-center justify-center rounded-xl ring-1 ring-inset ring-foreground/[0.06]",
+                              meta.chip,
+                            )}
+                          >
+                            <Icon className="h-5 w-5" aria-hidden="true" />
+                          </span>
+                          <span className="min-w-0">
+                            <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
                               <span
-                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-                                aria-hidden="true"
-                              />
+                                className={cn(
+                                  "truncate text-sm text-foreground",
+                                  item.read ? "font-medium" : "font-semibold",
+                                )}
+                              >
+                                {item.subject}
+                              </span>
+                              {!item.read ? (
+                                <span className="inline-flex shrink-0 items-center rounded-full bg-primary px-1.5 py-px text-[0.58rem] font-bold uppercase tracking-[0.1em] text-primary-foreground">
+                                  New
+                                </span>
+                              ) : null}
+                            </span>
+                            {item.detail ? (
+                              <span className="mt-0.5 block truncate text-[0.8125rem] leading-5 text-muted-foreground">
+                                {item.detail}
+                              </span>
                             ) : null}
                           </span>
-                          {item.detail ? (
-                            <span
-                              className={cn(
-                                "mt-0.5 block text-[0.8125rem] leading-5 text-muted-foreground",
-                                expanded ? "whitespace-pre-wrap" : "truncate",
-                              )}
-                            >
-                              {item.detail}
+                          <span className="flex items-center gap-2 sm:gap-3">
+                            {item.open ? (
+                              <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-[0.08em] text-destructive">
+                                <span
+                                  className="h-1.5 w-1.5 rounded-full bg-destructive"
+                                  aria-hidden="true"
+                                />
+                                Ongoing
+                              </span>
+                            ) : null}
+                            <span className="hidden rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground sm:inline-flex">
+                              {kindLabels[item.kind] ?? item.kind}
                             </span>
-                          ) : null}
-                        </span>
-                        <span className="flex items-center gap-2 sm:gap-3">
-                          {item.open ? (
-                            <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[0.6rem] font-semibold uppercase tracking-[0.08em] text-destructive">
-                              <span
-                                className="h-1.5 w-1.5 rounded-full bg-destructive"
-                                aria-hidden="true"
-                              />
-                              Ongoing
-                            </span>
-                          ) : null}
-                          <span className="hidden rounded-full border border-border bg-surface-muted px-2 py-0.5 text-[0.62rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground sm:inline-flex">
-                            {kindLabels[item.kind] ?? item.kind}
-                          </span>
-                          {item.at ? (
-                            <time
-                              className="w-10 text-right text-xs tabular text-muted-foreground"
-                              dateTime={item.at}
-                            >
-                              {item.at.slice(11, 16)}
-                            </time>
-                          ) : (
-                            <span className="w-10" aria-hidden="true" />
-                          )}
-                          <ChevronDown
-                            className={cn(
-                              "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-fast",
-                              expanded && "rotate-180",
+                            {item.at ? (
+                              <time
+                                className="w-10 text-right text-xs tabular text-muted-foreground"
+                                dateTime={item.at}
+                              >
+                                {item.at.slice(11, 16)}
+                              </time>
+                            ) : (
+                              <span className="w-10" aria-hidden="true" />
                             )}
-                            aria-hidden="true"
-                          />
-                        </span>
-                      </button>
+                            <ChevronDown
+                              className={cn(
+                                "h-4 w-4 shrink-0 text-muted-foreground transition-transform duration-fast",
+                                expanded && "rotate-180",
+                              )}
+                              aria-hidden="true"
+                            />
+                          </span>
+                        </button>
+                        {expanded ? (
+                          <div className="border-t border-border/70 bg-surface-muted/30 px-4 py-4 sm:px-5">
+                            {item.detail ? (
+                              <p className="whitespace-pre-wrap text-sm leading-6 text-foreground">
+                                {item.detail}
+                              </p>
+                            ) : (
+                              <p className="text-sm text-muted-foreground">
+                                No extra detail was recorded for this event.
+                              </p>
+                            )}
+                            <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                              <MetaField label="Type" value={kindLabels[item.kind] ?? item.kind} />
+                              <MetaField label="Category" value={meta.label} />
+                              <MetaField
+                                label="Status"
+                                value={item.open ? "Ongoing" : "Closed"}
+                              />
+                              <MetaField label="Reported" value={fullWhen(item.at)} />
+                            </dl>
+                            <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+                              <span
+                                className="font-mono text-[0.65rem] text-muted-foreground"
+                                title={item.id}
+                              >
+                                Ref {item.id.length > 12 ? `${item.id.slice(0, 12)}…` : item.id}
+                              </span>
+                              {link ? (
+                                <Link
+                                  to={link.to}
+                                  className="inline-flex items-center gap-1 text-xs font-semibold text-primary transition duration-fast ease-out hover:underline"
+                                >
+                                  {link.label}
+                                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                                </Link>
+                              ) : null}
+                            </div>
+                          </div>
+                        ) : null}
+                      </article>
                     </li>
                   );
                 })}

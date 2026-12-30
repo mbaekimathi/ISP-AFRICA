@@ -1,5 +1,6 @@
-import { Loader2, LockKeyhole, Plus, Send, Timer, Trash2 } from "lucide-react";
+import { Plus, Send, Timer, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { SettingsVerificationGate } from "@/components/auth/SettingsVerificationGate";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
@@ -102,25 +103,6 @@ export function GatewaySettingsPage() {
       .catch(() => undefined);
   }, [apply]);
 
-  function unlock() {
-    setError("");
-    setNotice("");
-    setPending(true);
-    apiRequest<{ outcome: string; settings: PayoutSettings }>("/api/gateway/settings", {
-      method: "POST",
-      body: JSON.stringify({ password }),
-    })
-      .then((result) => {
-        if (result.settings) {
-          setSettings((current) => (current ? { ...current, ...result.settings } : result.settings));
-        }
-        setUnlocked(true);
-      })
-      .catch((cause: unknown) =>
-        setError(cause instanceof Error ? cause.message : "The account password could not be confirmed."))
-      .finally(() => setPending(false));
-  }
-
   function save(body: Record<string, unknown>) {
     setError("");
     setNotice("");
@@ -205,54 +187,18 @@ export function GatewaySettingsPage() {
           ) : null}
 
           {!unlocked ? (
-            <form
-              className="mt-4 grid gap-4 rounded-xl border border-border bg-surface-muted/40 p-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                unlock();
+            <SettingsVerificationGate<PayoutSettings>
+              description="Enter your account password, then the 6-digit verification code we send to your email or phone, to view and change payout destination or frequency."
+              onUnlocked={(confirmedPassword, result) => {
+                setPassword(confirmedPassword);
+                if (result.settings) {
+                  setSettings((current) =>
+                    current ? { ...current, ...result.settings } : (result.settings ?? null),
+                  );
+                }
+                setUnlocked(true);
               }}
-            >
-              <div className="flex items-center gap-2.5">
-                <span
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning"
-                  aria-hidden="true"
-                >
-                  <LockKeyhole className="h-4 w-4" />
-                </span>
-                <div className="grid gap-0.5">
-                  <h3 className="text-sm font-semibold text-foreground">Confirm your account password</h3>
-                  <p className="text-sm text-muted-foreground">
-                    Enter your password to view and change payout destination or frequency.
-                  </p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-end gap-3">
-                <div className="min-w-52 flex-1">
-                  <FormField id="gw-ledger-password" label="Account password">
-                    <input
-                      id="gw-ledger-password"
-                      type="password"
-                      className="field"
-                      autoComplete="current-password"
-                      autoFocus
-                      value={password}
-                      disabled={pending}
-                      onChange={(event) => setPassword(event.target.value)}
-                    />
-                  </FormField>
-                </div>
-                <PrimaryButton type="submit" disabled={pending || !password}>
-                  {pending ? (
-                    <span className="inline-flex items-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                      Checking…
-                    </span>
-                  ) : (
-                    "Continue"
-                  )}
-                </PrimaryButton>
-              </div>
-            </form>
+            />
           ) : (
             <div className="mt-4 grid gap-4">
               <div className="grid gap-4 border-t border-border pt-4 first:border-0 first:pt-0">

@@ -78,18 +78,31 @@ class MiniCursor:
                                     subscriber=sub, receipt=receipt, ref=ref, raw=raw,
                                     status="confirmed", channel="c2b", confirmed_at="now")
             else:
-                (pid, msisdn, amount, receipt, ref, raw) = args
+                (pid, client, sub, msisdn, amount, receipt, ref, raw) = args
                 if any(p.get("mpesa_receipt") == receipt for p in d.table("gateway_payments")):
                     raise UniqueViolation("mpesa_receipt")
-                self.insert_payment(pid, None, "manual", amount, None, msisdn=msisdn,
-                                    receipt=receipt, ref=ref, raw=raw, status="unmatched",
-                                    channel="c2b")
+                self.insert_payment(pid, client, "manual", amount, None, msisdn=msisdn,
+                                    subscriber=sub, receipt=receipt, ref=ref, raw=raw,
+                                    status="unmatched", channel="c2b")
             self.rowcount = 1
         elif flat.startswith("UPDATE gateway_payments") and "SET status = 'unmatched'" in flat:
             row = self.find_payment(id=args[-1])
             self._apply(row, status="unmatched",
                         mpesa_receipt=args[0] or row.get("mpesa_receipt"),
                         msisdn=args[1] or row.get("msisdn"), raw_callback=args[2])
+        elif "SET status = 'confirmed', client_id" in flat:
+            # credit_unmatched_c2b — promote a parked row to a collection
+            row = self.find_payment(id=args[2])
+            if row and row.get("status") == "unmatched":
+                self._apply(row, status="confirmed", client_id=args[0],
+                            subscriber_id=args[1], confirmed_at="now")
+        elif flat.startswith("UPDATE gateway_payments SET credit_status"):
+            if "credit_status = %s" in flat:
+                status, pid = args
+            else:
+                status, pid = "ok", args[0]
+            row = self.find_payment(id=pid)
+            self._apply(row, credit_status=status)
         elif flat.startswith("UPDATE gateway_payments") and "SET status = 'confirmed'" in flat:
             row = self.find_payment(id=args[-1])
             self._apply(row, status="confirmed",
@@ -149,8 +162,24 @@ class MiniCursor:
                  "checkout_id": p["checkout_id"], "created_at": p.get("created_at")}
                 for p in rows
             ]
+        elif "FROM gateway_payments WHERE mpesa_receipt" in flat:
+            rows = [p for p in d.table("gateway_payments") if p.get("mpesa_receipt") == args[0]]
+            self._result = [
+                {"amount": p["amount"], "account_reference": p.get("account_reference", "")}
+                for p in rows
+            ]
         elif "FROM gateway_payments WHERE status = 'unmatched'" in flat:
             self._result = [_clone(p) for p in d.table("gateway_payments") if p.get("status") == "unmatched"]
+        elif "channel = 'c2b' AND status = 'unmatched'" in flat:
+            rows = [p for p in d.table("gateway_payments")
+                    if p.get("channel") == "c2b" and p.get("status") == "unmatched"]
+            self._result = [_clone(p) for p in rows]
+        elif "FROM gateway_payments WHERE id = %s FOR UPDATE" in flat:
+            row = self.find_payment(id=args[0])
+            self._result = [_clone(row)] if row else []
+        elif "SELECT amount FROM gateway_payments WHERE id" in flat:
+            row = self.find_payment(id=args[0])
+            self._result = [{"amount": row["amount"]}] if row else []
         elif "FROM gateway_payments" in flat and "WHERE checkout_id" in flat:
             row = self.find_payment(checkout=args[-1])
             self._result = [_clone(row)] if row else []
@@ -233,8 +262,14 @@ class MiniCursor:
                         "client_id": sub["client_id"],
                         "pppoe_username": username,
                         "package_id": sub.get("package_id"),
+                        "sub_price": sub.get("sub_price"),
+                        "sub_cycle_days": sub.get("sub_cycle_days"),
+                        "package_price": sub.get("package_price"),
                     })
             self._result = matches[:2]
+        elif "FROM pppoe_subscribers WHERE id" in flat:
+            subs = [s for s in d.table("pppoe_subscribers") if s["id"] == args[0]]
+            self._result = [{"package_id": subs[0].get("package_id")}] if subs else []
         elif flat.startswith("SELECT * FROM settlement_batches"):
             rows = [b for b in d.table("settlement_batches") if b["id"] == args[0]]
             self._result = [_clone(rows[0])] if rows else []
@@ -321,7 +356,9 @@ class MiniCursor:
             d.table("gateway_audit_log").append({"id": args[0], "action": args[5]})
             self.rowcount = 1
         elif flat.startswith("INSERT INTO gateway_notifications"):
-            d.table("gateway_notifications").append({"id": args[0]})
+            d.table("gateway_notifications").append(
+                {"id": args[0], "audience": args[2], "client_id": args[3],
+                 "kind": args[4], "subject": args[5], "detail": args[6]})
             self.rowcount = 1
 
         # --- source rows (portal claims) ---------------------------------------
@@ -575,7 +612,7 @@ class ConfirmTests(unittest.TestCase):
 
 class C2bTests(unittest.TestCase):
     def seed_subscriber(self, username="john", client="client-1", sub="sub-1",
-                        mode="company_gateway", package="pkg-1"):
+                        mode="company_gateway", package="pkg-1", **extra):
         db = MiniDb()
         db.insert("isp_payout_settings", client_id=client, gateway_mode=mode)
         db.insert(
@@ -586,6 +623,7 @@ class C2bTests(unittest.TestCase):
             package_id=package,
             service="pppoe",
             deleted=0,
+            **extra,
         )
         return db
 
@@ -637,15 +675,56 @@ class C2bTests(unittest.TestCase):
         self.assertEqual(str(db.table("gateway_ledger_entries")[0]["balance_after"]), "500.00")
         self.assertEqual(len(db.table("gateway_notifications")), 0)
 
-    def test_prefix_match_when_unique(self):
+    def test_prefix_match_stays_unmatched(self):
+        """A truncated/typo'd ref that uniquely prefixes a username must not
+        auto-credit — it lands in suspense with a did-you-mean hint."""
         db = self.seed_subscriber(username="johnathan")
         with patch("pppoe_store.renew") as renew:
             gateway_callbacks.process_c2b_confirmation(
                 FakeConnect(db),
                 {"TransID": "QAB901", "TransAmount": "200.00", "BillRefNumber": "john"},
             )
-            renew.assert_called_once()
-        self.assertEqual(db.table("gateway_payments")[0]["status"], "confirmed")
+            renew.assert_not_called()
+        payment = db.table("gateway_payments")[0]
+        self.assertEqual(payment["status"], "unmatched")
+        self.assertEqual(len(db.table("gateway_notifications")), 1)
+        self.assertIn("johnathan", db.table("gateway_notifications")[0]["detail"])
+
+    def test_below_minimum_parks_with_attribution(self):
+        """An amount that can't buy a full day is held in suspense — still
+        attributed to the subscriber so ops can act on it."""
+        db = self.seed_subscriber()
+        db.table("pppoe_subscribers")[0].update(
+            {"sub_price": Decimal("3000.00"), "sub_cycle_days": 30}
+        )
+        with patch("pppoe_store.renew") as renew:
+            gateway_callbacks.process_c2b_confirmation(
+                FakeConnect(db),
+                {"TransID": "QAB910", "TransAmount": "50.00", "BillRefNumber": "john"},
+            )
+            renew.assert_not_called()
+        payment = db.table("gateway_payments")[0]
+        self.assertEqual(payment["status"], "unmatched")
+        self.assertEqual(payment["client_id"], "client-1")
+        self.assertEqual(payment["subscriber_id"], "sub-1")
+        self.assertIn("below minimum", db.table("gateway_notifications")[0]["detail"])
+
+    def test_conflicting_duplicate_receipt_alerts(self):
+        """A second confirmation reusing a receipt with different details is
+        deduped but flagged — forged callbacks can't bury the real one."""
+        db = self.seed_subscriber()
+        first = {"TransID": "QAB911", "TransAmount": "500.00", "BillRefNumber": "john"}
+        forged = {"TransID": "QAB911", "TransAmount": "5.00", "BillRefNumber": "john"}
+        with patch("pppoe_store.renew"):
+            gateway_callbacks.process_c2b_confirmation(FakeConnect(db), first)
+            gateway_callbacks.process_c2b_confirmation(FakeConnect(db), forged)
+        self.assertEqual(len(db.table("gateway_payments")), 1)
+        notices = [n for n in db.table("gateway_notifications")
+                   if n["subject"] == "Conflicting M-Pesa receipt"]
+        # ops gets one notice; the owning ISP's feed gets the same alert
+        self.assertEqual(
+            sorted(n["audience"] for n in notices), ["client", "company"]
+        )
 
     def test_ambiguous_prefix_stays_unmatched(self):
         db = self.seed_subscriber(username="johnathan")
@@ -701,7 +780,90 @@ class C2bTests(unittest.TestCase):
         payment = db.table("gateway_payments")[0]
         self.assertEqual(payment["status"], "confirmed")
         self.assertEqual(len(db.table("gateway_ledger_entries")), 1)
-        self.assertEqual(len(db.table("gateway_notifications")), 1)
+        audiences = sorted(n["audience"] for n in db.table("gateway_notifications"))
+        self.assertEqual(audiences, ["client", "company"])
+
+    def test_over_limit_parks_instead_of_crediting(self):
+        """A misplaced decimal must not hand out years unattended."""
+        db = self.seed_subscriber(sub_price="500.00", sub_cycle_days=30)
+        with patch("pppoe_store.renew") as renew:
+            gateway_callbacks.process_c2b_confirmation(
+                FakeConnect(db),
+                {"TransID": "QAB906", "TransAmount": "25000.00", "BillRefNumber": "john"},
+            )
+            renew.assert_not_called()
+        self.assertEqual(db.table("gateway_payments")[0]["status"], "unmatched")
+
+    def test_held_payment_texts_the_payer(self):
+        """Attributed holds SMS the paying phone on the ISP's own channel."""
+        db = self.seed_subscriber(sub_price="500.00", sub_cycle_days=30)
+        with patch("pppoe_notify.send_client_sms") as sms:
+            gateway_callbacks.process_c2b_confirmation(
+                FakeConnect(db),
+                {
+                    "TransID": "QAB907",
+                    "TransAmount": "5.00",
+                    "MSISDN": "254700111222",
+                    "BillRefNumber": "john",
+                },
+            )
+            sms.assert_called_once()
+            self.assertEqual(sms.call_args[0][1], "client-1")
+            self.assertEqual(sms.call_args[0][2], "254700111222")
+
+    def test_suspense_sweep_credits_late_subscriber(self):
+        """A ref unmatched at delivery auto-credits once the subscriber
+        exists — the sweep promotes the parked row to a collection."""
+        db = self.seed_subscriber(username="newuser")
+        # First delivery: ref not yet known? seed after instead — park it directly.
+        db.table("gateway_payments").append(
+            {
+                "id": "pay-1",
+                "client_id": None,
+                "source": "manual",
+                "subscriber_id": None,
+                "channel": "c2b",
+                "msisdn": "254700111222",
+                "amount": "200.00",
+                "mpesa_receipt": "QAB950",
+                "account_reference": "newuser",
+                "status": "unmatched",
+            }
+        )
+        with patch("pppoe_store.renew") as renew:
+            gateway_callbacks.retry_unmatched_c2b(FakeConnect(db))
+            renew.assert_called_once()
+        row = db.table("gateway_payments")[0]
+        self.assertEqual(row["status"], "confirmed")
+        self.assertEqual(row["client_id"], "client-1")
+        self.assertEqual(row["credit_status"], "ok")
+        self.assertEqual(len(db.table("gateway_ledger_entries")), 1)
+
+    def test_retry_payment_credit_replays_renew(self):
+        db = self.seed_subscriber()
+        db.table("gateway_payments").append(
+            {
+                "id": "pay-2",
+                "client_id": "client-1",
+                "source": "manual",
+                "subscriber_id": "sub-1",
+                "channel": "c2b",
+                "msisdn": "254700111222",
+                "amount": "500.00",
+                "mpesa_receipt": "QAB951",
+                "account_reference": "john",
+                "status": "confirmed",
+                "credit_status": "failed",
+            }
+        )
+        with patch("pppoe_store.renew") as renew:
+            result, error = gateway_callbacks.retry_payment_credit(
+                db.cursor(), "pay-2", "emp-1"
+            )
+            self.assertEqual(error, "")
+            renew.assert_called_once()
+        self.assertEqual(result["creditStatus"], "ok")
+        self.assertEqual(db.table("gateway_payments")[0]["credit_status"], "ok")
 
     def test_invalid_amount_goes_to_suspense(self):
         db = self.seed_subscriber()

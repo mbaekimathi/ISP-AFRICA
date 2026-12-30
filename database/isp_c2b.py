@@ -1,14 +1,24 @@
-"""Optional ISP-owned Paybill (C2B) auto-credit.
+"""Optional ISP-owned Paybill (C2B) auto-credit + per-ISP STK callbacks.
 
-Company gateway C2B is always on for pooled Paybills. An ISP on own_daraja
-can opt in so manual Lipa na M-Pesa payments to their own shortcode renew
-subscribers when the account number matches a PPPoE username. Off by default.
+Company gateway C2B is always on for pooled Paybills. Any ISP can also arm
+its own shortcode — even while pooled — so manual Lipa na M-Pesa payments
+renew subscribers when the account number exactly matches a PPPoE username.
+Own-shortcode money never passes through the pool ledger: those collections
+are recorded on isp_c2b_payments only. Off by default.
+
+The same callback secret also gates a per-ISP STK result endpoint
+(/api/daraja/isp/<secret>/stk), so ISPs on their own Daraja get working
+result callbacks without the shared ISP_DARAJA_CALLBACK_TOKEN env — the
+URL is synced onto isp_payment_settings.callback_url at registration and
+stk_push uses it for every own-Daraja prompt.
 """
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import json
+import os
 import secrets
 import threading
 import uuid
@@ -18,16 +28,41 @@ import pymysql
 
 import gateway_crypto
 import gateway_store
+import pppoe_service
 
 ACK = {"ResultCode": 0, "ResultDesc": "Accepted"}
+REJECT = {"ResultCode": "C2B00011", "ResultDesc": "Rejected — unknown account reference"}
 
-ENDPOINTS = {"c2b/validation", "c2b/confirmation"}
+ENDPOINTS = {"c2b/validation", "c2b/confirmation", "stk"}
+
+
+def strict_validation():
+    """Opt-in strict mode (ISP_C2B_STRICT_VALIDATION=1): the validation
+    endpoint rejects refs that resolve to no subscriber, and registration
+    asks Daraja for ResponseType=Cancelled so the verdict is honoured.
+    Default stays ack-only — unmatched money parks in suspense instead of
+    the payer being declined for a typo."""
+    return os.environ.get("ISP_C2B_STRICT_VALIDATION", "").strip().lower() in (
+        "1", "true", "yes", "on",
+    )
+
+
+def _secret_key(token):
+    """Lookup hash for the indexed secret column — not a credential itself."""
+    return hashlib.sha256(str(token).encode()).hexdigest()
+
+
+_SCHEMA_OK = False
 
 
 def ensure_schema(cursor):
+    global _SCHEMA_OK
+    if _SCHEMA_OK:
+        return  # DDL probes already ran this process — callbacks stay cheap
     for column, definition in (
         ("c2b_enabled", "c2b_enabled TINYINT NOT NULL DEFAULT 0"),
         ("c2b_secret_enc", "c2b_secret_enc VARCHAR(512) NULL"),
+        ("c2b_secret_key", "c2b_secret_key CHAR(64) NULL"),
         ("c2b_registered_at", "c2b_registered_at DATETIME NULL"),
         ("c2b_register_ok", "c2b_register_ok TINYINT NOT NULL DEFAULT 0"),
         ("c2b_register_detail", "c2b_register_detail VARCHAR(255) NOT NULL DEFAULT ''"),
@@ -35,6 +70,21 @@ def ensure_schema(cursor):
         cursor.execute("SHOW COLUMNS FROM isp_payout_settings LIKE %s", (column,))
         if cursor.fetchone() is None:
             cursor.execute(f"ALTER TABLE isp_payout_settings ADD COLUMN {definition}")
+    cursor.execute("SHOW INDEX FROM isp_payout_settings WHERE Key_name = 'idx_payout_c2b_key'")
+    if cursor.fetchone() is None:
+        cursor.execute("ALTER TABLE isp_payout_settings ADD KEY idx_payout_c2b_key (c2b_secret_key)")
+    # Backfill lookup hashes for secrets minted before the column existed.
+    cursor.execute(
+        "SELECT client_id, c2b_secret_enc FROM isp_payout_settings "
+        "WHERE c2b_secret_enc IS NOT NULL AND c2b_secret_enc <> '' AND c2b_secret_key IS NULL"
+    )
+    for row in cursor.fetchall() or []:
+        opened = gateway_crypto.open_secret(row.get("c2b_secret_enc"))
+        if opened:
+            cursor.execute(
+                "UPDATE isp_payout_settings SET c2b_secret_key = %s WHERE client_id = %s",
+                (_secret_key(opened), row["client_id"]),
+            )
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS isp_c2b_payments (
@@ -45,7 +95,7 @@ def ensure_schema(cursor):
           amount DECIMAL(12,2) NOT NULL,
           mpesa_receipt VARCHAR(40) NULL,
           account_reference VARCHAR(40) NOT NULL DEFAULT '',
-          status ENUM('confirmed', 'unmatched') NOT NULL DEFAULT 'unmatched',
+          status ENUM('confirmed', 'unmatched', 'credit_failed') NOT NULL DEFAULT 'unmatched',
           reason VARCHAR(255) NOT NULL DEFAULT '',
           raw_callback MEDIUMTEXT NULL,
           created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -54,6 +104,14 @@ def ensure_schema(cursor):
         )
         """
     )
+    cursor.execute("SHOW COLUMNS FROM isp_c2b_payments LIKE 'status'")
+    column = cursor.fetchone() or {}
+    if "credit_failed" not in str(column.get("Type") or ""):
+        cursor.execute(
+            "ALTER TABLE isp_c2b_payments MODIFY status "
+            "ENUM('confirmed', 'unmatched', 'credit_failed') NOT NULL DEFAULT 'unmatched'"
+        )
+    _SCHEMA_OK = True
 
 
 def route(path):
@@ -68,26 +126,27 @@ def route(path):
 
 
 def client_for_secret(cursor, supplied):
-    """Resolve an enabled own-Daraja ISP by callback secret — None when
-    unknown, disabled, or pooled (company-gateway clients already credit
-    through the company's C2B, and this endpoint must never become a second,
-    unaccounted crediting path for them)."""
-    if not supplied:
+    """Resolve an armed ISP by callback secret — None when unknown or
+    disabled. Indexed by the secret's lookup hash so an invalid hit costs
+    one probe, then verified constant-time against the decrypted secret."""
+    token = str(supplied or "")
+    if not token:
         return None
+    ensure_schema(cursor)
     cursor.execute(
         """
-        SELECT client_id, c2b_secret_enc, c2b_enabled
+        SELECT client_id, c2b_secret_enc
         FROM isp_payout_settings
-        WHERE c2b_secret_enc IS NOT NULL AND c2b_secret_enc <> ''
-          AND gateway_mode = 'own_daraja'
-        """
+        WHERE c2b_enabled = 1 AND c2b_secret_key = %s
+        """,
+        (_secret_key(token),),
     )
-    for row in cursor.fetchall() or []:
-        if not int(row.get("c2b_enabled") or 0):
-            continue
-        opened = gateway_crypto.open_secret(row.get("c2b_secret_enc"))
-        if opened and hmac.compare_digest(str(supplied), str(opened)):
-            return row["client_id"]
+    row = cursor.fetchone()
+    if not row:
+        return None
+    opened = gateway_crypto.open_secret(row.get("c2b_secret_enc"))
+    if opened and hmac.compare_digest(token, str(opened)):
+        return row["client_id"]
     return None
 
 
@@ -101,26 +160,29 @@ def ensure_secret(cursor, client_id):
     if existing:
         opened = gateway_crypto.open_secret(existing)
         if opened:
+            cursor.execute(
+                "UPDATE isp_payout_settings SET c2b_secret_key = %s "
+                "WHERE client_id = %s AND (c2b_secret_key IS NULL OR c2b_secret_key <> %s)",
+                (_secret_key(opened), client_id, _secret_key(opened)),
+            )
             return opened
     token = secrets.token_urlsafe(24)
     cursor.execute(
         """
-        INSERT INTO isp_payout_settings (client_id, c2b_secret_enc)
-        VALUES (%s, %s)
-        ON DUPLICATE KEY UPDATE c2b_secret_enc = VALUES(c2b_secret_enc)
+        INSERT INTO isp_payout_settings (client_id, c2b_secret_enc, c2b_secret_key)
+        VALUES (%s, %s, %s)
+        ON DUPLICATE KEY UPDATE c2b_secret_enc = VALUES(c2b_secret_enc),
+                                c2b_secret_key = VALUES(c2b_secret_key)
         """,
-        (client_id, gateway_crypto.seal(token)),
+        (client_id, gateway_crypto.seal(token), _secret_key(token)),
     )
     return token
 
 
 def set_enabled(cursor, client_id, enabled):
-    """Toggle optional own-shortcode auto-credit.
-
-    Returns False when enabling is refused: the feature is only for ISPs on
-    their own Daraja — pooled (company_gateway) collections already credit
-    through the company's C2B, and a second secret-gated credit path would
-    renew lines without any money reaching the pool."""
+    """Toggle optional own-shortcode auto-credit. Any gateway mode may arm
+    it — a pooled ISP's own-shortcode collections bypass the pool ledger and
+    are accounted on isp_c2b_payments only."""
     ensure_schema(cursor)
     cursor.execute(
         "INSERT INTO isp_payout_settings (client_id) VALUES (%s) "
@@ -128,52 +190,89 @@ def set_enabled(cursor, client_id, enabled):
         (client_id,),
     )
     if enabled:
-        cursor.execute(
-            "SELECT gateway_mode FROM isp_payout_settings WHERE client_id = %s",
-            (client_id,),
-        )
-        if ((cursor.fetchone() or {}).get("gateway_mode") or "") != "own_daraja":
-            return False
         ensure_secret(cursor, client_id)
     cursor.execute(
         "UPDATE isp_payout_settings SET c2b_enabled = %s WHERE client_id = %s",
         (1 if enabled else 0, client_id),
     )
+    if enabled:
+        sync_stk_url(cursor, client_id)
     return bool(enabled)
 
 
+def stk_endpoint_url(cursor, client_id):
+    """{base}/api/daraja/isp/<secret>/stk — the per-ISP STK result address,
+    empty until the feature is armed and a public base exists."""
+    cursor.execute(
+        "SELECT c2b_enabled, c2b_secret_enc FROM isp_payout_settings WHERE client_id = %s",
+        (client_id,),
+    )
+    row = cursor.fetchone() or {}
+    if not int(row.get("c2b_enabled") or 0):
+        return ""
+    secret = gateway_crypto.open_secret(row.get("c2b_secret_enc")) or ""
+    base = gateway_store.public_base(cursor)
+    return f"{base}/api/daraja/isp/{secret}/stk" if base and secret else ""
+
+
+def sync_stk_url(cursor, client_id):
+    """Point the own-Daraja callback_url at the per-ISP STK endpoint —
+    stk_push reads it for every prompt, so once armed, results come home
+    without waiting for C2B registration. A deliberately different saved
+    URL is left alone; empty or previously-synced values are refreshed."""
+    url = stk_endpoint_url(cursor, client_id)
+    if url:
+        cursor.execute(
+            "UPDATE isp_payment_settings SET callback_url = %s "
+            "WHERE client_id = %s AND scope = 'own' "
+            "AND (callback_url = '' OR callback_url LIKE '%%/api/daraja/isp/%%')",
+            (url, client_id),
+        )
+
+
 def resolve_subscriber(cursor, client_id, bill_reference):
-    """Match BillRefNumber to a PPPoE username owned by this ISP only."""
+    """Match BillRefNumber to a PPPoE username owned by this ISP only.
+
+    Auto-credit requires an exact case-insensitive match — a typo'd or
+    truncated ref that uniquely prefixes somebody else's username must not
+    renew the wrong line; those land in suspense for review instead."""
     ref = str(bill_reference or "").strip()
     if not ref:
         return None
     cursor.execute(
         """
-        SELECT id AS subscriber_id, client_id, pppoe_username, package_id
-        FROM pppoe_subscribers
-        WHERE client_id = %s AND deleted = 0 AND service = 'pppoe'
-          AND LOWER(pppoe_username) = LOWER(%s)
-        LIMIT 2
-        """,
-        (client_id, ref[:64]),
-    )
-    rows = list(cursor.fetchall() or [])
-    if len(rows) == 1:
-        return rows[0]
-    if len(rows) > 1 or len(ref) < 3:
-        return None
-    cursor.execute(
-        """
-        SELECT id AS subscriber_id, client_id, pppoe_username, package_id
-        FROM pppoe_subscribers
-        WHERE client_id = %s AND deleted = 0 AND service = 'pppoe'
-          AND LOWER(pppoe_username) LIKE CONCAT(LOWER(%s), '%%')
+        SELECT s.id AS subscriber_id, s.client_id, s.pppoe_username, s.package_id,
+               sub.price AS sub_price, sub.cycle_days AS sub_cycle_days,
+               pkg.price AS package_price
+        FROM pppoe_subscribers s
+        LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
+        LEFT JOIN isp_packages pkg ON pkg.id = s.package_id
+        WHERE s.client_id = %s AND s.deleted = 0 AND s.service = 'pppoe'
+          AND LOWER(s.pppoe_username) = LOWER(%s)
         LIMIT 2
         """,
         (client_id, ref[:64]),
     )
     rows = list(cursor.fetchall() or [])
     return rows[0] if len(rows) == 1 else None
+
+
+def _subscription_pricing(cursor, matched):
+    """(price, cycle_days) the payment bills against — subscription first,
+    package fallback for never-billed accounts."""
+    price = matched.get("sub_price")
+    cycle = matched.get("sub_cycle_days")
+    if price is not None and Decimal(str(price)) > 0:
+        return Decimal(str(price)), int(cycle or 30)
+    price = matched.get("package_price")
+    if price is not None and Decimal(str(price)) > 0:
+        import pppoe_store
+
+        return (
+            Decimal(str(price)),
+            pppoe_store.package_cycle_days(cursor, matched["client_id"], matched["package_id"]),
+        )
+    return Decimal("0"), 30
 
 
 def diagnose_ref(cursor, client_id, bill_reference):
@@ -202,6 +301,12 @@ def diagnose_ref(cursor, client_id, bill_reference):
             (client_id, ref[:64]),
         )
         prefix = list(cursor.fetchall() or [])
+        if len(prefix) == 1:
+            return {
+                "code": "partial",
+                "message": f"No exact match — did they mean {prefix[0]['pppoe_username']}? "
+                f"Only the exact PPPoE username auto-credits",
+            }
         if len(prefix) > 1:
             names = ", ".join(row["pppoe_username"] for row in prefix[:3])
             return {
@@ -270,19 +375,283 @@ def fulfil_credit(cursor, client_id, subscriber_id, amount, receipt, package_id)
         return False, str(error)[:200]
 
 
+def _notify(cursor, client_id, kind, subject, detail):
+    """Client-scoped feed notice — mirrors the pooled path's alerts so an
+    own-shortcode ISP hears about money that needs attention."""
+    try:
+        import gateway_notify
+
+        gateway_notify.send(
+            cursor,
+            gateway_notify.notice("client", kind, subject, detail, client_id=client_id),
+        )
+    except Exception:
+        pass
+
+
+def _notify_payer(cursor, client_id, msisdn, amount, receipt, bill_ref):
+    """Text the paying phone when money parks — the customer deserves to
+    know the payment could not be applied instead of discovering it when
+    their line stays off. Sent through the ISP's own SMS channel."""
+    phone = str(msisdn or "").strip()
+    if not phone:
+        return
+    try:
+        import pppoe_notify
+
+        pppoe_notify.send_client_sms(
+            cursor,
+            client_id,
+            phone,
+            f"We received KES {amount} (receipt {receipt}) on our Paybill but the "
+            f"account number “{bill_ref or '—'}” matches no subscriber, so it could "
+            f"not be applied yet. Please contact us to have it credited.",
+            subject="Unmatched payment",
+        )
+    except Exception as error:
+        print(f"event=isp-c2b-payer-sms error={type(error).__name__}", flush=True)
+
+
+def validation_verdict(cursor, client_id, payload):
+    """Strict-mode validation answer: True only when the payment lands on
+    this ISP's shortcode and the account reference resolves to exactly one
+    of its PPPoE subscribers."""
+    body = payload or {}
+    business = str(body.get("BusinessShortCode") or "").strip()
+    expected = _own_shortcode(cursor, client_id)
+    if expected and business != expected:
+        return False
+    ref = body.get("BillRefNumber") or body.get("BillRef")
+    return resolve_subscriber(cursor, client_id, ref) is not None
+
+
+def rotate_secret(cursor, client_id):
+    """Replace the callback secret — every URL minted with the old one dies
+    immediately, so Daraja must be re-registered before new confirmations
+    land. The registration flag is cleared so health shows the gap."""
+    ensure_schema(cursor)
+    token = secrets.token_urlsafe(24)
+    cursor.execute(
+        """
+        UPDATE isp_payout_settings
+        SET c2b_secret_enc = %s, c2b_secret_key = %s,
+            c2b_register_ok = 0,
+            c2b_register_detail = 'Callback secret rotated — re-register the C2B URLs.'
+        WHERE client_id = %s
+        """,
+        (gateway_crypto.seal(token), _secret_key(token), client_id),
+    )
+    if not cursor.rowcount:
+        return ""
+    # The synced STK callback URL embeds the old secret — re-point it.
+    sync_stk_url(cursor, client_id)
+    return token
+
+
+def retry_credit(cursor, client_id, payment_id):
+    """Re-run the renew for a credit_failed row — the ISP fixes the blocker
+    (missing package, suspension) then replays the credit from the payments
+    table. Money was already collected; only the service credit retries."""
+    ensure_schema(cursor)
+    cursor.execute(
+        """
+        SELECT id, subscriber_id, amount, mpesa_receipt, status
+        FROM isp_c2b_payments WHERE id = %s AND client_id = %s FOR UPDATE
+        """,
+        (str(payment_id or "")[:36], client_id),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None, "That payment could not be found."
+    if row["status"] != "credit_failed":
+        return None, "Only payments that failed to credit can be retried."
+    if not row.get("subscriber_id"):
+        return None, "No subscriber is attached to this payment."
+    cursor.execute(
+        "SELECT package_id FROM pppoe_subscribers WHERE id = %s",
+        (row["subscriber_id"],),
+    )
+    package_id = (cursor.fetchone() or {}).get("package_id")
+    ok, err = fulfil_credit(
+        cursor, client_id, row["subscriber_id"], row["amount"], row["mpesa_receipt"], package_id
+    )
+    if not ok:
+        return None, err or "The credit is still failing — check the subscriber's package."
+    cursor.execute(
+        "UPDATE isp_c2b_payments SET status = 'confirmed', reason = %s WHERE id = %s",
+        ("Credited after retry", row["id"]),
+    )
+    return {"id": row["id"], "status": "confirmed"}, ""
+
+
+def _retry_unmatched_row(connect, row):
+    """One parked payment gets another look — the ref may resolve now that
+    the subscriber exists (registered after paying)."""
+    with connect() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, status FROM isp_c2b_payments WHERE id = %s FOR UPDATE",
+                (row["id"],),
+            )
+            current = cursor.fetchone()
+            if not current or current["status"] != "unmatched":
+                db.commit()
+                return
+            matched = resolve_subscriber(cursor, row["client_id"], row.get("account_reference"))
+            if not matched:
+                db.commit()
+                return
+            price, cycle = _subscription_pricing(cursor, matched)
+            if price > 0:
+                days = pppoe_service.whole_days_purchased(row.get("amount"), price, cycle)
+                if days < 1 or days > cycle * pppoe_service.MAX_AUTO_CREDIT_CYCLES:
+                    db.commit()
+                    return  # still held — the parked reason stays accurate
+            ok, err = fulfil_credit(
+                cursor, row["client_id"], matched["subscriber_id"],
+                row.get("amount"), row.get("mpesa_receipt"), matched.get("package_id"),
+            )
+            if ok:
+                cursor.execute(
+                    "UPDATE isp_c2b_payments SET status = 'confirmed', subscriber_id = %s, "
+                    "reason = %s WHERE id = %s",
+                    (matched["subscriber_id"], "Auto-matched after retry", row["id"]),
+                )
+                _notify(
+                    cursor,
+                    row["client_id"],
+                    "paymentsReceived",
+                    "Parked payment applied",
+                    f"Receipt {row.get('mpesa_receipt')} KES {row.get('amount')} ref "
+                    f"{row.get('account_reference') or '—'} matched "
+                    f"{matched['pppoe_username']} and credited",
+                )
+            else:
+                cursor.execute(
+                    "UPDATE isp_c2b_payments SET status = 'credit_failed', "
+                    "subscriber_id = %s, reason = %s WHERE id = %s",
+                    (matched["subscriber_id"], f"Matched but renew failed: {err}"[:255], row["id"]),
+                )
+                _notify(
+                    cursor,
+                    row["client_id"],
+                    "paymentsFailed",
+                    "Manual payment needs service credit",
+                    f"Receipt {row.get('mpesa_receipt')} KES {row.get('amount')} ref "
+                    f"{row.get('account_reference') or '—'} matched "
+                    f"{matched['pppoe_username']} but renew failed",
+                )
+            db.commit()
+            print(
+                f"event=isp-c2b-retry client={row['client_id'][:8]} "
+                f"receipt={str(row.get('mpesa_receipt'))[-6:]} "
+                f"credit={'ok' if ok else 'failed'}",
+                flush=True,
+            )
+
+
+def retry_unmatched(connect, limit=100):
+    """Re-examine parked unmatched rows — a ref that resolved to nobody at
+    delivery may match a subscriber registered since. Attribution stays
+    where it was; only never-matched refs (no subscriber attached) retry."""
+    with connect() as db:
+        with db.cursor() as cursor:
+            ensure_schema(cursor)
+            cursor.execute(
+                """
+                SELECT id, client_id, msisdn, amount, mpesa_receipt, account_reference
+                FROM isp_c2b_payments
+                WHERE status = 'unmatched' AND subscriber_id IS NULL
+                  AND account_reference <> ''
+                  AND created_at > DATE_SUB(NOW(), INTERVAL 30 DAY)
+                ORDER BY created_at
+                LIMIT %s
+                """,
+                (int(limit),),
+            )
+            rows = list(cursor.fetchall() or [])
+    for row in rows:
+        try:
+            _retry_unmatched_row(connect, row)
+        except Exception as error:
+            print(
+                f"event=isp-c2b-retry payment={str(row.get('id'))[:8]} "
+                f"error={type(error).__name__}",
+                flush=True,
+            )
+
+
+def _own_shortcode(cursor, client_id):
+    cursor.execute(
+        "SELECT short_code FROM isp_payment_settings WHERE client_id = %s AND scope = 'own'",
+        (client_id,),
+    )
+    return str((cursor.fetchone() or {}).get("short_code") or "").strip()
+
+
+def _receipt_conflict(cursor, receipt, amount, bill_ref):
+    """True when this receipt was already stored with different facts — a
+    forged or replayed confirmation must never silently swallow the real
+    one (the unique key dedupes; this detects the mismatch)."""
+    cursor.execute(
+        "SELECT amount, account_reference FROM isp_c2b_payments WHERE mpesa_receipt = %s",
+        (str(receipt or "")[:40],),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+    same_amount = Decimal(str(row.get("amount") or "0")) == Decimal(str(amount or "0"))
+    same_ref = str(row.get("account_reference") or "") == str(bill_ref or "")
+    return not (same_amount and same_ref)
+
+
 def process_confirmation(connect, client_id, payload):
     body = payload or {}
     receipt = body.get("TransID")
     amount = body.get("TransAmount")
     msisdn = body.get("MSISDN")
     bill_ref = body.get("BillRefNumber") or body.get("BillRef")
+    business = str(body.get("BusinessShortCode") or "").strip()
     raw = json.dumps(payload)
     if not receipt:
         return
     with connect() as db:
         with db.cursor() as cursor:
             ensure_schema(cursor)
+            expected_short = _own_shortcode(cursor, client_id)
             matched = resolve_subscriber(cursor, client_id, bill_ref) if _amount_ok(amount) else None
+            attributed = matched["subscriber_id"] if matched else None
+            reason = None
+            if expected_short and business and business != expected_short:
+                reason = f"Paid to shortcode {business} — this account credits {expected_short}"
+                matched = None
+            elif not _amount_ok(amount):
+                reason = "Invalid or zero payment amount"
+            elif matched:
+                # Auto-credit never grants a part-day: an amount below one
+                # day's cost parks in suspense instead of ceiling-rounding
+                # KES 1 into a full day of service. It is capped too — a
+                # misplaced decimal must not credit years unattended.
+                price, cycle = _subscription_pricing(cursor, matched)
+                if price > 0:
+                    days = pppoe_service.whole_days_purchased(amount, price, cycle)
+                    if days < 1:
+                        daily = (price / Decimal(cycle)).quantize(Decimal("0.01"))
+                        reason = (
+                            f"Below minimum — KES {amount} does not buy a full day "
+                            f"on {matched['pppoe_username']}'s package (about KES {daily}/day)"
+                        )
+                        matched = None
+                    elif days > cycle * pppoe_service.MAX_AUTO_CREDIT_CYCLES:
+                        reason = (
+                            f"Above auto-credit limit — KES {amount} buys {days} days "
+                            f"(over {pppoe_service.MAX_AUTO_CREDIT_CYCLES} cycles) on "
+                            f"{matched['pppoe_username']}'s package; credit manually"
+                        )
+                        matched = None
+            if matched is None and reason is None:
+                reason = diagnose_ref(cursor, client_id, bill_ref)["message"]
+
             if matched:
                 payment_id = record_payment(
                     cursor,
@@ -297,8 +666,17 @@ def process_confirmation(connect, client_id, payload):
                     matched["subscriber_id"],
                 )
                 if not payment_id:
+                    if _receipt_conflict(cursor, receipt, amount, bill_ref):
+                        _notify(
+                            cursor,
+                            client_id,
+                            "paymentsFailed",
+                            "Conflicting M-Pesa receipt",
+                            f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
+                            f"was already recorded with different details — review needed",
+                        )
                     db.commit()
-                    return
+                    return  # duplicate receipt — already handled
                 ok, err = fulfil_credit(
                     cursor,
                     client_id,
@@ -309,8 +687,16 @@ def process_confirmation(connect, client_id, payload):
                 )
                 if not ok:
                     cursor.execute(
-                        "UPDATE isp_c2b_payments SET reason = %s WHERE id = %s",
+                        "UPDATE isp_c2b_payments SET status = 'credit_failed', reason = %s WHERE id = %s",
                         (f"Matched but renew failed: {err}"[:255], payment_id),
+                    )
+                    _notify(
+                        cursor,
+                        client_id,
+                        "paymentsFailed",
+                        "Manual payment needs service credit",
+                        f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
+                        f"matched {matched['pppoe_username']} but renew failed",
                     )
                 db.commit()
                 print(
@@ -319,11 +705,6 @@ def process_confirmation(connect, client_id, payload):
                     flush=True,
                 )
                 return
-            diagnosis = diagnose_ref(cursor, client_id, bill_ref)
-            if not _amount_ok(amount):
-                reason = "Invalid or zero payment amount"
-            else:
-                reason = diagnosis["message"]
             payment_id = record_payment(
                 cursor,
                 client_id,
@@ -334,7 +715,26 @@ def process_confirmation(connect, client_id, payload):
                 raw,
                 "unmatched",
                 reason,
+                attributed,
             )
+            if payment_id:
+                _notify(
+                    cursor,
+                    client_id,
+                    "unmatched_payment",
+                    "Unmatched M-Pesa payment received",
+                    f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} — {reason}",
+                )
+                _notify_payer(cursor, client_id, msisdn, amount, receipt, bill_ref)
+            elif _receipt_conflict(cursor, receipt, amount, bill_ref):
+                _notify(
+                    cursor,
+                    client_id,
+                    "paymentsFailed",
+                    "Conflicting M-Pesa receipt",
+                    f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
+                    f"was already recorded with different details — review needed",
+                )
             db.commit()
             if payment_id:
                 print(
@@ -344,23 +744,76 @@ def process_confirmation(connect, client_id, payload):
                 )
 
 
-def enqueue(connect, client_id, endpoint, payload):
-    if endpoint != "c2b/confirmation":
+def process_stk(connect, client_id, payload):
+    """Own-Daraja STK result for this ISP's pushes.
+
+    Scoped by checkout ownership — the shared secret gates the endpoint but
+    a payload may still only touch this client's requests. The callback is
+    never proof of payment: it stores the receipt and revives premature
+    failures, and the stkpushquery poll still decides crediting."""
+    import pppoe_store
+
+    checkout_id, _code, _desc, _receipt, _phone = pppoe_store.parse_daraja_callback(payload)
+    if not checkout_id:
+        return
+    with connect() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT client_id FROM pppoe_stk_requests WHERE checkout_id = %s
+                UNION SELECT client_id FROM hotspot_purchases WHERE checkout_id = %s
+                """,
+                (checkout_id, checkout_id),
+            )
+            owners = {row["client_id"] for row in cursor.fetchall() or []}
+            if client_id not in owners:
+                db.commit()
+                return  # not this ISP's push — stray or forged payload
+            result = pppoe_store.record_daraja_callback(cursor, payload)
+            db.commit()
+            print(
+                f"event=isp-stk client={client_id[:8]} "
+                f"checkout={str(checkout_id)[-6:]} code={result.get('resultCode')}",
+                flush=True,
+            )
+
+
+def enqueue(connect, client_id, endpoint, payload, event_id=None):
+    if endpoint not in ("c2b/confirmation", "stk"):
         return
     thread = threading.Thread(
         target=_guarded,
-        args=(connect, client_id, payload),
+        args=(connect, client_id, endpoint, payload, event_id),
         daemon=True,
         name="isp-c2b-callback",
     )
     thread.start()
 
 
-def _guarded(connect, client_id, payload):
+def _guarded(connect, client_id, endpoint, payload, event_id):
     try:
-        process_confirmation(connect, client_id, payload)
+        if endpoint == "stk":
+            process_stk(connect, client_id, payload)
+        else:
+            process_confirmation(connect, client_id, payload)
+        _mark_event(connect, event_id, "processed")
     except Exception as error:
         print(f"event=isp-c2b error={type(error).__name__}", flush=True)
+        _mark_event(connect, event_id, "failed")
+
+
+def _mark_event(connect, event_id, status):
+    """Close out the gateway_callback_events row logged at request time —
+    same audit trail the company path keeps."""
+    if not event_id:
+        return
+    try:
+        with connect() as db:
+            with db.cursor() as cursor:
+                gateway_store.mark_event_processed(cursor, event_id, status)
+                db.commit()
+    except Exception:
+        pass
 
 
 def mark_registered(cursor, client_id, ok, detail=""):
@@ -438,16 +891,24 @@ def health(cursor, client_id, payment_row=None, reveal_secret=False):
     validation = (
         f"{base}/api/daraja/isp/{shown_secret}/c2b/validation" if base and secret else ""
     )
+    stk = (
+        f"{base}/api/daraja/isp/{shown_secret}/stk" if base and secret else ""
+    )
     mode = settings.get("gateway_mode") or "none"
     checks = [
         {
-            "key": "ownDaraja",
-            "label": "Using your own Daraja / Paybill",
-            "ok": mode == "own_daraja",
+            "key": "credentials",
+            "label": "Own Paybill credentials saved",
+            "ok": bool(short_code),
             "detail": (
-                "Manual Paybill recognition on your shortcode needs own Daraja mode"
-                if mode != "own_daraja"
-                else f"Shortcode {short_code or '—'}"
+                f"Shortcode {short_code}"
+                if short_code
+                else "Save your Paybill credentials under My Daraja API"
+            )
+            + (
+                " — pooled collections still credit through the company shortcode"
+                if short_code and mode == "company_gateway"
+                else ""
             ),
         },
         {
@@ -504,6 +965,7 @@ def health(cursor, client_id, payment_row=None, reveal_secret=False):
         "checks": checks,
         "confirmationUrl": confirmation if enabled else "",
         "validationUrl": validation if enabled else "",
+        "stkUrl": stk if enabled else "",
         "registration": {
             "registeredAt": settings.get("c2b_registered_at"),
             "ok": bool(int(settings.get("c2b_register_ok") or 0)),
@@ -574,7 +1036,7 @@ def register(cursor, client_id, payment_row, open_secret_fn):
         result = client.c2b_register(
             health_body["confirmationUrl"],
             health_body["validationUrl"],
-            response_type="Completed",
+            response_type="Cancelled" if strict_validation() else "Completed",
         )
     except Exception as error:
         detail = _explain_register_error(error, environment)
@@ -597,13 +1059,18 @@ def register(cursor, client_id, payment_row, open_secret_fn):
         or "C2B URLs registered"
     )
     mark_registered(cursor, client_id, True, str(detail)[:255])
-    # Keep the saved confirmation/validation fields in sync with generated URLs.
+    # Keep the saved confirmation/validation/STK fields in sync with the
+    # generated URLs — stk_push reads callback_url for every own-Daraja
+    # prompt, so the per-ISP endpoint replaces any manually pasted one.
+    stk_url = (
+        health_body["confirmationUrl"].rsplit("/c2b/confirmation", 1)[0] + "/stk"
+    )
     cursor.execute(
         """
         UPDATE isp_payment_settings
-        SET confirmation_url = %s, validation_url = %s
+        SET confirmation_url = %s, validation_url = %s, callback_url = %s
         WHERE client_id = %s AND scope = 'own'
         """,
-        (health_body["confirmationUrl"], health_body["validationUrl"], client_id),
+        (health_body["confirmationUrl"], health_body["validationUrl"], stk_url, client_id),
     )
     return {"c2b": health(cursor, client_id, payment_row, reveal_secret=True), "result": result}, None

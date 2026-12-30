@@ -41,6 +41,7 @@ type PaymentRow = {
   amount: string;
   mpesa_receipt: string | null;
   status: string;
+  credit_status: string;
   custody: string;
   confirmed_at: string | null;
   created_at: string;
@@ -360,6 +361,22 @@ export function CompanyGatewayPage() {
       .catch((cause: unknown) => setMessage(cause instanceof Error ? cause.message : "Export failed."));
   }
 
+  function retryCredit(paymentId: string) {
+    setMessage("");
+    apiRequest("/api/employee/company/gateway/payments/retry-credit", {
+      method: "POST",
+      body: JSON.stringify({ paymentId }),
+    })
+      .then(() => {
+        setMessage("Service credit retried — the line has been renewed.");
+        apiRequest<{ payments: PaymentRow[] }>("/api/employee/company/gateway/payments")
+          .then((b) => setPayments(b.payments))
+          .catch(() => undefined);
+      })
+      .catch((cause: unknown) =>
+        setMessage(cause instanceof Error ? cause.message : "The credit is still failing."))
+  }
+
   function payoutAction(payoutId: string, action: "check" | "mark-failed") {
     setPayoutBusy(payoutId);
     setMessage("");
@@ -551,7 +568,22 @@ export function CompanyGatewayPage() {
                 <td className="px-5 py-3 tabular">{row.msisdn || "—"}</td>
                 <td className="px-5 py-3 font-mono text-xs">{row.mpesa_receipt || "—"}</td>
                 <td className="px-5 py-3 text-right font-semibold tabular">{money(row.amount)}</td>
-                <td className="px-5 py-3">{row.status}</td>
+                <td className="px-5 py-3">
+                  {row.status}
+                  {row.credit_status === "failed" ? (
+                    <div className="mt-0.5 text-[11px]">
+                      <span className="text-destructive">credit failed</span>
+                      {" · "}
+                      <button
+                        type="button"
+                        className="font-medium text-primary underline-offset-2 hover:underline"
+                        onClick={() => retryCredit(row.id)}
+                      >
+                        retry
+                      </button>
+                    </div>
+                  ) : null}
+                </td>
                 <td className="px-5 py-3">
                   <StatusBadge tone={custodyTone[row.custody] ?? "neutral"}>{row.custody}</StatusBadge>
                   {row.transfers_total ? (

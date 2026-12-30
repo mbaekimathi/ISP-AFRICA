@@ -205,6 +205,15 @@ def ensure_schema(cursor):
             "ALTER TABLE gateway_payments ADD COLUMN last_verified_at DATETIME NULL"
         )
 
+    # Tracks whether the matched subscriber's service credit landed — the
+    # payment itself is confirmed once the money is collected; a failed
+    # renew is a separate, retryable fact.
+    cursor.execute("SHOW COLUMNS FROM gateway_payments LIKE 'credit_status'")
+    if cursor.fetchone() is None:
+        cursor.execute(
+            "ALTER TABLE gateway_payments ADD COLUMN credit_status VARCHAR(16) NOT NULL DEFAULT ''"
+        )
+
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS settlement_batches (
@@ -782,45 +791,26 @@ def resolve_c2b_subscriber(cursor, bill_reference):
     """Map a Paybill account number to exactly one pooled PPPoE subscriber.
 
     Portal instructions tell customers to enter their pppoe_username as the
-    account reference. Exact case-insensitive match wins; when Safaricom
-    truncates the ref we accept a unique username prefix among company_gateway
-    clients. Ambiguous or missing refs return None so the payment stays in
-    suspense instead of crediting the wrong line."""
+    account reference. Only an exact case-insensitive match auto-credits —
+    a typo'd or truncated ref that uniquely prefixes somebody else's
+    username must never renew the wrong line, so those stay in suspense
+    (diagnose_c2b_ref surfaces the closest candidate for review)."""
     ref = str(bill_reference or "").strip()
     if not ref:
         return None
     cursor.execute(
         """
-        SELECT s.id AS subscriber_id, s.client_id, s.pppoe_username, s.package_id
+        SELECT s.id AS subscriber_id, s.client_id, s.pppoe_username, s.package_id,
+               sub.price AS sub_price, sub.cycle_days AS sub_cycle_days,
+               pkg.price AS package_price
         FROM pppoe_subscribers s
         INNER JOIN isp_payout_settings p ON p.client_id = s.client_id
+        LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
+        LEFT JOIN isp_packages pkg ON pkg.id = s.package_id
         WHERE s.deleted = 0
           AND s.service = 'pppoe'
           AND p.gateway_mode = 'company_gateway'
           AND LOWER(s.pppoe_username) = LOWER(%s)
-        LIMIT 2
-        """,
-        (ref[:64],),
-    )
-    rows = list(cursor.fetchall() or [])
-    if len(rows) == 1:
-        return rows[0]
-    if len(rows) > 1:
-        return None
-    # Prefix fallback for truncated BillRefNumber values (Daraja often caps
-    # account references). Require a single candidate so "jo" never picks
-    # between john and joyce.
-    if len(ref) < 3:
-        return None
-    cursor.execute(
-        """
-        SELECT s.id AS subscriber_id, s.client_id, s.pppoe_username, s.package_id
-        FROM pppoe_subscribers s
-        INNER JOIN isp_payout_settings p ON p.client_id = s.client_id
-        WHERE s.deleted = 0
-          AND s.service = 'pppoe'
-          AND p.gateway_mode = 'company_gateway'
-          AND LOWER(s.pppoe_username) LIKE CONCAT(LOWER(%s), '%%')
         LIMIT 2
         """,
         (ref[:64],),
@@ -887,20 +877,25 @@ def record_c2b_matched(cursor, receipt, amount, msisdn, bill_reference, raw,
     return payment_id
 
 
-def record_c2b_unmatched(cursor, receipt, amount, msisdn, bill_reference, raw):
-    """A C2B confirmation we cannot attribute — suspense queue for the
-    director's operations panel. Duplicate receipts dedupe on the unique key."""
+def record_c2b_unmatched(cursor, receipt, amount, msisdn, bill_reference, raw,
+                         client_id=None, subscriber_id=None, reason=""):
+    """A C2B confirmation we cannot auto-credit — suspense queue for the
+    director's operations panel. Attribution fields are optional: a payment
+    matched to a line but refused (below minimum, wrong shortcode) is still
+    held for review. Duplicate receipts dedupe on the unique key."""
     payment_id = str(uuid.uuid4())
     try:
         cursor.execute(
             """
             INSERT INTO gateway_payments
-              (id, client_id, source, channel, msisdn, amount, mpesa_receipt,
-               account_reference, status, raw_callback)
-            VALUES (%s, NULL, 'manual', 'c2b', %s, %s, %s, %s, 'unmatched', %s)
+              (id, client_id, source, subscriber_id, channel, msisdn, amount,
+               mpesa_receipt, account_reference, status, raw_callback)
+            VALUES (%s, %s, 'manual', %s, 'c2b', %s, %s, %s, %s, 'unmatched', %s)
             """,
             (
                 payment_id,
+                client_id,
+                subscriber_id,
                 str(msisdn or "")[:20],
                 amount,
                 str(receipt or "")[:40],
@@ -910,9 +905,76 @@ def record_c2b_unmatched(cursor, receipt, amount, msisdn, bill_reference, raw):
         )
     except pymysql.MySQLError:
         return None
-    audit(cursor, None, "system", "gateway", "payment.unmatched",
-          new={"paymentId": payment_id, "reason": "unattributed-c2b"})
+    audit(cursor, client_id, "system", "gateway", "payment.unmatched",
+          new={"paymentId": payment_id, "reason": reason or "unattributed-c2b"})
     return payment_id
+
+
+def credit_unmatched_c2b(cursor, payment_id, client_id, subscriber_id):
+    """Promote a parked unmatched row to a confirmed collection — the sweep
+    resolved its ref to a subscriber that exists now. Same ledger write as
+    record_c2b_matched, minus the insert."""
+    cursor.execute(
+        "SELECT amount FROM gateway_payments WHERE id = %s",
+        (str(payment_id)[:36],),
+    )
+    money = Decimal(str((cursor.fetchone() or {}).get("amount") or "0"))
+    cursor.execute(
+        "INSERT INTO isp_payout_settings (client_id) VALUES (%s) "
+        "ON DUPLICATE KEY UPDATE client_id = client_id",
+        (client_id,),
+    )
+    cursor.execute(
+        "SELECT client_id FROM isp_payout_settings WHERE client_id = %s FOR UPDATE",
+        (client_id,),
+    )
+    cursor.execute(
+        """
+        UPDATE gateway_payments
+        SET status = 'confirmed', client_id = %s, subscriber_id = %s,
+            confirmed_at = NOW()
+        WHERE id = %s AND status = 'unmatched'
+        """,
+        (client_id, subscriber_id, str(payment_id)[:36]),
+    )
+    if not cursor.rowcount:
+        return False
+    balance = _last_balance(cursor, client_id) + money
+    cursor.execute(
+        """
+        INSERT INTO gateway_ledger_entries
+          (id, client_id, payment_id, type, amount, balance_after)
+        VALUES (%s, %s, %s, 'collection', %s, %s)
+        """,
+        (str(uuid.uuid4()), client_id, payment_id, money, balance),
+    )
+    audit(
+        cursor, client_id, "system", "gateway", "payment.confirmed",
+        new={
+            "paymentId": payment_id,
+            "subscriberId": subscriber_id,
+            "reason": "c2b-suspense-retry",
+        },
+    )
+    return True
+
+
+def unmatched_c2b_retry_rows(cursor, limit=50, lookback_days=30):
+    """Parked c2b payments whose refs deserve another look — a subscriber
+    may have registered since the payment landed."""
+    cursor.execute(
+        """
+        SELECT id, client_id, msisdn, amount, mpesa_receipt, account_reference
+        FROM gateway_payments
+        WHERE channel = 'c2b' AND status = 'unmatched'
+          AND account_reference <> ''
+          AND created_at > DATE_SUB(NOW(), INTERVAL %s DAY)
+        ORDER BY created_at
+        LIMIT %s
+        """,
+        (int(lookback_days), int(limit)),
+    )
+    return list(cursor.fetchall() or [])
 
 
 def stale_initiated_payments(cursor, older_than_minutes=3, younger_than_hours=24):
@@ -1380,7 +1442,8 @@ def custody_rows(cursor, client_id=None, status=None, limit=200, offset=0, mask=
     reconcile who paid."""
     sql = f"""
         SELECT p.id, p.client_id, p.source, p.channel, p.msisdn, p.amount,
-               p.mpesa_receipt, p.checkout_id, p.status, p.confirmed_at, p.created_at,
+               p.mpesa_receipt, p.checkout_id, p.status, p.credit_status,
+               p.confirmed_at, p.created_at,
                be.batch_id,
                (SELECT COUNT(*) FROM gateway_payouts po WHERE po.batch_id = be.batch_id) AS transfers_total,
                (SELECT COUNT(*) FROM gateway_payouts po WHERE po.batch_id = be.batch_id
@@ -1637,6 +1700,12 @@ def diagnose_c2b_ref(cursor, bill_reference):
             (ref[:64],),
         )
         prefix = list(cursor.fetchall() or [])
+        if len(prefix) == 1:
+            return {
+                "code": "partial",
+                "message": f"No exact match — did they mean {prefix[0]['pppoe_username']}? "
+                f"Only the exact PPPoE username auto-credits",
+            }
         if len(prefix) > 1:
             names = ", ".join(row["pppoe_username"] for row in prefix[:3])
             return {

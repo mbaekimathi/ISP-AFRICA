@@ -30,6 +30,7 @@ const sectionLinks = [
 const mikrotikLinks = [
   { label: "Onboard Mikrotik", to: "/mikrotiks/onboard" },
   { label: "Import Clients", to: "/mikrotiks/import-clients" },
+  { label: "Packages", to: "/account/settings/isp-package" },
 ];
 
 const settingsLinks = [
@@ -37,6 +38,7 @@ const settingsLinks = [
   { label: "Packages", to: "/account/settings/isp-package" },
   { label: "Payments", to: "/account/settings/isp-payments" },
   { label: "Communications", to: "/account/settings/isp-communications" },
+  { label: "Notifications", to: "/account/settings/isp-notifications" },
   { label: "Remote access", to: "/account/settings/remote-access" },
 ];
 
@@ -61,7 +63,7 @@ const communicationsLinks = [
   { label: "SMS", to: "/account/settings/isp-communications/sms" },
   { label: "WhatsApp", to: "/account/settings/isp-communications/whatsapp" },
   { label: "Email", to: "/account/settings/isp-communications/email" },
-  { label: "Notifications", to: "/account/settings/isp-notifications/settings" },
+  { label: "Notifications", to: "/account/settings/isp-notifications" },
 ];
 
 const hrLinks = [
@@ -188,6 +190,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "PPPoE-usage", to: "/clients/usage" },
       { label: "Hotspot-clients", to: "/clients/hotspot" },
       { label: "Import Clients", to: "/mikrotiks/import-clients" },
+      { label: "Packages", to: "/account/settings/isp-package" },
     ];
   }
   if (pathname === "/clients/hotspot" || pathname === "/clients/hotspot/payments" || pathname === "/clients/hotspot/usage") {
@@ -196,6 +199,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "Hotspot-payment", to: "/clients/hotspot/payments" },
       { label: "Hotspot-usage", to: "/clients/hotspot/usage" },
       { label: "PPPoE-clients", to: "/clients" },
+      { label: "Packages", to: "/account/settings/isp-package" },
     ];
   }
   if (pathname === "/tickets/report" || pathname.endsWith("/tickets/report")) {
@@ -217,27 +221,19 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
     return staffPerformanceLinks;
   }
   if (pathname === "/accounts/expenses" || pathname.endsWith("/accounts/expenses")) {
-    return [
-      { label: "Register expense", to: "/accounts/expenses?expense=1" },
-      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
-      { label: "Accounts", to: "/accounts" },
-      { label: "Stock", to: "/stock" },
-      { label: "Billings", to: "/billings" },
-    ];
+    return [{ label: "Register expense", to: "/accounts/expenses?expense=1" }];
   }
   if (pathname === "/accounts" || pathname.endsWith("/accounts")) {
     return [
       { label: "Billings", to: "/billings" },
       { label: "Stock", to: "/stock" },
       { label: "Expenses", to: "/accounts/expenses" },
-      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
     ];
   }
   if (pathname === "/stock" || pathname === "/stock/movement") {
     return [
       { label: "Register stock", to: "/stock?register=1" },
-      { label: "Buy stock", to: "/accounts/expenses?stock=1" },
-      { label: "Accounts", to: "/accounts" },
+      { label: "Buy stock", to: "/stock?buy=1" },
     ];
   }
   if (pathname === "/billings" || pathname.endsWith("/billings") || pathname.startsWith("/billings/")) {
@@ -338,23 +334,16 @@ export function ClientLayout() {
                 : page.startsWith("/clients")
                   ? customerClientLinks
                   : page === "/accounts/expenses"
-                    ? [
-                        { label: "Register expense", to: "/accounts/expenses?expense=1" },
-                        { label: "Buy stock", to: "/accounts/expenses?stock=1" },
-                        { label: "Accounts", to: "/accounts" },
-                        { label: "Stock", to: "/stock" },
-                      ]
+                    ? [{ label: "Register expense", to: "/accounts/expenses?expense=1" }]
                     : page === "/accounts"
                       ? [
                           { label: "Stock", to: "/stock" },
                           { label: "Expenses", to: "/accounts/expenses" },
-                          { label: "Buy stock", to: "/accounts/expenses?stock=1" },
                         ]
                       : page === "/stock" || page === "/stock/movement"
                         ? [
                             { label: "Register stock", to: "/stock?register=1" },
-                            { label: "Buy stock", to: "/accounts/expenses?stock=1" },
-                            { label: "Accounts", to: "/accounts" },
+                            { label: "Buy stock", to: "/stock?buy=1" },
                           ]
                         : []
           ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))

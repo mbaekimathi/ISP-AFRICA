@@ -1458,6 +1458,120 @@ def log_communication_dispatch(cursor, client_id, channel, source, recipient, su
         pass
 
 
+def deliver_client_message(cursor, client_id, channel, service, subject, message, ids):
+    """Resolve the selected PPPoE/hotspot recipients and deliver one composed
+    message to each — shared by immediate sends and the scheduled-message
+    sweep, so both fill placeholders and log dispatches identically."""
+    marks = ", ".join(["%s"] * len(ids))
+    targets = []
+    if service == "pppoe":
+        cursor.execute(
+            f"""
+            SELECT id, first_name, last_name, phone, email
+            FROM pppoe_subscribers
+            WHERE client_id = %s AND id IN ({marks})
+              AND COALESCE(service, 'pppoe') = 'pppoe'
+            """,
+            [client_id, *ids],
+        )
+        for row in cursor.fetchall():
+            targets.append(
+                {
+                    "id": row["id"],
+                    "name": f"{row['first_name']} {row['last_name']}".strip(),
+                    "phone": row["phone"],
+                    "email": row["email"],
+                }
+            )
+    else:
+        cursor.execute(
+            f"""
+            SELECT h.id, h.phone, h.device_id
+            FROM hotspot_purchases h
+            WHERE h.client_id = %s AND h.id IN ({marks})
+              AND COALESCE(h.deleted, 0) = 0
+              AND h.phone IS NOT NULL
+              AND h.phone <> ''
+            """,
+            [client_id, *ids],
+        )
+        phones_seen = set()
+        for row in cursor.fetchall():
+            key = f"{row['device_id']}|{row['phone']}"
+            if key in phones_seen:
+                continue
+            phones_seen.add(key)
+            targets.append(
+                {
+                    "id": row["id"],
+                    "name": f"Hotspot {row['phone']}",
+                    "phone": row["phone"],
+                }
+            )
+    if not targets:
+        raise ApiError(400, "None of the selected clients could be found.")
+    mode, channel_row = load_active_channel(cursor, client_id, channel)
+    labels = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "email"}
+    if not channel_row:
+        raise ApiError(400, f"Set up a {labels[channel]} gateway under Communications before sending.")
+    details = communication_details(channel_row.get("details"))
+    if details.get("enabled") is False:
+        raise ApiError(400, f"Turn on the {labels[channel]} channel before sending.")
+    import pppoe_notify
+
+    def deliver(row):
+        recipient = row["email"] if channel == "email" else row["phone"]
+        text = message
+        if service == "pppoe":
+            billing_row = pppoe_notify._subscriber_billing_row(cursor, row["id"])
+            if billing_row:
+                text = fill_notification_message(
+                    message, pppoe_notify.subscriber_message_values(cursor, billing_row)
+                ).strip() or message
+        else:
+            text = fill_notification_message(message, {"name": row["name"], "phone": row["phone"]}).strip() or message
+        if channel == "sms":
+            outcome = send_sms(channel_row, recipient, text)
+        elif channel == "whatsapp":
+            outcome = send_whatsapp(channel_row, recipient, text)
+        else:
+            outcome = send_email(channel_row, recipient, subject, text)
+        return recipient, text, outcome
+
+    results = []
+    sent = 0
+    failed = 0
+    for row in targets:
+        recipient, text, outcome = deliver(row)
+        log_communication_dispatch(
+            cursor, client_id, channel, mode, recipient or row["phone"] or "-",
+            f"Client message · {row['name']}", text, outcome,
+        )
+        ok = bool(outcome.get("ok"))
+        if ok:
+            sent += 1
+        else:
+            failed += 1
+        results.append(
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "phone": row["phone"],
+                "recipient": recipient,
+                "ok": ok,
+                "reason": outcome.get("reason") or "",
+            }
+        )
+    return {
+        "sent": sent,
+        "failed": failed,
+        "mode": mode,
+        "channel": channel,
+        "service": service,
+        "results": results,
+    }
+
+
 def vapid_keys(cursor):
     """The company's Web Push identity — generated once, then reused so
     subscriptions keep working across restarts."""
@@ -1882,9 +1996,12 @@ def public_other_gateway(row):
     }
 
 
-def public_payment(row):
+def public_payment(row, mask_urls=False):
     if not row:
         return None
+    # C2B registration writes the callback secret into these URLs — they are
+    # bearer credentials, so non-owner sessions never see them.
+    urls = not mask_urls
     return {
         "environment": row["environment"],
         "accountType": row["account_type"],
@@ -1892,9 +2009,9 @@ def public_payment(row):
         "consumerKey": saved_flag(row["consumer_key"]),
         "consumerSecret": saved_flag(row["consumer_secret"]),
         "passkey": saved_flag(row["passkey"]),
-        "callbackUrl": row.get("callback_url") or "",
-        "confirmationUrl": row.get("confirmation_url") or "",
-        "validationUrl": row.get("validation_url") or "",
+        "callbackUrl": (row.get("callback_url") or "") if urls else "",
+        "confirmationUrl": (row.get("confirmation_url") or "") if urls else "",
+        "validationUrl": (row.get("validation_url") or "") if urls else "",
         "initiatorName": row.get("initiator_name") or "",
         "securityCredential": saved_flag(row.get("security_credential") or ""),
         "initiatorPassword": saved_flag(row.get("initiator_password_enc") or ""),
@@ -2021,6 +2138,7 @@ CLIENT_DATA_TABLES = (
     "isp_push_dispatches",
     "isp_push_subscriptions",
     "isp_router_jobs",
+    "isp_scheduled_messages",
     "isp_staff_signins",
     "isp_stock_items",
     "isp_wan_audit",
@@ -2425,6 +2543,23 @@ def ensure_schema():
                   signed_out_at TIMESTAMP NULL,
                   UNIQUE KEY uq_staff_signin_token (token),
                   KEY idx_staff_signins (client_id, staff_id, signed_in_at)
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS isp_settings_verifications (
+                  id CHAR(36) NOT NULL PRIMARY KEY,
+                  client_id CHAR(36) NOT NULL,
+                  purpose VARCHAR(40) NOT NULL,
+                  code_salt CHAR(32) NOT NULL,
+                  code_hash CHAR(64) NOT NULL,
+                  delivery VARCHAR(300) NOT NULL DEFAULT '',
+                  expires_at DATETIME NOT NULL,
+                  attempts INT NOT NULL DEFAULT 0,
+                  used_at DATETIME NULL,
+                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  KEY idx_settings_verifications (client_id, purpose, created_at)
                 )
                 """
             )
@@ -3136,6 +3271,28 @@ def ensure_schema():
                   reason VARCHAR(400) NOT NULL DEFAULT '',
                   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                   KEY idx_isp_dispatch_client (client_id, created_at)
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS isp_scheduled_messages (
+                  id CHAR(36) NOT NULL PRIMARY KEY,
+                  client_id CHAR(36) NOT NULL,
+                  channel ENUM('sms', 'whatsapp', 'email') NOT NULL,
+                  service ENUM('pppoe', 'hotspot') NOT NULL DEFAULT 'pppoe',
+                  subject VARCHAR(200) NOT NULL DEFAULT '',
+                  message TEXT NOT NULL,
+                  recipient_ids TEXT NOT NULL,
+                  recipient_count INT NOT NULL DEFAULT 0,
+                  scheduled_at DATETIME NOT NULL,
+                  status ENUM('pending', 'sending', 'sent', 'failed', 'cancelled') NOT NULL DEFAULT 'pending',
+                  sent INT NOT NULL DEFAULT 0,
+                  failed INT NOT NULL DEFAULT 0,
+                  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  delivered_at DATETIME NULL,
+                  KEY idx_isp_scheduled_due (status, scheduled_at),
+                  KEY idx_isp_scheduled_client (client_id, scheduled_at)
                 )
                 """
             )
@@ -4279,17 +4436,205 @@ def session_opened_by(cursor, token):
     return (row or {}).get("opened_by")
 
 
+def session_staff_id(cursor, token):
+    """Isp_client_employees id when this client session belongs to one of the
+    ISP's own staff sign-ins — owner-only secrets stay hidden from them."""
+    if not token:
+        return None
+    cursor.execute(
+        "SELECT staff_id FROM isp_staff_signins WHERE token = %s AND signed_out_at IS NULL",
+        (token,),
+    )
+    row = cursor.fetchone()
+    return (row or {}).get("staff_id")
+
+
+def owner_session_view(cursor, token):
+    """True only for the account owner's own session — not staff sign-ins
+    and not director-entered sessions."""
+    return not session_opened_by(cursor, token) and not session_staff_id(cursor, token)
+
+
 def require_owner_client(cursor, token, subject="payment settings"):
-    """The ISP owner's own session — staff-opened sessions may read but
-    never change destination, timing, or gateway mode."""
+    """The ISP owner's own session — staff sign-ins and director-entered
+    sessions may read but never change destination, timing, or gateway mode."""
     client_id = session_account_id(cursor, token, "client")
     if not client_id:
         raise ApiError(401, f"Sign in to the ISP client account before managing {subject}.")
     if not approved_account(cursor, "isp_clients", client_id):
         raise ApiError(403, "That account is still waiting for approval.")
-    if session_opened_by(cursor, token):
+    if session_opened_by(cursor, token) or session_staff_id(cursor, token):
         raise ApiError(403, f"Only the account owner can change {subject}.")
     return client_id
+
+
+SETTINGS_CODE_TTL_MINUTES = 10
+SETTINGS_CODE_RESEND_SECONDS = 45
+SETTINGS_CODE_MAX_ATTEMPTS = 5
+SETTINGS_CODE_MAX_PER_HOUR = 8
+SETTINGS_UNLOCK_MINUTES = 30
+
+
+def _mask_email(address):
+    address = str(address or "").strip()
+    if "@" not in address:
+        return f"{address[:1]}•••" if address else ""
+    local, domain = address.split("@", 1)
+    return f"{local[:2]}•••@{domain}" if len(local) > 2 else f"{local[:1]}•••@{domain}"
+
+
+def _mask_phone(phone):
+    phone = str(phone or "").strip()
+    return f"•••••{phone[-3:]}" if len(phone) > 4 else phone
+
+
+def issue_settings_verification(cursor, client_id, purpose="gateway-settings"):
+    """Password confirmed — send a 6-digit code on the account's configured
+    email/SMS channels and stage its salted hash for the verify step."""
+    import pppoe_notify
+
+    cursor.execute(
+        """
+        SELECT id, delivery, created_at FROM isp_settings_verifications
+        WHERE client_id = %s AND purpose = %s AND used_at IS NULL AND expires_at > NOW()
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (client_id, purpose),
+    )
+    current = cursor.fetchone()
+    if current:
+        age = (datetime.now() - (current.get("created_at") or datetime.now())).total_seconds()
+        if age < SETTINGS_CODE_RESEND_SECONDS:
+            delivery = json.loads(current.get("delivery") or "[]")
+            return {
+                "resent": False,
+                "retryAfterSeconds": int(SETTINGS_CODE_RESEND_SECONDS - age),
+                "expiresInMinutes": SETTINGS_CODE_TTL_MINUTES,
+                "sent": delivery,
+            }
+    cursor.execute(
+        """
+        SELECT COUNT(*) AS n FROM isp_settings_verifications
+        WHERE client_id = %s AND purpose = %s AND created_at >= %s
+        """,
+        (client_id, purpose, datetime.now() - timedelta(hours=1)),
+    )
+    if int((cursor.fetchone() or {}).get("n") or 0) >= SETTINGS_CODE_MAX_PER_HOUR:
+        raise ApiError(429, "Too many verification codes requested — wait a while and try again.")
+
+    code = f"{secrets.randbelow(1000000):06d}"
+    row_id = str(uuid.uuid4())
+    salt = secrets.token_hex(16)
+    cursor.execute(
+        "UPDATE isp_settings_verifications SET used_at = NOW() "
+        "WHERE client_id = %s AND purpose = %s AND used_at IS NULL",
+        (client_id, purpose),
+    )
+    cursor.execute(
+        """
+        INSERT INTO isp_settings_verifications
+          (id, client_id, purpose, code_salt, code_hash, expires_at)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (
+            row_id, client_id, purpose, salt,
+            hashlib.sha256(f"{salt}:{code}".encode()).hexdigest(),
+            datetime.now() + timedelta(minutes=SETTINGS_CODE_TTL_MINUTES),
+        ),
+    )
+
+    cursor.execute(
+        "SELECT first_name, email, phone FROM isp_clients WHERE id = %s", (client_id,))
+    owner = cursor.fetchone() or {}
+    name = str(owner.get("first_name") or "").strip() or "there"
+    message = (
+        f"Hello {name}, your ISP CENTRIC verification code is {code}. "
+        f"It expires in {SETTINGS_CODE_TTL_MINUTES} minutes. "
+        "If you did not request it, sign in and change your account password."
+    )
+    sent = []
+    reasons = []
+    email = str(owner.get("email") or "").strip()
+    if email and "@" in email:
+        import html as html_lib
+
+        html_body = (
+            '<!doctype html><html><body style="font-family:Segoe UI,Arial,sans-serif;'
+            f'line-height:1.5;color:#0f172a"><p>Hello {html_lib.escape(name)},</p>'
+            "<p>Use this code to unlock your payout settings:</p>"
+            f'<p style="font-size:28px;font-weight:700;letter-spacing:8px">{code}</p>'
+            f"<p>It expires in {SETTINGS_CODE_TTL_MINUTES} minutes. "
+            "If you did not request it, sign in and change your account password.</p>"
+            "</body></html>"
+        )
+        result = pppoe_notify.send_client_email(
+            cursor, client_id, email, "Your payout settings verification code",
+            message, html_body)
+        if result.get("ok"):
+            sent.append({"channel": "email", "destination": _mask_email(email)})
+        else:
+            reasons.append(str(result.get("reason") or "The email could not be sent."))
+    phone = str(owner.get("phone") or "").strip()
+    if phone:
+        result = pppoe_notify.send_client_sms(
+            cursor, client_id, phone, message, subject="Payout settings verification")
+        if result.get("ok"):
+            sent.append({"channel": "sms", "destination": _mask_phone(phone)})
+        else:
+            reasons.append(str(result.get("reason") or "The SMS could not be sent."))
+    if not sent:
+        cursor.execute("DELETE FROM isp_settings_verifications WHERE id = %s", (row_id,))
+        reason = reasons[0] if reasons else "Add an email or phone number to the account first."
+        raise ApiError(400, f"The verification code could not be sent — {reason}")
+    cursor.execute(
+        "UPDATE isp_settings_verifications SET delivery = %s WHERE id = %s",
+        (json.dumps(sent)[:300], row_id),
+    )
+    return {
+        "resent": True,
+        "retryAfterSeconds": SETTINGS_CODE_RESEND_SECONDS,
+        "expiresInMinutes": SETTINGS_CODE_TTL_MINUTES,
+        "sent": sent,
+    }
+
+
+def consume_settings_verification(cursor, client_id, purpose, code):
+    """Single-use 6-digit code check — raises ApiError on any mismatch."""
+    cursor.execute(
+        """
+        SELECT id, code_salt, code_hash, attempts FROM isp_settings_verifications
+        WHERE client_id = %s AND purpose = %s AND used_at IS NULL AND expires_at > NOW()
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        (client_id, purpose),
+    )
+    row = cursor.fetchone()
+    if not row:
+        raise ApiError(400, "Request a new verification code first.")
+    if int(row.get("attempts") or 0) >= SETTINGS_CODE_MAX_ATTEMPTS:
+        raise ApiError(400, "Too many wrong codes — request a new verification code.")
+    candidate = hashlib.sha256(f"{row['code_salt']}:{code}".encode()).hexdigest()
+    if not hmac.compare_digest(candidate, row["code_hash"]):
+        cursor.execute(
+            "UPDATE isp_settings_verifications SET attempts = attempts + 1 WHERE id = %s",
+            (row["id"],),
+        )
+        raise ApiError(400, "That code doesn't match — check the latest email or SMS and try again.")
+    cursor.execute(
+        "UPDATE isp_settings_verifications SET used_at = NOW() WHERE id = %s", (row["id"],))
+
+
+def settings_verified_recently(cursor, client_id, purpose="gateway-settings"):
+    """A consumed code inside the unlock window lets follow-up saves through."""
+    cursor.execute(
+        """
+        SELECT id FROM isp_settings_verifications
+        WHERE client_id = %s AND purpose = %s AND used_at IS NOT NULL AND used_at >= %s
+        LIMIT 1
+        """,
+        (client_id, purpose, datetime.now() - timedelta(minutes=SETTINGS_UNLOCK_MINUTES)),
+    )
+    return cursor.fetchone() is not None
 
 
 HOTSPOT_PREVIEW_TOKENS = {
@@ -5535,8 +5880,17 @@ class Handler(BaseHTTPRequestHandler):
             client_id = isp_c2b.client_for_secret(cursor, secret)
             if not client_id:
                 raise ApiError(404, "Not found.")
-            if endpoint == "c2b/confirmation":
-                isp_c2b.enqueue(connect, client_id, endpoint, payload)
+            if endpoint == "c2b/validation" and isp_c2b.strict_validation():
+                return (
+                    isp_c2b.ACK
+                    if isp_c2b.validation_verdict(cursor, client_id, payload)
+                    else isp_c2b.REJECT
+                ), None
+            event_id = gateway_store.log_callback_event(
+                cursor, f"isp/{endpoint}", payload
+            )
+            if event_id:
+                isp_c2b.enqueue(connect, client_id, endpoint, payload, event_id)
             return isp_c2b.ACK, None
         routed = gateway_callbacks.route(path) if method == "POST" else None
         if routed:
@@ -5545,6 +5899,12 @@ class Handler(BaseHTTPRequestHandler):
             secret, endpoint = routed
             if not gateway_callbacks.secret_ok(cursor, secret):
                 raise ApiError(404, "Not found.")
+            if endpoint == "c2b/validation" and isp_c2b.strict_validation():
+                return (
+                    gateway_callbacks.ACK
+                    if gateway_callbacks.validate_c2b(cursor, payload)
+                    else gateway_callbacks.REJECT
+                ), None
             event_id = gateway_callbacks.handle(cursor, endpoint, payload)
             if event_id:
                 gateway_callbacks.enqueue(connect, endpoint, payload, event_id)
@@ -5694,6 +6054,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.save_isp_c2b(cursor, payload, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/payments/c2b/register":
             return self.register_isp_c2b(cursor, token.get("isp_client_session")), None
+        if method == "POST" and path == "/api/payments/c2b/rotate-secret":
+            return self.rotate_isp_c2b_secret(cursor, token.get("isp_client_session")), None
+        if method == "POST" and path == "/api/payments/c2b/retry":
+            return self.retry_isp_c2b_payment(cursor, payload, token.get("isp_client_session")), None
         if path.startswith("/api/gateway"):
             return self.isp_gateway(cursor, method, path, payload, query, token), None
         if method == "GET" and path == "/api/communications":
@@ -5727,6 +6091,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.message_recipients(cursor, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/notifications/message":
             return self.send_client_message(cursor, payload, token.get("isp_client_session")), None
+        if method == "POST" and path == "/api/notifications/message/cancel":
+            return self.cancel_scheduled_message(cursor, payload, token.get("isp_client_session")), None
         if method == "GET" and path == "/api/notifications/feed":
             return self.notification_feed(cursor, token.get("isp_client_session")), None
         if method == "POST" and path == "/api/notifications/feed/read":
@@ -10387,7 +10753,30 @@ document.getElementById('pay').onclick=async function(){{
             }
             for row in cursor.fetchall()
         ]
-        return {"channels": channels, "dispatches": dispatches}
+        cursor.execute(
+            """
+            SELECT id, channel, service, subject, message, recipient_count, scheduled_at, status
+            FROM isp_scheduled_messages
+            WHERE client_id = %s AND status IN ('pending', 'sending')
+            ORDER BY scheduled_at
+            LIMIT 20
+            """,
+            (client_id,),
+        )
+        scheduled = [
+            {
+                "id": row["id"],
+                "channel": row["channel"],
+                "service": row["service"],
+                "subject": row["subject"],
+                "message": row["message"],
+                "recipients": int(row["recipient_count"] or 0),
+                "at": stamp(row["scheduled_at"]),
+                "sending": row["status"] == "sending",
+            }
+            for row in cursor.fetchall()
+        ]
+        return {"channels": channels, "dispatches": dispatches, "scheduled": scheduled}
 
     def failed_dispatch_row(self, cursor, dispatch_id, client_id=None, source=None):
         dispatch_id = str(dispatch_id or "").strip()
@@ -10943,114 +11332,76 @@ document.getElementById('pay').onclick=async function(){{
             if value and value not in seen:
                 seen.add(value)
                 ids.append(value)
-        marks = ", ".join(["%s"] * len(ids))
-        targets = []
-        if service == "pppoe":
-            cursor.execute(
-                f"""
-                SELECT id, first_name, last_name, phone, email
-                FROM pppoe_subscribers
-                WHERE client_id = %s AND id IN ({marks})
-                  AND COALESCE(service, 'pppoe') = 'pppoe'
-                """,
-                [client_id, *ids],
-            )
-            for row in cursor.fetchall():
-                targets.append(
-                    {
-                        "id": row["id"],
-                        "name": f"{row['first_name']} {row['last_name']}".strip(),
-                        "phone": row["phone"],
-                        "email": row["email"],
-                    }
+        scheduled_at = self._scheduled_send_time(payload.get("scheduledAt"))
+        if scheduled_at:
+            # Same channel gate as an immediate send — scheduling onto a
+            # channel that cannot deliver fails here, not silently at send time.
+            _mode, channel_row = load_active_channel(cursor, client_id, channel)
+            labels = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "email"}
+            if not channel_row:
+                raise ApiError(
+                    400, f"Set up a {labels[channel]} gateway under Communications before scheduling."
                 )
-        else:
+            details = communication_details(channel_row.get("details"))
+            if details.get("enabled") is False:
+                raise ApiError(400, f"Turn on the {labels[channel]} channel before scheduling.")
+            message_id = str(uuid.uuid4())
             cursor.execute(
-                f"""
-                SELECT h.id, h.phone, h.device_id
-                FROM hotspot_purchases h
-                WHERE h.client_id = %s AND h.id IN ({marks})
-                  AND COALESCE(h.deleted, 0) = 0
-                  AND h.phone IS NOT NULL
-                  AND h.phone <> ''
+                """
+                INSERT INTO isp_scheduled_messages
+                  (id, client_id, channel, service, subject, message,
+                   recipient_ids, recipient_count, scheduled_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
                 """,
-                [client_id, *ids],
+                (
+                    message_id, client_id, channel, service, subject, message,
+                    json.dumps(ids), len(ids), scheduled_at,
+                ),
             )
-            phones_seen = set()
-            for row in cursor.fetchall():
-                key = f"{row['device_id']}|{row['phone']}"
-                if key in phones_seen:
-                    continue
-                phones_seen.add(key)
-                targets.append(
-                    {
-                        "id": row["id"],
-                        "name": f"Hotspot {row['phone']}",
-                        "phone": row["phone"],
-                    }
-                )
-        if not targets:
-            raise ApiError(400, "None of the selected clients could be found.")
-        mode, channel_row = load_active_channel(cursor, client_id, channel)
-        labels = {"sms": "SMS", "whatsapp": "WhatsApp", "email": "email"}
-        if not channel_row:
-            raise ApiError(400, f"Set up a {labels[channel]} gateway under Communications before sending.")
-        details = communication_details(channel_row.get("details"))
-        if details.get("enabled") is False:
-            raise ApiError(400, f"Turn on the {labels[channel]} channel before sending.")
-        import pppoe_notify
-
-        def deliver(row):
-            recipient = row["email"] if channel == "email" else row["phone"]
-            text = message
-            if service == "pppoe":
-                billing_row = pppoe_notify._subscriber_billing_row(cursor, row["id"])
-                if billing_row:
-                    text = fill_notification_message(
-                        message, pppoe_notify.subscriber_message_values(cursor, billing_row)
-                    ).strip() or message
-            else:
-                text = fill_notification_message(message, {"name": row["name"], "phone": row["phone"]}).strip() or message
-            if channel == "sms":
-                outcome = send_sms(channel_row, recipient, text)
-            elif channel == "whatsapp":
-                outcome = send_whatsapp(channel_row, recipient, text)
-            else:
-                outcome = send_email(channel_row, recipient, subject, text)
-            return recipient, text, outcome
-
-        results = []
-        sent = 0
-        failed = 0
-        for row in targets:
-            recipient, text, outcome = deliver(row)
-            log_communication_dispatch(
-                cursor, client_id, channel, mode, recipient or row["phone"] or "-",
-                f"Client message · {row['name']}", text, outcome,
-            )
-            ok = bool(outcome.get("ok"))
-            if ok:
-                sent += 1
-            else:
-                failed += 1
-            results.append(
-                {
-                    "id": row["id"],
-                    "name": row["name"],
-                    "phone": row["phone"],
-                    "recipient": recipient,
-                    "ok": ok,
-                    "reason": outcome.get("reason") or "",
+            return {
+                "scheduled": {
+                    "id": message_id,
+                    "channel": channel,
+                    "service": service,
+                    "subject": subject,
+                    "recipients": len(ids),
+                    "at": scheduled_at.isoformat(sep=" "),
                 }
-            )
-        return {
-            "sent": sent,
-            "failed": failed,
-            "mode": mode,
-            "channel": channel,
-            "service": service,
-            "results": results,
-        }
+            }
+        return deliver_client_message(cursor, client_id, channel, service, subject, message, ids)
+
+    @staticmethod
+    def _scheduled_send_time(raw):
+        text = str(raw or "").strip()
+        if not text:
+            return None
+        try:
+            moment = datetime.fromisoformat(text)
+        except ValueError:
+            raise ApiError(400, "Pick a valid date and time for the scheduled message.")
+        if moment.tzinfo is not None:
+            moment = moment.astimezone().replace(tzinfo=None)
+        if moment <= datetime.now():
+            raise ApiError(400, "Pick a time in the future for the scheduled message.")
+        if moment > datetime.now() + timedelta(days=366):
+            raise ApiError(400, "Schedule at most a year ahead.")
+        return moment.replace(second=0, microsecond=0)
+
+    def cancel_scheduled_message(self, cursor, payload, token):
+        client_id = self.require_notification_client(cursor, token)
+        message_id = str(payload.get("id") or "").strip()
+        if not message_id:
+            raise ApiError(400, "Choose the scheduled message to cancel.")
+        cursor.execute(
+            """
+            UPDATE isp_scheduled_messages SET status = 'cancelled'
+            WHERE id = %s AND client_id = %s AND status = 'pending'
+            """,
+            (message_id, client_id),
+        )
+        if cursor.rowcount == 0:
+            raise ApiError(404, "That scheduled message was not found or already sent.")
+        return {"cancelled": True}
 
     def notification_feed(self, cursor, token):
         client_id = self.require_notification_client(cursor, token)
@@ -11223,30 +11574,24 @@ document.getElementById('pay').onclick=async function(){{
         cursor.execute("SELECT mode FROM isp_payment_preferences WHERE client_id = %s", (client_id,))
         preference = cursor.fetchone()
         rows = self.payment_rows(cursor, client_id)
-        owner_view = not session_opened_by(cursor, token)
+        owner_view = owner_session_view(cursor, token)
         return {
             "mode": preference["mode"] if preference else None,
-            "own": public_payment(rows.get("own")),
-            "company": public_payment(rows.get("company")),
+            "own": public_payment(rows.get("own"), mask_urls=not owner_view),
+            "company": public_payment(rows.get("company"), mask_urls=not owner_view),
             "c2b": isp_c2b.health(cursor, client_id, rows.get("own"), reveal_secret=owner_view),
         }
 
     def read_isp_c2b(self, cursor, token):
         client_id = self.require_payment_client(cursor, token)
         row = self.payment_rows(cursor, client_id).get("own")
-        owner_view = not session_opened_by(cursor, token)
+        owner_view = owner_session_view(cursor, token)
         return {"c2b": isp_c2b.health(cursor, client_id, row, reveal_secret=owner_view)}
 
     def save_isp_c2b(self, cursor, payload, token):
         client_id = require_owner_client(cursor, token, "payment settings")
         enabled = bool(payload.get("enabled"))
-        turned_on = isp_c2b.set_enabled(cursor, client_id, enabled)
-        if enabled and not turned_on:
-            raise ApiError(
-                400,
-                "Manual Paybill recognition is only for ISPs collecting on their own Daraja — "
-                "pooled collections already credit through the company gateway.",
-            )
+        isp_c2b.set_enabled(cursor, client_id, enabled)
         row = self.payment_rows(cursor, client_id).get("own")
         return {"c2b": isp_c2b.health(cursor, client_id, row, reveal_secret=True)}
 
@@ -11271,6 +11616,34 @@ document.getElementById('pay').onclick=async function(){{
         finally:
             connection.autocommit(True)
         return result
+
+    def rotate_isp_c2b_secret(self, cursor, token):
+        client_id = require_owner_client(cursor, token, "payment settings")
+        if not isp_c2b.rotate_secret(cursor, client_id):
+            raise ApiError(400, "Enable manual Paybill recognition first.")
+        row = self.payment_rows(cursor, client_id).get("own")
+        return {"c2b": isp_c2b.health(cursor, client_id, row, reveal_secret=True)}
+
+    def retry_isp_c2b_payment(self, cursor, payload, token):
+        client_id = require_owner_client(cursor, token, "payment settings")
+        connection = cursor.connection
+        connection.autocommit(False)
+        try:
+            result, error = isp_c2b.retry_credit(
+                cursor, client_id, str(payload.get("paymentId") or "")
+            )
+            if error:
+                connection.commit()
+                raise ApiError(400, error)
+            connection.commit()
+        except ApiError:
+            raise
+        except Exception:
+            connection.rollback()
+            raise
+        finally:
+            connection.autocommit(True)
+        return {"payment": result}
 
     def save_payments(self, cursor, payload, token):
         client_id = require_owner_client(cursor, token, "payment settings")
@@ -11333,6 +11706,9 @@ document.getElementById('pay').onclick=async function(){{
             """,
             (client_id,),
         )
+        # An armed own-shortcode keeps its STK callback on the per-ISP
+        # endpoint — a re-save must not strand it on a stale pasted URL.
+        isp_c2b.sync_stk_url(cursor, client_id)
         return self.read_payments(cursor, token)
 
     def test_payments(self, cursor, payload, token):
@@ -11870,7 +12246,9 @@ document.getElementById('pay').onclick=async function(){{
             handler = handlers.get(leaf)
             if handler:
                 return handler()
-        if method == "POST" and leaf in ("suspense/assign", "suspense/approve", "suspense/reject"):
+        if method == "POST" and leaf in (
+            "suspense/assign", "suspense/approve", "suspense/reject", "payments/retry-credit"
+        ):
             # Suspense attribution is maker-checker: assign only stages it,
             # a different director approves before money joins the pool.
             # Multi-statement, so one transaction wraps stage/approve/reject.
@@ -11883,6 +12261,9 @@ document.getElementById('pay').onclick=async function(){{
                         cursor, payment_id, payload, employee_id)
                 elif leaf == "suspense/approve":
                     result, error = gateway_api.approve_suspense(
+                        cursor, payment_id, employee_id)
+                elif leaf == "payments/retry-credit":
+                    result, error = gateway_api.retry_payment_credit(
                         cursor, payment_id, employee_id)
                 else:
                     result, error = gateway_api.reject_suspense(
@@ -11978,6 +12359,20 @@ document.getElementById('pay').onclick=async function(){{
                 account.get("password_hash") or "",
             ):
                 raise ApiError(403, "Re-enter the account password to change payout settings.")
+            changing = any(key not in ("password", "code") for key in payload)
+            code = digits(str(payload.get("code") or ""))[:6]
+            if code:
+                consume_settings_verification(cursor, client_id, "gateway-settings", code)
+            elif not changing:
+                return {
+                    "verificationRequired": True,
+                    "delivery": issue_settings_verification(cursor, client_id),
+                }
+            elif not settings_verified_recently(cursor, client_id):
+                raise ApiError(
+                    403,
+                    "Verify with the 6-digit code sent to your email or phone before saving payout settings.",
+                )
             connection = cursor.connection
             connection.autocommit(False)
             try:
@@ -13238,6 +13633,78 @@ def radius_sweep_loop():
             detect_mass_disconnects(connect)
         except Exception as error:
             print(f"event=mass-disconnect error={error}", flush=True)
+        try:
+            deliver_scheduled_messages(connect)
+        except Exception as error:
+            print(f"event=scheduled-messages error={error}", flush=True)
+
+
+def deliver_scheduled_messages(connect):
+    """Fire due composed broadcasts — each pending row is claimed atomically
+    (pending → sending), then pushed through the same delivery path as an
+    immediate client message, so outcomes land in the dispatch ledger."""
+    with connect() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, client_id, channel, service, subject, message, recipient_ids
+                FROM isp_scheduled_messages
+                WHERE status = 'pending' AND scheduled_at <= NOW()
+                ORDER BY scheduled_at
+                LIMIT 25
+                """
+            )
+            due = cursor.fetchall()
+    for row in due:
+        try:
+            ids = [str(item) for item in (json.loads(row["recipient_ids"] or "[]") or [])]
+        except ValueError:
+            ids = []
+        try:
+            with connect() as db:
+                with db.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE isp_scheduled_messages SET status = 'sending'
+                        WHERE id = %s AND status = 'pending'
+                        """,
+                        (row["id"],),
+                    )
+                    if cursor.rowcount == 0:
+                        continue
+                    try:
+                        result = deliver_client_message(
+                            cursor, row["client_id"], row["channel"], row["service"],
+                            row["subject"], row["message"], ids,
+                        )
+                        cursor.execute(
+                            """
+                            UPDATE isp_scheduled_messages
+                            SET status = %s, sent = %s, failed = %s, delivered_at = NOW()
+                            WHERE id = %s
+                            """,
+                            (
+                                "sent" if result["sent"] else "failed",
+                                result["sent"], result["failed"], row["id"],
+                            ),
+                        )
+                    except Exception as error:
+                        reason = str(error)[:400] or "The scheduled message could not be sent."
+                        log_communication_dispatch(
+                            cursor, row["client_id"], row["channel"], "own", "",
+                            f"Scheduled message · {row['subject']}",
+                            str(row["message"] or "")[:300],
+                            {"ok": False, "reason": reason},
+                        )
+                        cursor.execute(
+                            """
+                            UPDATE isp_scheduled_messages
+                            SET status = 'failed', delivered_at = NOW() WHERE id = %s
+                            """,
+                            (row["id"],),
+                        )
+        except Exception as error:
+            print(f"event=scheduled-message id={row['id']} error={error}", flush=True)
 
 
 def gateway_sweep_loop():
@@ -13250,6 +13717,13 @@ def gateway_sweep_loop():
             gateway_callbacks.sweep(connect)
         except Exception as error:
             print(f"event=gateway-sweep error={error}", flush=True)
+        try:
+            # Parked c2b refs get another look — a subscriber registered
+            # after paying should not need a manual assign to credit.
+            gateway_callbacks.retry_unmatched_c2b(connect)
+            isp_c2b.retry_unmatched(connect)
+        except Exception as error:
+            print(f"event=gateway-c2b-retry error={error}", flush=True)
 
 
 def hotspot_limit_loop():

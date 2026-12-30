@@ -682,6 +682,26 @@ def days_purchased(amount, price, period_days):
     return max(1, int((units + rate - Decimal("1")) // rate))
 
 
+# Unattended auto-credit ceiling: a payment buying more cycles than this is
+# parked in suspense for review instead of crediting — a misplaced decimal
+# must not hand out years of service in one callback.
+MAX_AUTO_CREDIT_CYCLES = 12
+
+
+def whole_days_purchased(amount, price, period_days):
+    """Strict floor of surfing days a payment buys — no rounding up.
+
+    Auto-credit paths (C2B paybill confirmations) use this instead of
+    days_purchased: unattended crediting must never turn a micro-payment
+    into a full day, otherwise KES 1/day keeps any package online."""
+    paid = Decimal(str(amount or 0))
+    rate = Decimal(str(price or 0))
+    period = int(period_days or 0)
+    if paid <= 0 or rate <= 0 or period <= 0:
+        return 0
+    return int((paid * period) // rate)
+
+
 def validity_cycle_days(amount, unit, fallback=30):
     """Map a package validity window onto whole days used for PPPoE billing."""
     unit = str(unit or "days").lower()

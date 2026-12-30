@@ -22,6 +22,7 @@ const companyLinks = [
   { label: "Packages", to: "/employee/company-settings/packages" },
   { label: "Payments", to: "/employee/company-settings/payments" },
   { label: "Communications", to: "/employee/company-settings/communications" },
+  { label: "Notifications", to: "/employee/company-settings/notifications" },
   { label: "Adverts", to: "/employee/company-settings/adverts" },
 ];
 
@@ -44,7 +45,7 @@ const companyCommunicationsLinks = [
   { label: "SMS", to: "/employee/company-settings/communications/sms" },
   { label: "WhatsApp", to: "/employee/company-settings/communications/whatsapp" },
   { label: "Email", to: "/employee/company-settings/communications/email" },
-  { label: "Notifications", to: "/employee/company-settings/notifications/settings" },
+  { label: "Notifications", to: "/employee/company-settings/notifications" },
 ];
 
 const dashboardLinks = [

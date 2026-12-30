@@ -1,7 +1,10 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { ChevronDown, Database, Gauge, ImagePlus, Network, Package, Pencil, Plus, Wifi, X, Zap } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 import { RouterChoices, routerLabel, type PackageRouter } from "@/components/packages/RouterChoices";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { DialogHeader } from "@/components/ui/DialogHeader";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { DetailGrid, PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
@@ -9,6 +12,7 @@ import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { fileToPackageImage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
+import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
 
 type ServiceType = "pppoe" | "hotspot";
@@ -242,6 +246,26 @@ function statusTone(status: PackageStatus) {
   return "paused" as const;
 }
 
+const bareField = "min-w-0 flex-1 bg-transparent px-3 py-2.5 text-base outline-none placeholder:text-subtle/80";
+
+function InputShell({ prefix, suffix, children }: { prefix?: ReactNode; suffix?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="field flex items-center gap-0 overflow-hidden p-0 transition focus-within:border-primary focus-within:shadow-[0_0_0_3px_rgb(var(--ring-rgb)/0.25)]">
+      {prefix ? (
+        <span className="flex shrink-0 items-center self-stretch border-r border-border bg-surface-muted px-2.5 text-xs font-semibold text-muted-foreground">
+          {prefix}
+        </span>
+      ) : null}
+      {children}
+      {suffix ? (
+        <span className="flex shrink-0 items-center self-stretch border-l border-border bg-surface-muted px-2.5 text-xs font-semibold text-muted-foreground">
+          {suffix}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 function AmountAndUnit({
   amountId,
   unitId,
@@ -268,14 +292,14 @@ function AmountAndUnit({
   onUnit: (value: string) => void;
 }) {
   return (
-    <div className="grid gap-2">
+    <div className="grid gap-1.5">
       <label htmlFor={amountId} className="text-sm font-medium text-foreground">
         {label}
       </label>
-      <div className="grid grid-cols-[minmax(0,1fr)_9.5rem] gap-2">
+      <InputShell>
         <input
           id={amountId}
-          className="field"
+          className={bareField}
           inputMode={required ? "numeric" : "decimal"}
           required={required}
           value={amount}
@@ -283,7 +307,7 @@ function AmountAndUnit({
         />
         <select
           id={unitId}
-          className="field"
+          className="w-28 shrink-0 cursor-pointer self-stretch border-l border-border bg-surface-muted/70 pl-2 pr-1 text-sm font-medium outline-none"
           aria-label={`${label} unit`}
           required={required}
           value={unit}
@@ -296,8 +320,8 @@ function AmountAndUnit({
             </option>
           ))}
         </select>
-      </div>
-      {hint ? <p className="text-sm text-muted-foreground">{hint}</p> : null}
+      </InputShell>
+      {hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
     </div>
   );
 }
@@ -334,7 +358,7 @@ function LimitTrigger({
   onUpload: (value: string) => void;
 }) {
   return (
-    <div className="sm:col-span-2 grid gap-3 rounded-xl border border-border p-3">
+    <div className="sm:col-span-2 grid gap-2.5 rounded-xl border border-border/70 bg-surface p-3">
       <FormField id={`${idPrefix}-action`} label={label}>
         <select
           id={`${idPrefix}-action`}
@@ -403,8 +427,25 @@ function ThrottleSpeeds({
   );
 }
 
+function SectionLabel({ children }: { children: ReactNode }) {
+  return (
+    <p className="sm:col-span-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-muted-foreground">
+      <span className="h-1.5 w-1.5 rounded-full bg-accent" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+const limitTones = {
+  primary: { tile: "icon-tile-primary", active: "border-primary/40 bg-primary/5", divider: "border-primary/15" },
+  info: { tile: "icon-tile-info", active: "border-info/40 bg-info/5", divider: "border-info/15" },
+  warning: { tile: "icon-tile-warning", active: "border-warning/40 bg-warning/5", divider: "border-warning/15" },
+} as const;
+
 function UsageLimit({
   id,
+  icon,
+  tone = "primary",
   title,
   description,
   enabled,
@@ -412,25 +453,48 @@ function UsageLimit({
   children,
 }: {
   id: string;
+  icon: ReactNode;
+  tone?: keyof typeof limitTones;
   title: string;
   description: string;
   enabled: boolean;
   onToggle: (enabled: boolean) => void;
   children: ReactNode;
 }) {
+  const colors = limitTones[tone];
   return (
-    <section className="overflow-hidden rounded-xl border border-border">
-      <div className="flex items-start justify-between gap-4 p-4">
-        <div>
-          <h3 className="text-sm font-semibold">{title}</h3>
-          <p className="mt-1 text-sm text-muted-foreground">{description}</p>
-        </div>
-        <label className="flex shrink-0 items-center gap-2 text-sm font-medium">
-          <input id={id} type="checkbox" checked={enabled} onChange={(event) => onToggle(event.target.checked)} />
-          Enable
-        </label>
-      </div>
-      {enabled ? <div className="grid gap-4 border-t border-border bg-muted/40 p-4">{children}</div> : null}
+    <section className={cn("overflow-hidden rounded-xl border transition", enabled ? colors.active : "border-border")}>
+      <label htmlFor={id} className="flex cursor-pointer items-center gap-3 px-3 py-2.5">
+        <input
+          id={id}
+          type="checkbox"
+          className="sr-only"
+          checked={enabled}
+          onChange={(event) => onToggle(event.target.checked)}
+        />
+        <span className={cn("icon-tile h-9 w-9 shrink-0", colors.tile)} aria-hidden="true">
+          {icon}
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-sm font-semibold">{title}</span>
+          <span className="block text-xs text-muted-foreground">{description}</span>
+        </span>
+        <span
+          aria-hidden="true"
+          className={cn(
+            "relative h-5 w-9 shrink-0 rounded-full transition",
+            enabled ? "bg-primary" : "bg-muted-foreground/30",
+          )}
+        >
+          <span
+            className={cn(
+              "absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-surface shadow transition-transform",
+              enabled && "translate-x-4",
+            )}
+          />
+        </span>
+      </label>
+      {enabled ? <div className={cn("grid gap-3 border-t p-3", colors.divider)}>{children}</div> : null}
     </section>
   );
 }
@@ -495,23 +559,27 @@ function PackageFields({
   }
 
   return (
-    <div className="grid gap-5">
-      <fieldset className="grid gap-2">
-        <legend className="text-sm font-medium text-foreground">Service type</legend>
-        <p className="text-sm text-muted-foreground">Choose PPPoE or Hotspot. The rest of the form follows that choice.</p>
-        <div className="grid gap-2 sm:grid-cols-2">
+    <div className="grid gap-4">
+      <fieldset>
+        <legend className="sr-only">Service type</legend>
+        <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface-muted p-1">
           {(
             [
-              ["pppoe", "PPPoE", "One connection for a router or customer account."],
-              ["hotspot", "Hotspot", "A login for one device or several devices."],
+              ["pppoe", "PPPoE", Network, "bg-primary text-primary-foreground"],
+              ["hotspot", "Hotspot", Wifi, "bg-accent text-accent-foreground"],
             ] as const
-          ).map(([value, label, detail]) => (
+          ).map(([value, label, Icon, active]) => (
             <label
               key={value}
-              className={`flex cursor-pointer items-start gap-3 rounded-xl border px-4 py-3 ${draft.serviceType === value ? "border-primary bg-primary/5" : "border-border"}`}
+              className={cn(
+                "flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-lg px-3 text-sm font-semibold transition",
+                draft.serviceType === value
+                  ? `${active} shadow-sm`
+                  : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
+              )}
             >
               <input
-                className="mt-1"
+                className="sr-only"
                 type="radio"
                 name={`${idPrefix}-service`}
                 value={value}
@@ -519,49 +587,66 @@ function PackageFields({
                 checked={draft.serviceType === value}
                 onChange={() => chooseService(value)}
               />
-              <span>
-                <span className="block text-sm font-semibold">{label}</span>
-                <span className="mt-1 block text-sm text-muted-foreground">{detail}</span>
-              </span>
+              <Icon className="h-4 w-4" aria-hidden="true" />
+              {label}
             </label>
           ))}
         </div>
       </fieldset>
       {draft.serviceType ? (
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <SectionLabel>Basics</SectionLabel>
           <div className="sm:col-span-2">
-          <FormField id={`${idPrefix}-image`} label="Package image" hint="Shown with this package. JPEG, PNG, or WebP.">
-            <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+            <div className="flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-border px-3 py-2.5">
               {draft.imageDataUrl ? (
-                <img src={draft.imageDataUrl} alt="Package image" className="h-24 w-40 rounded-xl object-cover" />
+                <img src={draft.imageDataUrl} alt="Package image" className="h-11 w-16 shrink-0 rounded-lg object-cover" />
               ) : (
-                <span className="flex h-24 w-40 items-center justify-center rounded-xl border border-dashed border-border text-xs text-muted-foreground">
-                  No image
+                <span className="flex h-11 w-16 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
+                  <ImagePlus className="h-4 w-4" aria-hidden="true" />
                 </span>
               )}
-              <input
-                id={`${idPrefix}-image`}
-                type="file"
-                accept="image/*"
-                className="field py-2"
-                onChange={(event) => {
-                  const file = event.target.files?.[0];
-                  if (!file) return;
-                  void fileToPackageImage(file)
-                    .then((image) => set("imageDataUrl", image))
-                    .catch((cause: unknown) => {
-                      window.alert(cause instanceof Error ? cause.message : "Could not use that image.");
-                    });
-                }}
-              />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-medium text-foreground">
+                  Package image <span className="font-normal text-muted-foreground">· optional</span>
+                </p>
+                <p className="text-xs text-muted-foreground">JPEG, PNG, or WebP. Shown with this package.</p>
+              </div>
+              <label className="inline-flex min-h-9 cursor-pointer items-center justify-center gap-2 rounded-lg border border-border bg-surface px-3 text-sm font-semibold shadow-xs transition hover:bg-surface-muted active:bg-muted">
+                {draft.imageDataUrl ? "Change" : "Upload"}
+                <input
+                  id={`${idPrefix}-image`}
+                  type="file"
+                  accept="image/*"
+                  className="sr-only"
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = "";
+                    if (!file) return;
+                    void fileToPackageImage(file)
+                      .then((image) => set("imageDataUrl", image))
+                      .catch((cause: unknown) => {
+                        window.alert(cause instanceof Error ? cause.message : "Could not use that image.");
+                      });
+                  }}
+                />
+              </label>
+              {draft.imageDataUrl ? (
+                <button
+                  type="button"
+                  className="text-sm font-medium text-muted-foreground underline-offset-4 transition hover:text-foreground hover:underline"
+                  onClick={() => set("imageDataUrl", "")}
+                >
+                  Remove
+                </button>
+              ) : null}
             </div>
-          </FormField>
           </div>
-        <FormField id={`${idPrefix}-name`} label="Package name" hint="E.g. Home 10 Mbps">
+        <FormField id={`${idPrefix}-name`} label="Package name">
           <input
             id={`${idPrefix}-name`}
             className="field"
             maxLength={80}
+            placeholder="e.g. Home 10 Mbps"
             required
             value={draft.name}
             onChange={(event) => set("name", event.target.value)}
@@ -583,47 +668,53 @@ function PackageFields({
           </select>
         </FormField>
         {draft.serviceType === "hotspot" ? (
-          <div className="sm:col-span-2 grid gap-3">
-            <fieldset className="grid gap-2">
+          <div className="sm:col-span-2 grid gap-2.5">
+            <fieldset className="grid gap-1.5">
               <legend className="text-sm font-medium text-foreground">Devices</legend>
-              <p className="text-sm text-muted-foreground">
-                One device sells the package at the price above. Multiple devices lets the customer pick how many devices
-                and how many periods to buy on the pay page.
-              </p>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm">
-                  <input
-                    type="radio"
-                    name={`${idPrefix}-device-mode`}
-                    required
-                    checked={draft.deviceMode === "one"}
-                    onChange={() => onChange({ ...draft, deviceMode: "one", extraDevicePrice: "", extraPeriodPrice: "" })}
-                  />
-                  One device
-                </label>
-                <label className="flex items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm">
-                  <input
-                    type="radio"
-                    name={`${idPrefix}-device-mode`}
-                    required
-                    checked={draft.deviceMode === "multiple"}
-                    onChange={() => onChange({ ...draft, deviceMode: "multiple" })}
-                  />
-                  Multiple devices
-                </label>
+              <div className="grid grid-cols-2 gap-1 rounded-xl border border-border bg-surface-muted p-1">
+                {(["one", "multiple"] as const).map((mode) => (
+                  <label
+                    key={mode}
+                    className={cn(
+                      "flex min-h-9 cursor-pointer items-center justify-center rounded-lg px-3 text-sm font-semibold transition",
+                      draft.deviceMode === mode
+                        ? "bg-primary text-primary-foreground shadow-sm"
+                        : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
+                    )}
+                  >
+                    <input
+                      className="sr-only"
+                      type="radio"
+                      name={`${idPrefix}-device-mode`}
+                      required
+                      checked={draft.deviceMode === mode}
+                      onChange={() =>
+                        onChange(
+                          mode === "one"
+                            ? { ...draft, deviceMode: "one", extraDevicePrice: "", extraPeriodPrice: "" }
+                            : { ...draft, deviceMode: "multiple" },
+                        )
+                      }
+                    />
+                    {mode === "one" ? "One device" : "Multiple devices"}
+                  </label>
+                ))}
               </div>
+              <p className="text-xs text-muted-foreground">
+                Multiple devices lets the customer pick how many devices and periods to buy on the pay page.
+              </p>
             </fieldset>
             {draft.deviceMode === "multiple" ? (
-              <div className="grid gap-3 rounded-xl border border-border p-3">
-                <p className="text-sm text-muted-foreground">
-                  The price above covers 1 device for one period. The customer pays the extra-device charge for every
-                  additional device and the extra-period charge for every additional period they choose.
+              <div className="grid gap-2.5 rounded-xl border border-accent/30 bg-accent/5 p-3">
+                <p className="text-xs text-muted-foreground">
+                  The price covers 1 device for one period — the customer pays the extra charges for each additional
+                  device or period they choose.
                 </p>
-                <div className="grid gap-4 sm:grid-cols-2">
+                <div className="grid gap-3 sm:grid-cols-2">
                   <FormField
                     id={`${idPrefix}-period-unit`}
                     label="Period unit"
-                    hint="How long each period lasts. The customer chooses how many periods to buy on the pay page."
+                    hint="How long each period lasts."
                   >
                     <select
                       id={`${idPrefix}-period-unit`}
@@ -639,34 +730,38 @@ function PackageFields({
                       <option value="months">Month</option>
                     </select>
                   </FormField>
-                  <FormField
-                    id={`${idPrefix}-extra-device`}
-                    label="Charge per extra device (KSh)"
-                    hint="Added for each device beyond the first."
-                  >
-                    <input
-                      id={`${idPrefix}-extra-device`}
-                      className="field"
-                      inputMode="decimal"
-                      required
-                      value={draft.extraDevicePrice}
-                      onChange={(event) => set("extraDevicePrice", event.target.value)}
-                    />
-                  </FormField>
-                  <FormField
-                    id={`${idPrefix}-extra-period`}
-                    label="Charge per extra period (KSh)"
-                    hint="Added for each extra validity period the customer buys."
-                  >
-                    <input
-                      id={`${idPrefix}-extra-period`}
-                      className="field"
-                      inputMode="decimal"
-                      required
-                      value={draft.extraPeriodPrice}
-                      onChange={(event) => set("extraPeriodPrice", event.target.value)}
-                    />
-                  </FormField>
+                  <div className="grid gap-1.5">
+                    <label htmlFor={`${idPrefix}-extra-device`} className="text-sm font-medium text-foreground">
+                      Per extra device
+                    </label>
+                    <InputShell prefix="KSh">
+                      <input
+                        id={`${idPrefix}-extra-device`}
+                        className={bareField}
+                        inputMode="decimal"
+                        placeholder="0"
+                        required
+                        value={draft.extraDevicePrice}
+                        onChange={(event) => set("extraDevicePrice", event.target.value)}
+                      />
+                    </InputShell>
+                  </div>
+                  <div className="grid gap-1.5">
+                    <label htmlFor={`${idPrefix}-extra-period`} className="text-sm font-medium text-foreground">
+                      Per extra period
+                    </label>
+                    <InputShell prefix="KSh">
+                      <input
+                        id={`${idPrefix}-extra-period`}
+                        className={bareField}
+                        inputMode="decimal"
+                        placeholder="0"
+                        required
+                        value={draft.extraPeriodPrice}
+                        onChange={(event) => set("extraPeriodPrice", event.target.value)}
+                      />
+                    </InputShell>
+                  </div>
                 </div>
               </div>
             ) : null}
@@ -676,7 +771,7 @@ function PackageFields({
           <FormField
             id={`${idPrefix}-link-kind`}
             label="Package tier"
-            hint="Business dedicated is for reseller links — a downstream ISP that bills its own customers elsewhere and can receive a routed prefix."
+            hint="Business dedicated is for reseller links — a downstream ISP billing its own customers."
           >
             <select
               id={`${idPrefix}-link-kind`}
@@ -693,7 +788,7 @@ function PackageFields({
           <FormField
             id={`${idPrefix}-devices`}
             label="Devices"
-            hint="How many devices may connect at once. Leave it unlimited or set a limit."
+            hint="Devices that may connect at once."
           >
             <div className="grid gap-2 sm:grid-cols-2">
               <select
@@ -718,16 +813,23 @@ function PackageFields({
             </div>
           </FormField>
         ) : null}
-        <FormField id={`${idPrefix}-price`} label="Price (KSh)">
-          <input
-            id={`${idPrefix}-price`}
-            className="field"
-            inputMode="decimal"
-            required
-            value={draft.price}
-            onChange={(event) => set("price", event.target.value)}
-          />
-        </FormField>
+        <SectionLabel>Plan &amp; speed</SectionLabel>
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-price`} className="text-sm font-medium text-foreground">
+            Price
+          </label>
+          <InputShell prefix="KSh">
+            <input
+              id={`${idPrefix}-price`}
+              className={bareField}
+              inputMode="decimal"
+              placeholder="0"
+              required
+              value={draft.price}
+              onChange={(event) => set("price", event.target.value)}
+            />
+          </InputShell>
+        </div>
         <FormField id={`${idPrefix}-billing`} label="Billing model">
           <select
             id={`${idPrefix}-billing`}
@@ -743,26 +845,36 @@ function PackageFields({
             <option value="usage">Usage-based</option>
           </select>
         </FormField>
-        <FormField id={`${idPrefix}-download`} label="Download (Mbps)">
-          <input
-            id={`${idPrefix}-download`}
-            className="field"
-            inputMode="numeric"
-            required
-            value={draft.downloadMbps}
-            onChange={(event) => set("downloadMbps", event.target.value)}
-          />
-        </FormField>
-        <FormField id={`${idPrefix}-upload`} label="Upload (Mbps)">
-          <input
-            id={`${idPrefix}-upload`}
-            className="field"
-            inputMode="numeric"
-            required
-            value={draft.uploadMbps}
-            onChange={(event) => set("uploadMbps", event.target.value)}
-          />
-          </FormField>
+        <div className="grid gap-1.5">
+          <label htmlFor={`${idPrefix}-download`} className="text-sm font-medium text-foreground">
+            Speed
+          </label>
+          <InputShell suffix="Mbps">
+            <input
+              id={`${idPrefix}-download`}
+              className={bareField}
+              aria-label="Download speed (Mbps)"
+              inputMode="numeric"
+              placeholder="Down"
+              required
+              value={draft.downloadMbps}
+              onChange={(event) => set("downloadMbps", event.target.value)}
+            />
+            <span className="shrink-0 text-muted-foreground" aria-hidden="true">
+              /
+            </span>
+            <input
+              id={`${idPrefix}-upload`}
+              className={bareField}
+              aria-label="Upload speed (Mbps)"
+              inputMode="numeric"
+              placeholder="Up"
+              required
+              value={draft.uploadMbps}
+              onChange={(event) => set("uploadMbps", event.target.value)}
+            />
+          </InputShell>
+        </div>
         {draft.serviceType === "hotspot" && draft.deviceMode === "multiple" ? null : (
           <AmountAndUnit
             amountId={`${idPrefix}-validity-amount`}
@@ -772,7 +884,7 @@ function PackageFields({
             amount={draft.validityAmount}
             unit={draft.validityUnit}
             unitOptions={timeUnits}
-            emptyUnit="Choose a unit"
+            emptyUnit="Unit"
             required
             onAmount={(value) => set("validityAmount", value)}
             onUnit={(value) => set("validityUnit", value as Draft["validityUnit"])}
@@ -782,27 +894,29 @@ function PackageFields({
           amountId={`${idPrefix}-grace-amount`}
           unitId={`${idPrefix}-grace-unit`}
           label="Grace period"
-          hint="Optional extra time before suspension."
+          hint="Extra time before suspension — optional."
           amount={draft.graceAmount}
           unit={draft.graceUnit}
           unitOptions={timeUnits}
-          emptyUnit="No grace period"
+          emptyUnit="None"
           onAmount={(value) => set("graceAmount", value)}
           onUnit={(value) => set("graceUnit", value as Draft["graceUnit"])}
         />
-        <div className="grid gap-4 sm:col-span-2">
+        <div className="grid gap-2.5 sm:col-span-2">
         <div className="grid gap-1">
-          <p className="text-sm font-medium text-foreground">Usage limits</p>
-          <p className="text-sm text-muted-foreground">Enable a speed burst, a data allowance, fair use, or any mix. A limit stays off until you turn it on.</p>
+          <SectionLabel>Usage limits</SectionLabel>
+          <p className="text-xs text-muted-foreground">Enable a speed burst, a data allowance, fair use, or any mix.</p>
         </div>
         <UsageLimit
           id={`${idPrefix}-burst-enabled`}
+          icon={<Zap className="h-4 w-4" />}
+          tone="primary"
           title="Speed burst"
-          description="Let clients reach double the package speed for short bursts while the link has spare capacity."
+          description="Double the package speed for short bursts on spare capacity."
           enabled={draft.burstEnabled}
           onToggle={(enabled) => set("burstEnabled", enabled)}
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <FormField
               id={`${idPrefix}-burst-seconds`}
               label="Burst window (seconds)"
@@ -821,12 +935,14 @@ function PackageFields({
         </UsageLimit>
         <UsageLimit
           id={`${idPrefix}-data-enabled`}
+          icon={<Database className="h-4 w-4" />}
+          tone="info"
           title="Data allowance"
           description="Cap how much data the customer can use, then reset that usage."
           enabled={draft.dataEnabled}
           onToggle={(enabled) => setUsage("data", enabled)}
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <AmountAndUnit
               amountId={`${idPrefix}-data-amount`}
               unitId={`${idPrefix}-data-unit`}
@@ -834,7 +950,7 @@ function PackageFields({
               amount={draft.dataAllowanceAmount}
               unit={draft.dataAllowanceUnit}
               unitOptions={dataUnits}
-              emptyUnit="Choose a unit"
+              emptyUnit="Unit"
               required
               onAmount={(value) => set("dataAllowanceAmount", value)}
               onUnit={(value) => set("dataAllowanceUnit", value as Draft["dataAllowanceUnit"])}
@@ -846,7 +962,7 @@ function PackageFields({
               amount={draft.dataResetAmount}
               unit={draft.dataResetUnit}
               unitOptions={timeUnits}
-              emptyUnit="Choose a unit"
+              emptyUnit="Unit"
               required
               onAmount={(value) => set("dataResetAmount", value)}
               onUnit={(value) => set("dataResetUnit", value as Draft["dataResetUnit"])}
@@ -865,12 +981,14 @@ function PackageFields({
         </UsageLimit>
         <UsageLimit
           id={`${idPrefix}-fair-enabled`}
+          icon={<Gauge className="h-4 w-4" />}
+          tone="warning"
           title="Fair use"
-          description="Set a usage threshold, then reset that threshold on its own period."
+          description="Set a usage threshold, then reset it on its own period."
           enabled={draft.fairEnabled}
           onToggle={(enabled) => setUsage("fair", enabled)}
         >
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-3 sm:grid-cols-2">
             <AmountAndUnit
               amountId={`${idPrefix}-fair-amount`}
               unitId={`${idPrefix}-fair-unit`}
@@ -878,7 +996,7 @@ function PackageFields({
               amount={draft.fairUseAmount}
               unit={draft.fairUseUnit}
               unitOptions={dataUnits}
-              emptyUnit="Choose a unit"
+              emptyUnit="Unit"
               required
               onAmount={(value) => set("fairUseAmount", value)}
               onUnit={(value) => set("fairUseUnit", value as Draft["fairUseUnit"])}
@@ -890,7 +1008,7 @@ function PackageFields({
               amount={draft.fairResetAmount}
               unit={draft.fairResetUnit}
               unitOptions={timeUnits}
-              emptyUnit="Choose a unit"
+              emptyUnit="Unit"
               required
               onAmount={(value) => set("fairResetAmount", value)}
               onUnit={(value) => set("fairResetUnit", value as Draft["fairResetUnit"])}
@@ -916,7 +1034,7 @@ function PackageFields({
           hint="Routers linked to your account, grouped by site."
           onChange={(next) => set("routers", next)}
         />
-      <div className="grid grid-cols-2 gap-2 sm:col-span-2 sm:flex sm:flex-wrap">
+      <div className="grid grid-cols-2 gap-2 border-t border-border/70 pt-3 sm:col-span-2 sm:flex sm:flex-wrap">
         <PrimaryButton type="submit" disabled={pending}>
           {submitLabel}
         </PrimaryButton>
@@ -977,12 +1095,25 @@ function packageDetails(item: PackageRecord, routers: PackageRouter[]) {
   ];
 }
 
+function packageSummary(item: PackageRecord) {
+  const parts = [`KSh ${item.price}`, billingLabels[item.billingModel], `${item.downloadMbps}/${item.uploadMbps} Mbps`];
+  if (item.burstEnabled) parts.push("2× burst");
+  if (item.serviceType === "hotspot" && item.simultaneousDevices === 0) {
+    parts.push(`Multi-device · ${periodLabel(item.validityAmount, item.validityUnit)} periods`);
+  } else {
+    parts.push(periodLabel(item.validityAmount, item.validityUnit) || `${item.validityAmount} ${item.validityUnit}`);
+  }
+  if (item.dataAllowanceAmount) parts.push(`${item.dataAllowanceAmount} ${item.dataAllowanceUnit} cap`);
+  return parts.join(" · ");
+}
+
 export function IspPackagePage() {
   const { user, ready } = useAuth();
   usePageMeta("ISP PACKAGE SETTINGS — ISP CENTRIC", "Register, edit, suspend, unsuspend, and delete internet packages.");
   const [packages, setPackages] = useState<PackageRecord[]>([]);
   const [routers, setRouters] = useState<PackageRouter[]>([]);
   const [draft, setDraft] = useState<Draft>(emptyDraft);
+  const [registerOpen, setRegisterOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editDraft, setEditDraft] = useState<Draft>(emptyDraft);
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
@@ -1042,155 +1173,243 @@ export function IspPackagePage() {
     return <Navigate to="/account" replace />;
   }
 
+  const editingItem = editingId ? packages.find((item) => item.id === editingId) : undefined;
+
   return (
     <div className="page-shell py-8">
       <PageHeader
         title="Packages"
         description="Company packages appear here as defaults. Edit a default for this account, or register a package of your own."
       />
+      <div id="register-package" className="section-anchor flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold">Packages</h2>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            Defaults from the company are marked so you can edit them for this account.
+          </p>
+        </div>
+        <PrimaryButton
+          type="button"
+          onClick={() => {
+            setDraft(emptyDraft);
+            setRegisterOpen(true);
+          }}
+        >
+          <Plus className="h-4 w-4" aria-hidden="true" />
+          Register package
+        </PrimaryButton>
+      </div>
       {error ? (
         <p className="mt-4 notice" role="alert">
           {error}
         </p>
       ) : null}
-      <form
-        id="register-package"
-        className="section-anchor mt-6 grid gap-5 rounded-2xl border border-border bg-surface p-4 shadow-card sm:p-6"
-        onSubmit={(event) => {
-          event.preventDefault();
-          void run(async () => {
-            await apiRequest("/api/packages", { method: "POST", body: JSON.stringify(payload(draft)) });
-            setDraft(emptyDraft);
-            await load();
-          });
-        }}
-      >
-        <div>
-          <h2 className="text-lg font-semibold">Register a package</h2>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">Add a package for this account. It stays separate from the company defaults.</p>
-        </div>
-        <PackageFields
-          idPrefix="package"
-          draft={draft}
-          routers={routers}
-          pending={pending}
-          submitLabel="Register package"
-          onChange={setDraft}
-        />
-      </form>
-      <div id="registered-packages" className="section-anchor mt-8 grid gap-3">
-        <div>
-          <h2 className="text-lg font-semibold">Registered packages</h2>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">Defaults from the company are marked so you can edit them for this account.</p>
-        </div>
-        {loaded && packages.length === 0 ? <p className="text-sm text-muted-foreground">No packages are registered yet.</p> : null}
-        {packages.map((item) => {
-          const editing = editingId === item.id;
-          return (
-            <article key={item.id} className="rounded-2xl border border-border bg-surface p-4 shadow-card sm:p-5">
-              {editing ? (
-                <form
-                  className="grid gap-5"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    void run(async () => {
-                      await apiRequest(`/api/packages/${item.id}/edit`, {
-                        method: "POST",
-                        body: JSON.stringify(payload(editDraft)),
-                      });
-                      setEditingId(null);
-                      await load();
-                    });
+      <div id="registered-packages" className="section-anchor mt-6 grid gap-3">
+        {loaded && packages.length === 0 ? (
+          <p className="rounded-2xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">
+            No packages are registered yet — register your first package.
+          </p>
+        ) : null}
+        {packages.map((item) => (
+          <article key={item.id} className="rounded-2xl border border-border bg-surface p-3 shadow-card sm:px-4">
+            <div className="flex flex-wrap items-center gap-3">
+              {item.imageDataUrl ? (
+                <img src={item.imageDataUrl} alt="" className="h-12 w-20 shrink-0 rounded-lg object-cover" />
+              ) : (
+                <span className="flex h-12 w-20 shrink-0 items-center justify-center rounded-lg bg-muted/60 text-muted-foreground">
+                  <ImagePlus className="h-4 w-4" aria-hidden="true" />
+                </span>
+              )}
+              <div className="min-w-0 flex-1 basis-52">
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h3 className="break-words font-semibold">{item.name}</h3>
+                  <StatusBadge tone={statusTone(item.status)}>{statusLabels[item.status]}</StatusBadge>
+                  <StatusBadge tone="neutral">{serviceLabels[item.serviceType]}</StatusBadge>
+                  {item.linkKind === "wholesale" ? <StatusBadge tone="active">Business</StatusBadge> : null}
+                  {item.defaultPackage ? <StatusBadge tone="due">Default</StatusBadge> : null}
+                </div>
+                <p className="mt-1 text-sm text-muted-foreground">{packageSummary(item)}</p>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <SecondaryButton
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setConfirmingId(null);
+                    setEditingId(item.id);
+                    setEditDraft(draftFrom(item));
                   }}
                 >
-                  <PackageFields
-                    idPrefix={`edit-${item.id}`}
-                    draft={editDraft}
-                    routers={routers}
-                    pending={pending}
-                    submitLabel="Save package"
-                    extraActions={
-                      <SecondaryButton type="button" onClick={() => setEditingId(null)}>
-                        Cancel
-                      </SecondaryButton>
-                    }
-                    onChange={setEditDraft}
-                  />
-                </form>
-              ) : (
-                <div className="grid gap-4">
-                  <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-                    <div className="flex min-w-0 items-start gap-3">
-                      {item.imageDataUrl ? (
-                        <img src={item.imageDataUrl} alt="" className="h-14 w-24 shrink-0 rounded-lg object-cover" />
-                      ) : null}
-                      <div className="min-w-0">
-                        <h3 className="break-words font-semibold">{item.name}</h3>
-                        <div className="mt-2 flex flex-wrap gap-2">
-                          <StatusBadge tone={statusTone(item.status)}>{statusLabels[item.status]}</StatusBadge>
-                          <StatusBadge tone="neutral">{serviceLabels[item.serviceType]}</StatusBadge>
-                          {item.linkKind === "wholesale" ? <StatusBadge tone="active">Business</StatusBadge> : null}
-                          {item.defaultPackage ? <StatusBadge tone="due">Default</StatusBadge> : null}
-                        </div>
-                      </div>
-                    </div>
-                  <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
-                    <SecondaryButton
-                      type="button"
-                      disabled={pending}
-                      onClick={() => {
+                  Edit
+                </SecondaryButton>
+                {item.status === "active" || item.status === "suspended" ? (
+                  <SecondaryButton
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      void run(async () => {
+                        const action = item.status === "active" ? "suspend" : "unsuspend";
+                        await apiRequest(`/api/packages/${item.id}/${action}`, { method: "POST", body: "{}" });
                         setConfirmingId(null);
-                        setEditingId(item.id);
-                        setEditDraft(draftFrom(item));
-                      }}
-                    >
-                      Edit
-                    </SecondaryButton>
-                    {item.status === "active" || item.status === "suspended" ? (
-                      <SecondaryButton
-                        type="button"
-                        disabled={pending}
-                        onClick={() =>
-                          void run(async () => {
-                            const action = item.status === "active" ? "suspend" : "unsuspend";
-                            await apiRequest(`/api/packages/${item.id}/${action}`, { method: "POST", body: "{}" });
-                            setConfirmingId(null);
-                            await load();
-                          })
-                        }
-                      >
-                        {item.status === "active" ? "Suspend" : "Unsuspend"}
-                      </SecondaryButton>
-                    ) : null}
-                    {confirmingId === item.id ? (
-                      <SecondaryButton
-                        type="button"
-                        disabled={pending}
-                        onClick={() =>
-                          void run(async () => {
-                            await apiRequest(`/api/packages/${item.id}/delete`, { method: "POST", body: "{}" });
-                            setConfirmingId(null);
-                            if (editingId === item.id) setEditingId(null);
-                            await load();
-                          })
-                        }
-                      >
-                        Confirm delete
-                      </SecondaryButton>
-                    ) : (
-                      <SecondaryButton type="button" disabled={pending} onClick={() => setConfirmingId(item.id)}>
-                        Delete
-                      </SecondaryButton>
-                    )}
-                  </div>
-                  </div>
-                  <DetailGrid items={packageDetails(item, routers)} />
-                </div>
-              )}
-            </article>
-          );
-        })}
+                        await load();
+                      })
+                    }
+                  >
+                    {item.status === "active" ? "Suspend" : "Unsuspend"}
+                  </SecondaryButton>
+                ) : null}
+                {confirmingId === item.id ? (
+                  <SecondaryButton
+                    type="button"
+                    disabled={pending}
+                    onClick={() =>
+                      void run(async () => {
+                        await apiRequest(`/api/packages/${item.id}/delete`, { method: "POST", body: "{}" });
+                        setConfirmingId(null);
+                        if (editingId === item.id) setEditingId(null);
+                        await load();
+                      })
+                    }
+                  >
+                    Confirm delete
+                  </SecondaryButton>
+                ) : (
+                  <SecondaryButton type="button" disabled={pending} onClick={() => setConfirmingId(item.id)}>
+                    Delete
+                  </SecondaryButton>
+                )}
+              </div>
+            </div>
+            <details className="group mt-2 border-t border-border/70 pt-1.5">
+              <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground transition hover:text-foreground [&::-webkit-details-marker]:hidden">
+                <ChevronDown className="h-3.5 w-3.5 transition group-open:rotate-180" aria-hidden="true" />
+                Details
+              </summary>
+              <div className="pt-1">
+                <DetailGrid items={packageDetails(item, routers)} />
+              </div>
+            </details>
+          </article>
+        ))}
       </div>
+      <Dialog.Root
+        open={registerOpen}
+        onOpenChange={(next) => {
+          if (pending) return;
+          setRegisterOpen(next);
+          if (!next) setDraft(emptyDraft);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content max-w-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <DialogHeader
+                icon={<Package className="h-5 w-5" />}
+                tone="primary"
+                title="Register a package"
+                description="Add a package for this account. It stays separate from the company defaults."
+              />
+              <Dialog.Close
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-muted hover:text-foreground"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+            {error ? (
+              <p className="notice" role="alert">
+                {error}
+              </p>
+            ) : null}
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void run(async () => {
+                  await apiRequest("/api/packages", { method: "POST", body: JSON.stringify(payload(draft)) });
+                  setDraft(emptyDraft);
+                  setRegisterOpen(false);
+                  await load();
+                });
+              }}
+            >
+              <PackageFields
+                idPrefix="package"
+                draft={draft}
+                routers={routers}
+                pending={pending}
+                submitLabel="Register package"
+                extraActions={
+                  <SecondaryButton type="button" disabled={pending} onClick={() => setRegisterOpen(false)}>
+                    Cancel
+                  </SecondaryButton>
+                }
+                onChange={setDraft}
+              />
+            </form>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+      <Dialog.Root
+        open={editingId !== null}
+        onOpenChange={(next) => {
+          if (!next && !pending) setEditingId(null);
+        }}
+      >
+        <Dialog.Portal>
+          <Dialog.Overlay className="dialog-overlay" />
+          <Dialog.Content className="dialog-content max-w-2xl">
+            <div className="flex items-start justify-between gap-3">
+              <DialogHeader
+                icon={<Pencil className="h-5 w-5" />}
+                tone="accent"
+                title={editingItem ? `Edit ${editingItem.name}` : "Edit package"}
+              />
+              <Dialog.Close
+                className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground transition hover:bg-surface-muted hover:text-foreground"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+            {error ? (
+              <p className="notice" role="alert">
+                {error}
+              </p>
+            ) : null}
+            {editingId ? (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  const id = editingId;
+                  void run(async () => {
+                    await apiRequest(`/api/packages/${id}/edit`, {
+                      method: "POST",
+                      body: JSON.stringify(payload(editDraft)),
+                    });
+                    setEditingId(null);
+                    await load();
+                  });
+                }}
+              >
+                <PackageFields
+                  idPrefix={`edit-${editingId}`}
+                  draft={editDraft}
+                  routers={routers}
+                  pending={pending}
+                  submitLabel="Save package"
+                  extraActions={
+                    <SecondaryButton type="button" disabled={pending} onClick={() => setEditingId(null)}>
+                      Cancel
+                    </SecondaryButton>
+                  }
+                  onChange={setEditDraft}
+                />
+              </form>
+            ) : null}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
     </div>
   );
 }

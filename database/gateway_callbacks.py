@@ -20,6 +20,7 @@ import threading
 import time
 
 import gateway_store
+import pppoe_service
 
 ENDPOINTS = {
     "stk",
@@ -383,20 +384,129 @@ def _notify_unmatched(connect, checkout_id, reason):
             if not payment:
                 db.commit()
                 return
+            detail = f"{reason}; payment {payment['id'][:8]} amount KES {payment['amount']}"
             gateway_notify.send(
                 cursor,
                 gateway_notify.notice(
                     "company",
                     "unmatched_payment",
                     "A pooled payment needs review",
-                    f"{reason}; payment {payment['id'][:8]} amount KES {payment['amount']}",
+                    detail,
                     client_id=payment["client_id"],
                 ),
             )
+            _client_alert(cursor, "A pooled payment needs review", detail, payment["client_id"])
             db.commit()
 
 
+def _client_alert(cursor, subject, detail, client_id):
+    """Mirror a payment problem onto the affected ISP's own feed — a pooled
+    collection that stalls still belongs to their subscriber."""
+    if not client_id:
+        return
+    import gateway_notify
+
+    gateway_notify.send(
+        cursor,
+        gateway_notify.notice("client", "unmatched_payment", subject, detail, client_id=client_id),
+    )
+
+
+def _payer_alert(cursor, client_id, msisdn, amount, receipt, bill_ref):
+    """Text the paying phone when their money parks — a customer whose
+    payment could not be applied should hear it from us, not find out when
+    the line stays off. Only sent when the ISP is known (their channel)."""
+    phone = str(msisdn or "").strip()
+    if not client_id or not phone:
+        return
+    try:
+        import pppoe_notify
+
+        pppoe_notify.send_client_sms(
+            cursor,
+            client_id,
+            phone,
+            f"We received KES {amount} (receipt {receipt}) on the Paybill but the "
+            f"account number “{bill_ref or '—'}” matches no subscriber, so it could "
+            f"not be applied yet. Please contact us to have it credited.",
+            subject="Unmatched payment",
+        )
+    except Exception as error:
+        print(f"event=gateway-c2b-payer-sms error={type(error).__name__}", flush=True)
+
+
+REJECT = {"ResultCode": "C2B00011", "ResultDesc": "Rejected — unknown account reference"}
+
+
+def validate_c2b(cursor, payload):
+    """Strict-mode validation answer for the pooled endpoint: True only
+    when the payment lands on our shortcode and the account reference
+    resolves to exactly one pooled subscriber."""
+    body = payload or {}
+    business = str(body.get("BusinessShortCode") or "").strip()
+    expected = _company_short_code(cursor)
+    if expected and business != expected:
+        return False
+    ref = body.get("BillRefNumber") or body.get("BillRef")
+    return gateway_store.resolve_c2b_subscriber(cursor, ref) is not None
+
+
 # --- C2B ----------------------------------------------------------------------
+
+
+def _c2b_floor_days(amount, matched):
+    """Whole days the payment buys at the subscription/package rate — 0
+    means the amount can't cover even one day and must not auto-credit
+    (ceiling rounding would otherwise turn KES 1 into a full day)."""
+    from decimal import Decimal
+
+    import pppoe_service
+
+    try:
+        price = matched.get("sub_price") or matched.get("package_price") or 0
+        price = Decimal(str(price))
+        if price <= 0:
+            return None  # unpriced — let renew decide
+        cycle = int(matched.get("sub_cycle_days") or 30)
+        return pppoe_service.whole_days_purchased(amount, price, cycle)
+    except Exception:
+        return None
+
+
+def _company_short_code(cursor):
+    cursor.execute("SELECT short_code FROM company_daraja_settings WHERE id = 1")
+    return str((cursor.fetchone() or {}).get("short_code") or "").strip()
+
+
+def _receipt_conflict(cursor, receipt, amount, bill_ref):
+    """True when this receipt exists with different facts — a forged or
+    replayed confirmation must not silently swallow the real payment."""
+    from decimal import Decimal
+
+    cursor.execute(
+        "SELECT amount, account_reference FROM gateway_payments WHERE mpesa_receipt = %s",
+        (str(receipt or "")[:40],),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return False
+    same_amount = Decimal(str(row.get("amount") or "0")) == Decimal(str(amount or "0"))
+    same_ref = str(row.get("account_reference") or "") == str(bill_ref or "")
+    return not (same_amount and same_ref)
+
+
+def _notify_conflict(cursor, receipt, amount, bill_ref, client_id=None):
+    import gateway_notify
+
+    detail = (
+        f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
+        f"was already recorded with different details — review needed"
+    )
+    gateway_notify.send(
+        cursor,
+        gateway_notify.notice("company", "unmatched_payment", "Conflicting M-Pesa receipt", detail),
+    )
+    _client_alert(cursor, "Conflicting M-Pesa receipt", detail, client_id)
 
 
 def process_c2b_confirmation(connect, payload):
@@ -405,20 +515,42 @@ def process_c2b_confirmation(connect, payload):
 
     Daraja delivers C2B confirmations after the money has already moved, so
     there is no stkpushquery step here — the receipt is the proof. Matching
-    is exact (or a unique username prefix) against company_gateway accounts
-    only; ambiguous refs never auto-assign."""
+    is exact against company_gateway accounts only; ambiguous refs and
+    below-minimum amounts never auto-assign."""
     body = payload or {}
     receipt = body.get("TransID")
     amount = body.get("TransAmount")
     msisdn = body.get("MSISDN")
     bill_ref = body.get("BillRefNumber") or body.get("BillRef")
+    business = str(body.get("BusinessShortCode") or "").strip()
     raw = json.dumps(payload)
     if not receipt:
         return
     with connect() as db:
         with db.cursor() as cursor:
-            matched = gateway_store.resolve_c2b_subscriber(cursor, bill_ref)
-            if matched and _c2b_amount_ok(amount):
+            expected_short = _company_short_code(cursor)
+            matched = gateway_store.resolve_c2b_subscriber(cursor, bill_ref) \
+                if _c2b_amount_ok(amount) else None
+            attributed = matched if matched else None
+            hold_reason = None
+            if expected_short and business and business != expected_short:
+                hold_reason = f"paid to shortcode {business}, expected {expected_short}"
+                matched = None
+            elif not _c2b_amount_ok(amount):
+                hold_reason = "invalid or zero payment amount"
+            elif matched:
+                days = _c2b_floor_days(amount, matched)
+                cycle = int(matched.get("sub_cycle_days") or 30)
+                if days == 0:
+                    hold_reason = "below minimum — amount does not buy a full day"
+                    matched = None
+                elif days is not None and days > cycle * pppoe_service.MAX_AUTO_CREDIT_CYCLES:
+                    hold_reason = (
+                        f"above auto-credit limit — buys {days} days "
+                        f"(over {pppoe_service.MAX_AUTO_CREDIT_CYCLES} cycles); credit manually"
+                    )
+                    matched = None
+            if matched:
                 payment_id = gateway_store.record_c2b_matched(
                     cursor,
                     receipt,
@@ -438,6 +570,10 @@ def process_c2b_confirmation(connect, payload):
                         receipt,
                         matched.get("package_id"),
                     )
+                    cursor.execute(
+                        "UPDATE gateway_payments SET credit_status = %s WHERE id = %s",
+                        ("ok" if credited else "failed", payment_id),
+                    )
                     db.commit()
                     print(
                         f"event=gateway-c2b receipt={str(receipt)[-6:]} "
@@ -450,22 +586,52 @@ def process_c2b_confirmation(connect, payload):
                             connect, payment_id, receipt, amount, bill_ref, matched["client_id"]
                         )
                     return
+                if _receipt_conflict(cursor, receipt, amount, bill_ref):
+                    _notify_conflict(
+                        cursor, receipt, amount, bill_ref, (attributed or {}).get("client_id")
+                    )
                 db.commit()
                 return  # duplicate receipt — already handled
             payment_id = gateway_store.record_c2b_unmatched(
-                cursor, receipt, amount, msisdn, bill_ref, raw
+                cursor,
+                receipt,
+                amount,
+                msisdn,
+                bill_ref,
+                raw,
+                client_id=(attributed or {}).get("client_id"),
+                subscriber_id=(attributed or {}).get("subscriber_id"),
+                reason=hold_reason or "",
             )
             if payment_id:
                 import gateway_notify
 
+                diagnosis = gateway_store.diagnose_c2b_ref(cursor, bill_ref)
+                detail = hold_reason or diagnosis["message"]
+                subject = "Unmatched M-Pesa payment received"
+                body = f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} — {detail}"
                 gateway_notify.send(
                     cursor,
                     gateway_notify.notice(
                         "company",
                         "unmatched_payment",
-                        "Unmatched M-Pesa payment received",
-                        f"Receipt {receipt} KES {amount} ref {bill_ref or '—'}",
+                        subject,
+                        body,
+                        client_id=(attributed or {}).get("client_id"),
                     ),
+                )
+                _client_alert(cursor, subject, body, (attributed or {}).get("client_id"))
+                _payer_alert(
+                    cursor,
+                    (attributed or {}).get("client_id"),
+                    msisdn,
+                    amount,
+                    receipt,
+                    bill_ref,
+                )
+            elif _receipt_conflict(cursor, receipt, amount, bill_ref):
+                _notify_conflict(
+                    cursor, receipt, amount, bill_ref, (attributed or {}).get("client_id")
                 )
             db.commit()
 
@@ -513,20 +679,156 @@ def _notify_c2b_credit_failed(connect, payment_id, receipt, amount, bill_ref, cl
     try:
         with connect() as db:
             with db.cursor() as cursor:
+                detail = (
+                    f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
+                    f"matched but renew failed; payment {str(payment_id)[:8]}"
+                )
+                subject = "Manual payment needs service credit"
                 gateway_notify.send(
                     cursor,
                     gateway_notify.notice(
-                        "company",
-                        "unmatched_payment",
-                        "Manual payment needs service credit",
-                        f"Receipt {receipt} KES {amount} ref {bill_ref or '—'} "
-                        f"matched but renew failed; payment {str(payment_id)[:8]}",
-                        client_id=client_id,
+                        "company", "unmatched_payment", subject, detail, client_id=client_id
                     ),
                 )
+                _client_alert(cursor, subject, detail, client_id)
                 db.commit()
     except Exception:
         pass
+
+
+def _retry_unmatched_row(connect, row):
+    """One parked c2b payment gets another look — the ref may resolve to a
+    pooled subscriber registered since the payment landed."""
+    with connect() as db:
+        with db.cursor() as cursor:
+            cursor.execute(
+                "SELECT id, status FROM gateway_payments WHERE id = %s FOR UPDATE",
+                (row["id"],),
+            )
+            current = cursor.fetchone()
+            if not current or current["status"] != "unmatched":
+                db.commit()
+                return
+            matched = gateway_store.resolve_c2b_subscriber(
+                cursor, row.get("account_reference")
+            )
+            if not matched:
+                db.commit()
+                return
+            days = _c2b_floor_days(row.get("amount"), matched)
+            cycle = int(matched.get("sub_cycle_days") or 30)
+            if days is not None and (
+                days < 1 or days > cycle * pppoe_service.MAX_AUTO_CREDIT_CYCLES
+            ):
+                db.commit()
+                return  # still outside auto-credit limits — stays parked
+            credited_row = gateway_store.credit_unmatched_c2b(
+                cursor, row["id"], matched["client_id"], matched["subscriber_id"]
+            )
+            if not credited_row:
+                db.commit()
+                return
+            credited = _fulfil_c2b_credit(
+                cursor,
+                matched["client_id"],
+                matched["subscriber_id"],
+                row.get("amount"),
+                row.get("mpesa_receipt"),
+                matched.get("package_id"),
+            )
+            cursor.execute(
+                "UPDATE gateway_payments SET credit_status = %s WHERE id = %s",
+                ("ok" if credited else "failed", row["id"]),
+            )
+            import gateway_notify
+
+            detail = (
+                f"Receipt {row.get('mpesa_receipt')} KES {row.get('amount')} ref "
+                f"{row.get('account_reference') or '—'} matched "
+                f"{matched['pppoe_username']} and "
+                + ("credited" if credited else "could not credit — renew failed")
+            )
+            gateway_notify.send(
+                cursor,
+                gateway_notify.notice(
+                    "company",
+                    "unmatched_payment",
+                    "Parked payment applied" if credited else "Manual payment needs service credit",
+                    detail,
+                    client_id=matched["client_id"],
+                ),
+            )
+            _client_alert(
+                cursor,
+                "Parked payment applied" if credited else "Manual payment needs service credit",
+                detail,
+                matched["client_id"],
+            )
+            db.commit()
+            print(
+                f"event=gateway-c2b-retry receipt={str(row.get('mpesa_receipt'))[-6:]} "
+                f"credit={'ok' if credited else 'failed'}",
+                flush=True,
+            )
+
+
+def retry_unmatched_c2b(connect, limit=50):
+    """Sweep parked c2b suspense — refs that matched nobody at delivery can
+    resolve once the subscriber exists. Runs inside the gateway sweep."""
+    with connect() as db:
+        with db.cursor() as cursor:
+            rows = gateway_store.unmatched_c2b_retry_rows(cursor, limit)
+    for row in rows:
+        try:
+            _retry_unmatched_row(connect, row)
+        except Exception as error:
+            print(
+                f"event=gateway-c2b-retry payment={str(row.get('id'))[:8]} "
+                f"error={type(error).__name__}",
+                flush=True,
+            )
+
+
+def retry_payment_credit(cursor, payment_id, actor_id):
+    """Director replay of a confirmed pooled payment whose subscriber credit
+    failed — money is already in the ledger, so only renew re-runs."""
+    cursor.execute(
+        """
+        SELECT id, client_id, subscriber_id, amount, mpesa_receipt,
+               account_reference, status, credit_status
+        FROM gateway_payments WHERE id = %s FOR UPDATE
+        """,
+        (str(payment_id or "")[:36],),
+    )
+    row = cursor.fetchone()
+    if not row:
+        return None, "That payment could not be found."
+    if row["status"] != "confirmed":
+        return None, "Only confirmed payments can be retried."
+    if row.get("credit_status") != "failed":
+        return None, "This payment's credit did not fail — nothing to retry."
+    if not row.get("client_id") or not row.get("subscriber_id"):
+        return None, "The payment has no subscriber to credit."
+    cursor.execute(
+        "SELECT package_id FROM pppoe_subscribers WHERE id = %s",
+        (row["subscriber_id"],),
+    )
+    package_id = (cursor.fetchone() or {}).get("package_id")
+    credited = _fulfil_c2b_credit(
+        cursor, row["client_id"], row["subscriber_id"],
+        row["amount"], row["mpesa_receipt"], package_id,
+    )
+    if not credited:
+        return None, "The credit is still failing — check the subscriber's package."
+    cursor.execute(
+        "UPDATE gateway_payments SET credit_status = 'ok' WHERE id = %s",
+        (row["id"],),
+    )
+    gateway_store.audit(
+        cursor, row["client_id"], "employee", actor_id, "payment.credit.retried",
+        new={"paymentId": row["id"], "receipt": row.get("mpesa_receipt")},
+    )
+    return {"id": row["id"], "creditStatus": "ok"}, ""
 
 
 # --- Payout results -------------------------------------------------------------

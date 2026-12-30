@@ -1,6 +1,7 @@
-import { Check, Landmark, Loader2, LockKeyhole, Receipt, Smartphone, XCircle } from "lucide-react";
+import { Check, Landmark, Loader2, Receipt, Smartphone, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
+import { SettingsVerificationGate } from "@/components/auth/SettingsVerificationGate";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { PageHeader } from "@/components/ui/DetailGrid";
@@ -88,6 +89,7 @@ type C2bHealth = {
   checks: C2bCheck[];
   confirmationUrl: string;
   validationUrl: string;
+  stkUrl: string;
   registration: {
     registeredAt: string | null;
     ok: boolean;
@@ -268,12 +270,51 @@ export function IspPaymentsPage() {
             ...current,
             confirmationUrl: body.c2b.confirmationUrl,
             validationUrl: body.c2b.validationUrl,
+            callbackUrl: body.c2b.stkUrl || current.callbackUrl,
           }));
         }
       })
       .catch((cause: unknown) => {
         setError(cause instanceof Error ? cause.message : "C2B registration failed.");
         refreshC2b();
+      })
+      .finally(() => setC2bBusy(false));
+  }
+
+  function rotateC2bSecret() {
+    setError("");
+    setNotice("");
+    setC2bBusy(true);
+    apiRequest<{ c2b: C2bHealth }>("/api/payments/c2b/rotate-secret", {
+      method: "POST",
+      body: "{}",
+    })
+      .then((body) => {
+        setC2b(body.c2b);
+        setNotice(
+          "Callback secret rotated — the old URLs are dead. Re-register the new URLs with Safaricom to keep auto-credit working.",
+        );
+      })
+      .catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : "The secret could not be rotated.");
+      })
+      .finally(() => setC2bBusy(false));
+  }
+
+  function retryC2bPayment(paymentId: string) {
+    setError("");
+    setNotice("");
+    setC2bBusy(true);
+    apiRequest("/api/payments/c2b/retry", {
+      method: "POST",
+      body: JSON.stringify({ paymentId }),
+    })
+      .then(() => {
+        setNotice("Payment credited — the line has been renewed.");
+        refreshC2b();
+      })
+      .catch((cause: unknown) => {
+        setError(cause instanceof Error ? cause.message : "The credit is still failing.");
       })
       .finally(() => setC2bBusy(false));
   }
@@ -608,8 +649,8 @@ export function IspPaymentsPage() {
         <section className="form-card mt-6 max-w-2xl">
           <h2 className="text-lg font-semibold">Manual Paybill recognition (optional)</h2>
           <p className="text-sm text-muted-foreground">
-            Off by default. Turn this on if customers pay your Paybill without STK and enter their PPPoE username as
-            the account number — the system will match and renew the line automatically.
+            Off by default. Turn this on if customers pay your Paybill without STK and enter their exact PPPoE
+            username as the account number — the system will match and renew the line automatically.
           </p>
           {c2b ? (
             <>
@@ -618,13 +659,14 @@ export function IspPaymentsPage() {
                   type="checkbox"
                   className="mt-1"
                   checked={c2b.enabled}
-                  disabled={c2bBusy || gatewayMode === "company_gateway"}
+                  disabled={c2bBusy}
                   onChange={(event) => setC2bEnabled(event.target.checked)}
                 />
                 <span>
                   <span className="font-medium">Auto-credit manual Paybill payments</span>
                   <span className="mt-0.5 block text-caption text-muted-foreground">
-                    Only applies while this account uses your own Daraja API — not the company gateway.
+                    Works with either collection mode — payments to your own Paybill credit directly, while
+                    pooled collections still credit through the company shortcode.
                   </span>
                 </span>
               </label>
@@ -656,6 +698,12 @@ export function IspPaymentsPage() {
                       Confirmation: {c2b.confirmationUrl}
                     </p>
                   ) : null}
+                  {c2b.stkUrl ? (
+                    <p className="break-all font-mono text-[11px] text-muted-foreground">
+                      STK result: {c2b.stkUrl} — synced onto your Daraja callback field, so M-Pesa prompt
+                      results on your shortcode land here too.
+                    </p>
+                  ) : null}
                   <div className="flex flex-wrap items-center gap-3">
                     <PrimaryButton
                       type="button"
@@ -668,6 +716,9 @@ export function IspPaymentsPage() {
                     </PrimaryButton>
                     <SecondaryButton type="button" disabled={c2bBusy} onClick={refreshC2b}>
                       Refresh status
+                    </SecondaryButton>
+                    <SecondaryButton type="button" disabled={c2bBusy} onClick={rotateC2bSecret}>
+                      Rotate callback secret
                     </SecondaryButton>
                   </div>
                   <div className="grid gap-2">
@@ -701,9 +752,23 @@ export function IspPaymentsPage() {
                                 <td className="px-3 py-2 font-mono text-xs">{row.accountReference || "—"}</td>
                                 <td className="px-3 py-2">
                                   <div className={row.status === "confirmed" ? "text-success" : "text-destructive"}>
-                                    {row.status === "confirmed" ? "Matched" : "Unmatched"}
+                                    {row.status === "confirmed"
+                                      ? "Matched"
+                                      : row.status === "credit_failed"
+                                        ? "Credit failed"
+                                        : "Unmatched"}
                                   </div>
                                   <div className="text-[11px] leading-4 text-muted-foreground">{row.reason}</div>
+                                  {row.status === "credit_failed" ? (
+                                    <button
+                                      type="button"
+                                      className="mt-1 text-[11px] font-medium text-primary underline-offset-2 hover:underline disabled:opacity-50"
+                                      disabled={c2bBusy}
+                                      onClick={() => retryC2bPayment(row.id)}
+                                    >
+                                      Retry credit
+                                    </button>
+                                  ) : null}
                                 </td>
                               </tr>
                             ))}
@@ -789,25 +854,6 @@ function GatewaySettingsCard({ onModeChange }: { onModeChange?: (mode: GatewayMo
       })
       .catch((cause: unknown) =>
         setError(cause instanceof Error ? cause.message : "Gateway settings could not be saved."))
-      .finally(() => setPending(false));
-  }
-
-  function unlock() {
-    setError("");
-    setNotice("");
-    setPending(true);
-    apiRequest<{ outcome: string; settings: PayoutSettings }>("/api/gateway/settings", {
-      method: "POST",
-      body: JSON.stringify({ password }),
-    })
-      .then((result) => {
-        if (result.settings) {
-          setSettings((current) => (current ? { ...current, ...result.settings } : result.settings));
-        }
-        setUnlocked(true);
-      })
-      .catch((cause: unknown) =>
-        setError(cause instanceof Error ? cause.message : "The account password could not be confirmed."))
       .finally(() => setPending(false));
   }
 
@@ -902,54 +948,18 @@ function GatewaySettingsCard({ onModeChange }: { onModeChange?: (mode: GatewayMo
       ) : null}
 
       {!unlocked ? (
-        <form
-          className="mt-4 grid gap-4 rounded-xl border border-border bg-surface-muted/40 p-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            unlock();
+        <SettingsVerificationGate<PayoutSettings>
+          description="Enter your account password, then the 6-digit verification code we send to your email or phone, to change how this account collects payments."
+          onUnlocked={(confirmedPassword, result) => {
+            setPassword(confirmedPassword);
+            if (result.settings) {
+              setSettings((current) =>
+                current ? { ...current, ...result.settings } : (result.settings ?? null),
+              );
+            }
+            setUnlocked(true);
           }}
-        >
-          <div className="flex items-center gap-2.5">
-            <span
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-warning/10 text-warning"
-              aria-hidden="true"
-            >
-              <LockKeyhole className="h-4 w-4" />
-            </span>
-            <div className="grid gap-0.5">
-              <h3 className="text-sm font-semibold text-foreground">Confirm your account password</h3>
-              <p className="text-sm text-muted-foreground">
-                Enter your password to change how this account collects payments.
-              </p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-end gap-3">
-            <div className="min-w-52 flex-1">
-              <FormField id="gw-password" label="Account password">
-                <input
-                  id="gw-password"
-                  type="password"
-                  className="field"
-                  autoComplete="current-password"
-                  autoFocus
-                  value={password}
-                  disabled={pending}
-                  onChange={(event) => setPassword(event.target.value)}
-                />
-              </FormField>
-            </div>
-            <PrimaryButton type="submit" disabled={pending || !password}>
-              {pending ? (
-                <span className="inline-flex items-center gap-2">
-                  <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                  Checking…
-                </span>
-              ) : (
-                "Continue"
-              )}
-            </PrimaryButton>
-          </div>
-        </form>
+        />
       ) : (
       <div className="mt-4 grid gap-4">
         {fees?.configured ? (

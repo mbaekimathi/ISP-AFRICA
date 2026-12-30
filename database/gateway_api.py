@@ -99,6 +99,7 @@ def c2b_health(cursor):
 def register_c2b(cursor, actor_id):
     """Push validation/confirmation URLs to Daraja for the company Paybill."""
     import gateway_settle
+    import isp_c2b
 
     health = gateway_store.c2b_health(cursor)
     if not health.get("confirmationUrl") or not health.get("validationUrl"):
@@ -118,7 +119,7 @@ def register_c2b(cursor, actor_id):
         result = client.c2b_register(
             health["confirmationUrl"],
             health["validationUrl"],
-            response_type="Completed",
+            response_type="Cancelled" if isp_c2b.strict_validation() else "Completed",
         )
     except Exception as error:
         import isp_c2b
@@ -157,6 +158,14 @@ def register_c2b(cursor, actor_id):
         new={"detail": str(detail)[:255]},
     )
     return {"c2b": gateway_store.c2b_health(cursor), "result": result}, None
+
+
+def retry_payment_credit(cursor, payment_id, actor_id):
+    """Director replay of a confirmed pooled payment whose service credit
+    failed — the money stays ledgered; only renew re-runs."""
+    import gateway_callbacks
+
+    return gateway_callbacks.retry_payment_credit(cursor, payment_id, actor_id)
 
 
 def mark_c2b_external(cursor, actor_id):
