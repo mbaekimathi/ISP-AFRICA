@@ -1753,7 +1753,9 @@ UPLINK_RENEWAL_NOTICE_DAYS = 3
 
 ISP_CLIENT_NOTIFICATION_TOGGLES = {
     "accountCreated": "account_created",
+    "ticketReceived": "ticket_received",
     "technicianAssigned": "technician_assigned",
+    "ticketUpdated": "ticket_updated",
     "ticketResolved": "ticket_resolved",
     "ticketFailed": "ticket_failed",
     "subscriptionEnding": "subscription_ending",
@@ -1821,9 +1823,17 @@ ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES = {
         "PPPoE username: {username}, password: {password}. "
         "Pay KSh {amount} to activate it: {link}"
     ),
+    "ticketReceived": (
+        "Hi {name}, we have received your {ticket}: {request}. "
+        "{visit}A technician will be assigned shortly."
+    ),
     "technicianAssigned": (
         "Hi {name}, a technician, {technician}, has been assigned to your "
         "{ticket}: {request}. {visit}They will contact you shortly."
+    ),
+    "ticketUpdated": (
+        "Hi {name}, the details of your {ticket} ({request}) have been updated. "
+        "{visit}Contact us if anything looks wrong."
     ),
     "ticketResolved": (
         "Hi {name}, your {ticket} ({request}) has been resolved. "
@@ -3475,7 +3485,9 @@ def ensure_schema():
                 CREATE TABLE IF NOT EXISTS isp_client_notification_settings (
                   client_id CHAR(36) NOT NULL PRIMARY KEY,
                   account_created TINYINT NOT NULL DEFAULT 1,
+                  ticket_received TINYINT NOT NULL DEFAULT 1,
                   technician_assigned TINYINT NOT NULL DEFAULT 1,
+                  ticket_updated TINYINT NOT NULL DEFAULT 1,
                   ticket_resolved TINYINT NOT NULL DEFAULT 1,
                   ticket_failed TINYINT NOT NULL DEFAULT 1,
                   subscription_ending TINYINT NOT NULL DEFAULT 1,
@@ -3491,7 +3503,7 @@ def ensure_schema():
             )
             for column in (
                 "account_created", "technician_assigned", "access_adjusted", "maintenance",
-                "ticket_resolved", "ticket_failed",
+                "ticket_resolved", "ticket_failed", "ticket_received", "ticket_updated",
             ):
                 cursor.execute(f"SHOW COLUMNS FROM isp_client_notification_settings LIKE '{column}'")
                 if cursor.fetchone() is None:
@@ -4331,6 +4343,27 @@ def _ticket_notify_recipient(cursor, row):
     }
 
 
+def _notify_ticket_received(cursor, row, client_id):
+    """Acknowledge a ticket to its client — only called once the ticket is
+    client-visible (filed straight into the queue, or just approved)."""
+    import pppoe_notify
+
+    try:
+        recipient = _ticket_notify_recipient(cursor, row)
+        if recipient:
+            pppoe_notify.notify_ticket_client(
+                cursor,
+                client_id,
+                recipient,
+                "ticketReceived",
+                pppoe_notify.ticket_sms_values(row),
+                employee=_staff_name(cursor, row.get("staff_id")),
+                ref=str(row.get("id") or ""),
+            )
+    except Exception as error:
+        print(f"event=ticket-received-sms ticket={row.get('id')} error={error}", flush=True)
+
+
 def _notify_ticket_assigned(cursor, row, client_id, technician_id):
     """Tell the ticket's client a technician picked up or was allocated their job."""
     import pppoe_notify
@@ -4363,6 +4396,31 @@ def _notify_ticket_assigned(cursor, row, client_id, technician_id):
             )
     except Exception as error:
         print(f"event=ticket-assigned-sms ticket={row.get('id')} error={error}", flush=True)
+
+
+def _notify_ticket_edited(cursor, row, client_id, actor_id):
+    """Ticket edit — text the staff who filed or hold the ticket, and the
+    client once the ticket is past approval (a still-pending ticket was never
+    acknowledged to them)."""
+    import pppoe_notify
+
+    pppoe_notify.notify_ticket_status(cursor, row, "updated", actor_id=actor_id)
+    if _ticket_pending_approval(row):
+        return
+    try:
+        recipient = _ticket_notify_recipient(cursor, row)
+        if recipient:
+            pppoe_notify.notify_ticket_client(
+                cursor,
+                client_id,
+                recipient,
+                "ticketUpdated",
+                pppoe_notify.ticket_sms_values(row),
+                employee=_staff_name(cursor, actor_id),
+                ref=str(row.get("id") or ""),
+            )
+    except Exception as error:
+        print(f"event=ticket-edited-sms ticket={row.get('id')} error={error}", flush=True)
 
 
 def _claim_subscriber_staff(cursor, client_id, pppoe_username, staff_id):
@@ -7381,7 +7439,12 @@ document.getElementById('pay').onclick=async function(){{
                  needs_approval),
             )
         cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row_id,))
-        return {"onboarding": public_onboarding(cursor.fetchone())}
+        row = cursor.fetchone()
+        if not _ticket_pending_approval(row):
+            # Staff-filed tickets stay silent until approved — everyone else's
+            # filing is acknowledged to the client right away.
+            _notify_ticket_received(cursor, row, session["account_id"])
+        return {"onboarding": public_onboarding(row)}
 
     def change_onboarding(self, cursor, leaf, payload, token):
         row_id, _, action = leaf.partition("/")
@@ -7439,6 +7502,9 @@ document.getElementById('pay').onclick=async function(){{
                     (approver, row["id"]),
                 )
                 outcome = "approved"
+                # The ticket was silent while it waited — approval is the
+                # client's first word that their request is in the queue.
+                _notify_ticket_received(cursor, row, session["account_id"])
             import pppoe_notify
 
             pppoe_notify.notify_ticket_status(cursor, row, outcome, actor_id=session["opened_by"])
@@ -7585,6 +7651,10 @@ document.getElementById('pay').onclick=async function(){{
                 cursor.execute(
                     f"UPDATE isp_onboardings SET {assignments} WHERE id = %s",
                     (*updates.values(), row["id"]),
+                )
+                cursor.execute("SELECT * FROM isp_onboardings WHERE id = %s", (row_id,))
+                _notify_ticket_edited(
+                    cursor, cursor.fetchone(), session["account_id"], session["opened_by"]
                 )
         elif action == "reassign":
             if session["opened_by"]:
@@ -11377,13 +11447,16 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 INSERT INTO isp_client_notification_settings (
-                  client_id, account_created, technician_assigned, ticket_resolved, ticket_failed,
+                  client_id, account_created, ticket_received, technician_assigned, ticket_updated,
+                  ticket_resolved, ticket_failed,
                   subscription_ending, subscription_expired,
                   payment_received, account_activated, account_paused, access_adjusted, maintenance
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON DUPLICATE KEY UPDATE
                   account_created = VALUES(account_created),
+                  ticket_received = VALUES(ticket_received),
                   technician_assigned = VALUES(technician_assigned),
+                  ticket_updated = VALUES(ticket_updated),
                   ticket_resolved = VALUES(ticket_resolved),
                   ticket_failed = VALUES(ticket_failed),
                   subscription_ending = VALUES(subscription_ending),
@@ -11397,7 +11470,9 @@ document.getElementById('pay').onclick=async function(){{
                 (
                     client_id,
                     client_fields["accountCreated"],
+                    client_fields["ticketReceived"],
                     client_fields["technicianAssigned"],
+                    client_fields["ticketUpdated"],
                     client_fields["ticketResolved"],
                     client_fields["ticketFailed"],
                     client_fields["subscriptionEnding"],

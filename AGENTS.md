@@ -106,9 +106,13 @@ Tickets filed by non-dispatcher staff (`opened_by` is an
 stay `pendingApproval` until an approver (owner, manager, or customercare)
 posts `POST /api/client/onboardings/:id/approve` (`change_onboarding`), which
 stamps `approved_by`/`approved_at` and texts the filer a `ticketUpdated`
-"approved". While pending the ticket shows in the New queue with an "Awaiting
+"approved". Approving a fault ticket (or an onboarding ticket without
+provisioning fields) also texts the client `ticketReceived` — their first
+word that the request is in the queue. While pending the ticket shows in the
+New queue with an "Awaiting
 approval" badge but `claim`, `reassign`, and `onboard` all 409 — the first
-client SMS (`technicianAssigned`, `accountCreated`, …) can't fire. `close` is
+client SMS (`ticketReceived`, `technicianAssigned`, `accountCreated`, …)
+can't fire. `close` is
 still allowed so approvers can kill bogus filings; `_notify_ticket_closed` is
 skipped for never-approved tickets since the client was never told about them.
 `POST /api/client/onboardings` (the technician `/onboard` page) stores the
@@ -133,7 +137,16 @@ fields for an unregistered client. Onboarding tickets take the
 while the account is unprovisioned (`new`/`onboarding`) — at
 `pending_activation` they belong to the subscriber record and are frozen.
 Edits update the ticket row only (it's a snapshot — the linked subscriber is
-untouched) and send no SMS.
+untouched), then `_notify_ticket_edited` re-selects the row and texts the
+filer/assignee a `ticketUpdated` "updated" staff SMS plus the client a
+`ticketUpdated` SMS (`ticket_updated` toggle + template under Notification
+settings) — the client text is skipped while the ticket is still
+`pendingApproval` since it was never acknowledged to them.
+
+Dispatcher/owner-filed tickets are acknowledged at filing: `create_onboarding_ticket`
+texts the client `ticketReceived` (`ticket_received` toggle + template) when
+`needs_approval = 0`; staff-filed tickets get the same SMS on `approve`
+instead.
 
 ## Manual ticket close
 
@@ -162,7 +175,8 @@ queue" option). `notify_staff` skips the assignment SMS for non-active staff.
 
 ## Ticket SMS detail
 
-Every ticket SMS — client (`technicianAssigned`, `ticketResolved`,
+Every ticket SMS — client (`ticketReceived`, `technicianAssigned`,
+`ticketUpdated`, `ticketResolved`,
 `ticketFailed`) and employee (`ticketAssigned`, `ticketUpdated`) — is filled
 from `pppoe_notify.ticket_sms_values(row)`, which exposes `{ticket}`,
 `{client}`, `{phone}`, `{location}` (building + house), `{request}` (fault

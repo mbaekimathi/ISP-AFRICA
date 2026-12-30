@@ -16,7 +16,9 @@ export type IspMeNotificationKey =
 
 export type IspClientNotificationKey =
   | "accountCreated"
+  | "ticketReceived"
   | "technicianAssigned"
+  | "ticketUpdated"
   | "ticketResolved"
   | "ticketFailed"
   | "subscriptionEnding"
@@ -233,6 +235,17 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     group: "Billing",
   },
   {
+    key: "ticketReceived",
+    label: "Their ticket is received",
+    detail:
+      "Message the client as soon as a fault or onboarding ticket is filed for them — staff-filed tickets stay quiet until an approver signs off.",
+    channel: "sms",
+    placeholders: ["name", "ticket", "request", "visit", "phone", "location", "package", "date", "details"],
+    defaultMessage:
+      "Hi {name}, we have received your {ticket}: {request}. {visit}A technician will be assigned shortly.",
+    group: "Support & maintenance",
+  },
+  {
     key: "technicianAssigned",
     label: "A technician is allocated to their ticket",
     detail:
@@ -241,6 +254,17 @@ export const clientNotificationEvents: NotificationEventItem<IspClientNotificati
     placeholders: ["name", "technician", "ticket", "request", "visit", "phone", "location", "package", "date", "details"],
     defaultMessage:
       "Hi {name}, a technician, {technician}, has been assigned to your {ticket}: {request}. {visit}They will contact you shortly.",
+    group: "Support & maintenance",
+  },
+  {
+    key: "ticketUpdated",
+    label: "Their ticket details are edited",
+    detail:
+      "Message the client when staff edit their open ticket — e.g. a rescheduled visit or corrected location.",
+    channel: "sms",
+    placeholders: ["name", "ticket", "request", "visit", "phone", "location", "package", "date", "details"],
+    defaultMessage:
+      "Hi {name}, the details of your {ticket} ({request}) have been updated. {visit}Contact us if anything looks wrong.",
     group: "Support & maintenance",
   },
   {

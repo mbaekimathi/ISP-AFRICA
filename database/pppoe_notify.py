@@ -9,6 +9,7 @@ import gateway_store
 NOTIFY_SUBJECTS = {
     "accountCreated": "Account created",
     "accountActivated": "Account activated",
+    "ticketReceived": "Ticket received",
     "technicianAssigned": "Technician assigned",
     "ticketResolved": "Ticket resolved",
     "ticketFailed": "Ticket closed",
