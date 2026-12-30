@@ -13865,7 +13865,7 @@ DEFAULT_MANIFEST = {
     "short_name": "ISP CENTRIC",
     "description": "Manage subscribers, tickets, billing, and network operations — now with a chat-style assistant.",
     "id": "/",
-    "start_url": "/",
+    "start_url": "/login",
     "scope": "/",
     "display": "standalone",
     "orientation": "any",
