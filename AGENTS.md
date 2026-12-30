@@ -90,6 +90,14 @@ SMS still reaches unregistered clients. Both paths also take `scheduledDate`
 form) into `isp_onboardings.scheduled_date`, surfaced as `scheduledDate` on
 `public_onboarding` and the tickets report.
 
+Required ticket fields (create + edit): first name, phone (10–15 digits),
+building/location, and `faultDetails` for faults — last name, email, house,
+package stay optional. Onboarding tickets additionally require the PPPoE
+username/password (`clean_ticket_details` shares the contact rules across
+`create_onboarding_ticket` and the `update` action). The technician `/onboard`
+page (`create_onboarding`) is stricter — it provisions on approval, so it
+still requires last name, email, router, and package.
+
 ## Ticket approval
 
 Tickets filed by non-dispatcher staff (`opened_by` is an

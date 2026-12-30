@@ -111,7 +111,7 @@ const ONBOARD_FIELDS: {
   validate: (value: string) => string | null;
 }[] = [
   { key: "firstName", ask: "Client's *first name*?", validate: (v) => (v.trim().length >= 2 ? null : "At least 2 characters.") },
-  { key: "lastName", ask: "And the *last name*?", validate: (v) => (v.trim().length >= 2 ? null : "At least 2 characters.") },
+  { key: "lastName", ask: "And the *last name*? (or *skip*)", optional: true, validate: () => null },
   {
     key: "phone",
     ask: "Their *phone number*?",
@@ -120,12 +120,13 @@ const ONBOARD_FIELDS: {
       return digits.length >= 10 && digits.length <= 15 ? null : "10–15 digits please.";
     },
   },
+  { key: "buildingName", ask: "*Building / location*?", validate: (v) => (v.trim() ? null : "Required.") },
   {
     key: "email",
-    ask: "Their *email address*?",
+    ask: "Their *email address*? (or *skip*)",
+    optional: true,
     validate: (v) => (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v.trim()) ? null : "That doesn't look like an email."),
   },
-  { key: "buildingName", ask: "*Building name*? (or *skip*)", optional: true, validate: () => null },
   { key: "houseNumber", ask: "*House / unit number*? (or *skip*)", optional: true, validate: () => null },
   { key: "packageName", ask: "*Package name*? e.g. 10 Mbps Home (or *skip*)", optional: true, validate: () => null },
   {
@@ -844,7 +845,7 @@ export class Assistant {
     this.setFlow(threadId, { step: "ob-confirm", draft: full });
     return [
       bot(
-        `*New onboarding ticket*\n${full.firstName} ${full.lastName}\n${full.phone} · ${full.email}` +
+        `*New onboarding ticket*\n${`${full.firstName} ${full.lastName}`.trim()}\n${[full.phone, full.email].filter(Boolean).join(" · ")}` +
           `${full.buildingName || full.houseNumber ? `\n${[full.buildingName, full.houseNumber].filter(Boolean).join(", ")}` : ""}` +
           `${full.packageName ? `\nPackage: ${full.packageName}` : ""}\nPPPoE: ${full.pppoeUsername}\n\nCreate it?`,
         {

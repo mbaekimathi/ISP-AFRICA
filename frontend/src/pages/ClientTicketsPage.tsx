@@ -599,13 +599,17 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           return;
         }
       } else {
-        if (editDraft.firstName.trim().length < 2 || editDraft.lastName.trim().length < 2) {
-          setFormError("Enter the client's first and last name.");
+        if (editDraft.firstName.trim().length < 2) {
+          setFormError("Enter the client's first name.");
           return;
         }
         const digits = editDraft.phone.replace(/\D/g, "");
         if (digits.length < 10 || digits.length > 15) {
           setFormError("Enter a phone number with 10 to 15 digits.");
+          return;
+        }
+        if (!editDraft.buildingName.trim()) {
+          setFormError("Enter the client's location.");
           return;
         }
       }
@@ -629,8 +633,8 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           : {}),
       };
     } else {
-      if (editDraft.firstName.trim().length < 2 || editDraft.lastName.trim().length < 2) {
-        setFormError("Enter the client's first and last name.");
+      if (editDraft.firstName.trim().length < 2) {
+        setFormError("Enter the client's first name.");
         return;
       }
       const digits = editDraft.phone.replace(/\D/g, "");
@@ -638,7 +642,11 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
         setFormError("Enter a phone number with 10 to 15 digits.");
         return;
       }
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editDraft.email.trim())) {
+      if (!editDraft.buildingName.trim()) {
+        setFormError("Enter the client's location.");
+        return;
+      }
+      if (editDraft.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(editDraft.email.trim())) {
         setFormError("Enter a valid email address.");
         return;
       }
@@ -830,8 +838,8 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           return;
         }
       } else {
-        if (faultNew.firstName.trim().length < 2 || faultNew.lastName.trim().length < 2) {
-          setFormError("Enter the client's first and last name.");
+        if (faultNew.firstName.trim().length < 2) {
+          setFormError("Enter the client's first name.");
           return;
         }
         const digits = faultNew.phone.replace(/\D/g, "");
@@ -839,9 +847,35 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           setFormError("Enter a phone number with 10 to 15 digits.");
           return;
         }
+        if (!faultNew.buildingName.trim()) {
+          setFormError("Enter the client's location.");
+          return;
+        }
       }
       if (faultDetails.trim().length < 3) {
         setFormError("Describe the fault briefly.");
+        return;
+      }
+    } else {
+      if (ticket.firstName.trim().length < 2) {
+        setFormError("Enter the client's first name.");
+        return;
+      }
+      const digits = ticket.phone.replace(/\D/g, "");
+      if (digits.length < 10 || digits.length > 15) {
+        setFormError("Enter a phone number with 10 to 15 digits.");
+        return;
+      }
+      if (!ticket.buildingName.trim()) {
+        setFormError("Enter the client's location.");
+        return;
+      }
+      if (ticket.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(ticket.email.trim())) {
+        setFormError("Enter a valid email address.");
+        return;
+      }
+      if (ticket.pppoeUsername.trim().length < 3 || ticket.pppoePassword.trim().length < 4) {
+        setFormError("Enter the PPPoE username and password.");
         return;
       }
     }
@@ -1127,13 +1161,13 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                           <FormField id="tk-fault-first" label="First name">
                             <input id="tk-fault-first" className="field" value={faultNew.firstName} onChange={(e) => setFaultNewField("firstName", e.target.value)} />
                           </FormField>
-                          <FormField id="tk-fault-last" label="Last name">
+                          <FormField id="tk-fault-last" label="Last name" hint="Optional">
                             <input id="tk-fault-last" className="field" value={faultNew.lastName} onChange={(e) => setFaultNewField("lastName", e.target.value)} />
                           </FormField>
                           <FormField id="tk-fault-phone" label="Phone number">
                             <input id="tk-fault-phone" className="field" value={faultNew.phone} onChange={(e) => setFaultNewField("phone", e.target.value)} />
                           </FormField>
-                          <FormField id="tk-fault-building" label="Building / location" hint="Optional">
+                          <FormField id="tk-fault-building" label="Building / location">
                             <input id="tk-fault-building" className="field" value={faultNew.buildingName} onChange={(e) => setFaultNewField("buildingName", e.target.value)} />
                           </FormField>
                           <FormField id="tk-fault-house" label="House number" hint="Optional">
@@ -1255,16 +1289,16 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                     <FormField id="tk-first" label="First name">
                       <input id="tk-first" className="field" value={ticket.firstName} onChange={(e) => setTicketField("firstName", e.target.value)} />
                     </FormField>
-                    <FormField id="tk-last" label="Last name">
+                    <FormField id="tk-last" label="Last name" hint="Optional">
                       <input id="tk-last" className="field" value={ticket.lastName} onChange={(e) => setTicketField("lastName", e.target.value)} />
                     </FormField>
                     <FormField id="tk-phone" label="Phone number">
                       <input id="tk-phone" className="field" value={ticket.phone} onChange={(e) => setTicketField("phone", e.target.value)} />
                     </FormField>
-                    <FormField id="tk-email" label="Email">
+                    <FormField id="tk-email" label="Email" hint="Optional">
                       <input id="tk-email" className="field" type="email" value={ticket.email} onChange={(e) => setTicketField("email", e.target.value)} />
                     </FormField>
-                    <FormField id="tk-building" label="Building name" hint="Optional">
+                    <FormField id="tk-building" label="Building name">
                       <input id="tk-building" className="field" value={ticket.buildingName} onChange={(e) => setTicketField("buildingName", e.target.value)} />
                     </FormField>
                     <FormField id="tk-house" label="House number" hint="Optional">
@@ -1816,7 +1850,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                         <FormField id="ed-fault-first" label="First name">
                           <input id="ed-fault-first" className="field" value={editDraft.firstName} onChange={(e) => setEditField("firstName", e.target.value)} />
                         </FormField>
-                        <FormField id="ed-fault-last" label="Last name">
+                        <FormField id="ed-fault-last" label="Last name" hint="Optional">
                           <input id="ed-fault-last" className="field" value={editDraft.lastName} onChange={(e) => setEditField("lastName", e.target.value)} />
                         </FormField>
                         <FormField id="ed-fault-phone" label="Phone number">
@@ -1825,7 +1859,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                         <FormField id="ed-fault-email" label="Email" hint="Optional">
                           <input id="ed-fault-email" className="field" type="email" value={editDraft.email} onChange={(e) => setEditField("email", e.target.value)} />
                         </FormField>
-                        <FormField id="ed-fault-building" label="Building / location" hint="Optional">
+                        <FormField id="ed-fault-building" label="Building / location">
                           <input id="ed-fault-building" className="field" value={editDraft.buildingName} onChange={(e) => setEditField("buildingName", e.target.value)} />
                         </FormField>
                         <FormField id="ed-fault-house" label="House number" hint="Optional">
@@ -1953,16 +1987,16 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
                       <FormField id="ed-first" label="First name">
                         <input id="ed-first" className="field" value={editDraft.firstName} onChange={(e) => setEditField("firstName", e.target.value)} />
                       </FormField>
-                      <FormField id="ed-last" label="Last name">
+                      <FormField id="ed-last" label="Last name" hint="Optional">
                         <input id="ed-last" className="field" value={editDraft.lastName} onChange={(e) => setEditField("lastName", e.target.value)} />
                       </FormField>
                       <FormField id="ed-phone" label="Phone number">
                         <input id="ed-phone" className="field" value={editDraft.phone} onChange={(e) => setEditField("phone", e.target.value)} />
                       </FormField>
-                      <FormField id="ed-email" label="Email">
+                      <FormField id="ed-email" label="Email" hint="Optional">
                         <input id="ed-email" className="field" type="email" value={editDraft.email} onChange={(e) => setEditField("email", e.target.value)} />
                       </FormField>
-                      <FormField id="ed-building" label="Building name" hint="Optional">
+                      <FormField id="ed-building" label="Building name">
                         <input id="ed-building" className="field" value={editDraft.buildingName} onChange={(e) => setEditField("buildingName", e.target.value)} />
                       </FormField>
                       <FormField id="ed-house" label="House number" hint="Optional">

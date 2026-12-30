@@ -7064,19 +7064,22 @@ document.getElementById('pay').onclick=async function(){{
         last = str(payload.get("lastName", "")).strip()[:60]
         phone = str(payload.get("phone", "")).strip()[:20]
         email = str(payload.get("email", "")).strip()[:120]
-        if len(first) < 2 or len(last) < 2:
-            raise ApiError(400, "Enter the client's first and last name.")
+        building = str(payload.get("buildingName", "")).strip()[:120]
+        if len(first) < 2:
+            raise ApiError(400, "Enter the client's first name.")
         digits = re.sub(r"\D", "", phone)
         if len(digits) < 10 or len(digits) > 15:
             raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
-        if not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
+        if not building:
+            raise ApiError(400, "Enter the client's location.")
+        if email and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
             raise ApiError(400, "Enter a valid email address.")
         return {
             "first": first,
             "last": last,
             "phone": phone,
             "email": email,
-            "building": str(payload.get("buildingName", "")).strip()[:120],
+            "building": building,
             "house": str(payload.get("houseNumber", "")).strip()[:40],
             "package_name": str(payload.get("packageName", "")).strip()[:120],
         }
@@ -7148,11 +7151,13 @@ document.getElementById('pay').onclick=async function(){{
                 email = str(payload.get("email", "")).strip()[:120]
                 building = str(payload.get("buildingName", "")).strip()[:120]
                 house = str(payload.get("houseNumber", "")).strip()[:40]
-                if len(first) < 2 or len(last) < 2:
-                    raise ApiError(400, "Enter the client's first and last name.")
+                if len(first) < 2:
+                    raise ApiError(400, "Enter the client's first name.")
                 digits = re.sub(r"\D", "", phone)
                 if len(digits) < 10 or len(digits) > 15:
                     raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
+                if not building:
+                    raise ApiError(400, "Enter the client's location.")
                 if email and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
                     raise ApiError(400, "Enter a valid email address.")
                 cursor.execute(
@@ -7310,11 +7315,14 @@ document.getElementById('pay').onclick=async function(){{
                     last = str(payload.get("lastName", "")).strip()[:60]
                     phone = str(payload.get("phone", "")).strip()[:20]
                     email = str(payload.get("email", "")).strip()[:120]
-                    if len(first) < 2 or len(last) < 2:
-                        raise ApiError(400, "Enter the client's first and last name.")
+                    building = str(payload.get("buildingName", "")).strip()[:120]
+                    if len(first) < 2:
+                        raise ApiError(400, "Enter the client's first name.")
                     digits = re.sub(r"\D", "", phone)
                     if len(digits) < 10 or len(digits) > 15:
                         raise ApiError(400, "Enter a phone number with 10 to 15 digits.")
+                    if not building:
+                        raise ApiError(400, "Enter the client's location.")
                     if email and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", email):
                         raise ApiError(400, "Enter a valid email address.")
                     updates.update(
@@ -7323,7 +7331,7 @@ document.getElementById('pay').onclick=async function(){{
                             "last_name": last,
                             "phone": phone,
                             "email": email,
-                            "building_name": str(payload.get("buildingName", "")).strip()[:120],
+                            "building_name": building,
                             "house_number": str(payload.get("houseNumber", "")).strip()[:40],
                             "fault_client": f"{first} {last}".strip()[:120],
                             "fault_client_id": None,
