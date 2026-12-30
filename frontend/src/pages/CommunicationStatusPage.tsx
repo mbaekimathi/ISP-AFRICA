@@ -17,6 +17,7 @@ import type { Channel, CommunicationRecord } from "@/components/communication/Co
 import { ComposeMessageDialog } from "@/components/communication/ComposeMessageDialog";
 import { LinkButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
+import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -37,6 +38,9 @@ type Dispatch = {
   channel: Channel;
   source: Source;
   recipient: string;
+  recipientName: string;
+  recipientKind: string;
+  recipientDetail: string;
   subject: string;
   detail: string;
   ok: boolean;
@@ -76,6 +80,21 @@ const filters: { filter: Filter; label: string }[] = [
   { filter: "email", label: "Email" },
   { filter: "failed", label: "Failed" },
 ];
+
+const recipientKinds: Record<string, { label: string; tone: StatusTone }> = {
+  employee: { label: "Employee", tone: "pending" },
+  client: { label: "Client", tone: "neutral" },
+  owner: { label: "Owner", tone: "due" },
+};
+
+function recipientCaption(item: Dispatch): string {
+  const parts = [
+    item.recipientName,
+    item.recipientDetail,
+    item.recipientName ? item.recipient : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : item.recipient || "unknown recipient";
+}
 
 /** Mirror of the server's load_active_channel — which record would actually send. */
 function activeChannel(settings: ChannelSettings | undefined): CommunicationRecord | null {
@@ -389,80 +408,183 @@ export function CommunicationStatusPage() {
           />
         </div>
       ) : (
-        <div className="mt-3 grid gap-3">
-          {visible.map((item, index) => {
-            const meta = channels.find((entry) => entry.channel === item.channel);
-            const Icon = meta?.icon ?? Send;
-            return (
-              <article
-                key={item.id}
-                className="panel animate-rise flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:gap-4"
-                style={{ "--rise-delay": `${Math.min(index, 12) * 30}ms` } as CSSProperties}
-              >
-                <span
-                  className={cn("icon-tile h-9 w-9 shrink-0", meta?.tile ?? "icon-tile-muted")}
-                  aria-hidden="true"
+        <>
+          {/* ---- mobile & tablet: card list ---- */}
+          <div className="mt-3 grid gap-3 lg:hidden">
+            {visible.map((item, index) => {
+              const meta = channels.find((entry) => entry.channel === item.channel);
+              const Icon = meta?.icon ?? Send;
+              const kind = recipientKinds[item.recipientKind];
+              return (
+                <article
+                  key={item.id}
+                  className="panel animate-rise flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:gap-4"
+                  style={{ "--rise-delay": `${Math.min(index, 12) * 30}ms` } as CSSProperties}
                 >
-                  <Icon className="h-4 w-4" />
-                </span>
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                    <p className="truncate text-sm font-semibold tracking-tight">
-                      {item.subject || "Notification"}
+                  <span
+                    className={cn("icon-tile h-9 w-9 shrink-0", meta?.tile ?? "icon-tile-muted")}
+                    aria-hidden="true"
+                  >
+                    <Icon className="h-4 w-4" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <p className="truncate text-sm font-semibold tracking-tight">
+                        {item.subject || "Notification"}
+                      </p>
+                      <StatusBadge tone={item.ok ? "active" : "error"}>
+                        {item.ok ? "Sent" : "Failed"}
+                      </StatusBadge>
+                      {kind ? <StatusBadge tone={kind.tone}>{kind.label}</StatusBadge> : null}
+                      {item.source === "company" ? (
+                        <StatusBadge tone="neutral">Company API</StatusBadge>
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 truncate text-caption text-muted-foreground">
+                      {meta?.label ?? item.channel} → {recipientCaption(item)}
                     </p>
-                    {item.ok ? (
-                      <span className="rounded-full border border-success-border bg-success-soft/70 px-2 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-success">
-                        Sent
-                      </span>
-                    ) : (
-                      <span className="rounded-full border border-destructive/30 bg-destructive/10 px-2 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-destructive">
-                        Failed
-                      </span>
-                    )}
-                    {item.source === "company" ? (
-                      <span className="rounded-full bg-surface-muted px-2 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                        Company API
-                      </span>
+                    {item.reason ? (
+                      <p
+                        className={cn(
+                          "mt-1 text-xs leading-5",
+                          item.ok ? "text-muted-foreground" : "text-destructive",
+                        )}
+                      >
+                        {item.reason}
+                      </p>
+                    ) : null}
+                    {resendNotes[item.id] ? (
+                      <p className="mt-1 text-xs leading-5 text-muted-foreground">
+                        {resendNotes[item.id]}
+                      </p>
                     ) : null}
                   </div>
-                  <p className="mt-0.5 truncate text-caption text-muted-foreground">
-                    {meta?.label ?? item.channel} → {item.recipient || "unknown recipient"}
-                  </p>
-                  {item.reason ? (
-                    <p
-                      className={cn(
-                        "mt-1 text-xs leading-5",
-                        item.ok ? "text-muted-foreground" : "text-destructive",
-                      )}
-                    >
-                      {item.reason}
-                    </p>
-                  ) : null}
-                  {resendNotes[item.id] ? (
-                    <p className="mt-1 text-xs leading-5 text-muted-foreground">
-                      {resendNotes[item.id]}
-                    </p>
-                  ) : null}
-                </div>
-                <div className="flex items-center gap-3 pl-12 sm:shrink-0 sm:flex-col sm:items-end sm:gap-1 sm:pl-0">
-                  {!item.ok ? (
-                    <button
-                      type="button"
-                      disabled={resending[item.id]}
-                      onClick={() => resend(item)}
-                      className="text-sm font-medium text-primary hover:underline disabled:opacity-60"
-                    >
-                      {resending[item.id] ? "Resending…" : "Resend"}
-                    </button>
-                  ) : null}
-                  <span className="ml-auto text-xs tabular text-muted-foreground sm:ml-0">
-                    {item.at ?? ""}
-                  </span>
-                </div>
-              </article>
-            );
-          })}
-        </div>
+                  <div className="flex items-center gap-3 pl-12 sm:shrink-0 sm:flex-col sm:items-end sm:gap-1 sm:pl-0">
+                    {!item.ok ? (
+                      <button
+                        type="button"
+                        disabled={resending[item.id]}
+                        onClick={() => resend(item)}
+                        className="text-sm font-medium text-primary hover:underline disabled:opacity-60"
+                      >
+                        {resending[item.id] ? "Resending…" : "Resend"}
+                      </button>
+                    ) : null}
+                    <span className="ml-auto text-xs tabular text-muted-foreground sm:ml-0">
+                      {item.at ?? ""}
+                    </span>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {/* ---- desktop: rows & columns ---- */}
+          <div className="table-wrap mt-3 hidden lg:block">
+            <table className="data-table min-w-[60rem]">
+              <thead>
+                <tr>
+                  <th className="px-4 py-3 font-medium">Message</th>
+                  <th className="px-4 py-3 font-medium">Recipient</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Sent</th>
+                  <th className="px-4 py-3 text-right font-medium">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {visible.map((item) => {
+                  const meta = channels.find((entry) => entry.channel === item.channel);
+                  const Icon = meta?.icon ?? Send;
+                  const kind = recipientKinds[item.recipientKind];
+                  return (
+                    <tr key={item.id}>
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="flex items-center gap-3">
+                          <span
+                            className={cn(
+                              "icon-tile h-9 w-9 shrink-0",
+                              meta?.tile ?? "icon-tile-muted",
+                            )}
+                            aria-hidden="true"
+                          >
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <p className="truncate font-semibold text-foreground">
+                              {item.subject || "Notification"}
+                            </p>
+                            <p className="mt-0.5 text-xs text-muted-foreground">
+                              {meta?.label ?? item.channel}
+                            </p>
+                          </div>
+                        </div>
+                      </td>
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="font-semibold text-foreground">
+                            {item.recipientName || item.recipient || "Unknown recipient"}
+                          </p>
+                          {kind ? <StatusBadge tone={kind.tone}>{kind.label}</StatusBadge> : null}
+                        </div>
+                        {[item.recipientDetail, item.recipientName ? item.recipient : ""].some(
+                          Boolean,
+                        ) ? (
+                          <p className="mt-0.5 text-xs text-muted-foreground">
+                            {[item.recipientDetail, item.recipientName ? item.recipient : ""]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="px-4 py-3.5 align-top">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <StatusBadge tone={item.ok ? "active" : "error"}>
+                            {item.ok ? "Sent" : "Failed"}
+                          </StatusBadge>
+                          {item.source === "company" ? (
+                            <StatusBadge tone="neutral">Company API</StatusBadge>
+                          ) : null}
+                        </div>
+                        {item.reason ? (
+                          <p
+                            className={cn(
+                              "mt-1 max-w-72 text-xs leading-5",
+                              item.ok ? "text-muted-foreground" : "text-destructive",
+                            )}
+                          >
+                            {item.reason}
+                          </p>
+                        ) : null}
+                        {resendNotes[item.id] ? (
+                          <p className="mt-1 max-w-72 text-xs leading-5 text-muted-foreground">
+                            {resendNotes[item.id]}
+                          </p>
+                        ) : null}
+                      </td>
+                      <td className="whitespace-nowrap px-4 py-3.5 align-top text-xs tabular text-muted-foreground">
+                        {item.at ?? ""}
+                      </td>
+                      <td className="px-4 py-3.5 text-right align-top">
+                        {!item.ok ? (
+                          <button
+                            type="button"
+                            disabled={resending[item.id]}
+                            onClick={() => resend(item)}
+                            className="text-sm font-medium text-primary hover:underline disabled:opacity-60"
+                          >
+                            {resending[item.id] ? "Resending…" : "Resend"}
+                          </button>
+                        ) : (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
       <ComposeMessageDialog
         open={composeOpen}

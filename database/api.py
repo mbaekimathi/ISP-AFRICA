@@ -1458,6 +1458,114 @@ def log_communication_dispatch(cursor, client_id, channel, source, recipient, su
         pass
 
 
+def dispatch_contact_keys(value):
+    """The lookup keys a stored phone/email shares with a dispatch recipient —
+    phones reduce to the canonical 254… form so '0712…' matches '+254712…'."""
+    value = str(value or "").strip()
+    if not value:
+        return ()
+    if "@" in value:
+        return (("email", value.lower()),)
+    normalized = pppoe_service.normalize_phone(value)
+    if normalized:
+        return (("phone", normalized),)
+    digits = "".join(character for character in value if character.isdigit())
+    return (("digits", digits),) if digits else ()
+
+
+def tag_dispatch_recipients(cursor, client_id, dispatches):
+    """Attach who each logged dispatch was addressed to — an employee (with
+    their role), a client (PPPoE subscriber or hotspot buyer), or the account
+    owner — so the status page shows the person behind the phone or email."""
+    phones, emails = set(), set()
+    for row in dispatches:
+        value = str(row.get("recipient") or "").strip()
+        if not value:
+            continue
+        if "@" in value:
+            emails.add(value.lower())
+        else:
+            phones.update(pppoe_service.phone_variants(value) or {value})
+    people = {}
+    clauses, params = [], []
+    if phones:
+        clauses.append(f"phone IN ({', '.join(['%s'] * len(phones))})")
+        params += sorted(phones)
+    if emails:
+        clauses.append(f"email IN ({', '.join(['%s'] * len(emails))})")
+        params += sorted(emails)
+    if not clauses:
+        return
+
+    def remember(record, kind, detail=""):
+        person = {
+            "name": f"{record.get('first_name') or ''} {record.get('last_name') or ''}".strip(),
+            "kind": kind,
+            "detail": detail,
+        }
+        keys = dispatch_contact_keys(record.get("phone")) + dispatch_contact_keys(
+            record.get("email")
+        )
+        for key in keys:
+            people.setdefault(key, person)
+
+    where = " OR ".join(clauses)
+    cursor.execute(
+        f"""
+        SELECT first_name, last_name, phone, email, role
+        FROM isp_client_employees
+        WHERE client_id = %s AND ({where})
+        """,
+        [client_id, *params],
+    )
+    for record in cursor.fetchall():
+        remember(
+            record,
+            "employee",
+            CLIENT_STAFF_ROLE_LABELS.get(record.get("role")) or "ISP employee",
+        )
+    cursor.execute(
+        f"""
+        SELECT first_name, last_name, phone, email
+        FROM pppoe_subscribers
+        WHERE client_id = %s AND ({where})
+        """,
+        [client_id, *params],
+    )
+    for record in cursor.fetchall():
+        remember(record, "client")
+    cursor.execute(
+        "SELECT first_name, last_name, phone, email FROM isp_clients WHERE id = %s",
+        (client_id,),
+    )
+    owner = cursor.fetchone()
+    if owner:
+        remember(owner, "owner", "Account owner")
+    if phones:
+        marks = ", ".join(["%s"] * len(phones))
+        cursor.execute(
+            f"""
+            SELECT DISTINCT phone FROM hotspot_purchases
+            WHERE client_id = %s AND phone IN ({marks})
+            """,
+            [client_id, *sorted(phones)],
+        )
+        for record in cursor.fetchall():
+            remember(record, "client", "Hotspot")
+    for row in dispatches:
+        person = next(
+            (
+                people[key]
+                for key in dispatch_contact_keys(row.get("recipient"))
+                if key in people
+            ),
+            None,
+        )
+        row["recipientName"] = (person or {}).get("name", "")
+        row["recipientKind"] = (person or {}).get("kind", "")
+        row["recipientDetail"] = (person or {}).get("detail", "")
+
+
 def deliver_client_message(cursor, client_id, channel, service, subject, message, ids):
     """Resolve the selected PPPoE/hotspot recipients and deliver one composed
     message to each — shared by immediate sends and the scheduled-message
@@ -10827,6 +10935,7 @@ document.getElementById('pay').onclick=async function(){{
             }
             for row in cursor.fetchall()
         ]
+        tag_dispatch_recipients(cursor, client_id, dispatches)
         cursor.execute(
             """
             SELECT id, channel, service, subject, message, recipient_count, scheduled_at, status
