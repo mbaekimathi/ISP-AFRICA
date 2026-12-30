@@ -1,17 +1,17 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { Navigate } from "react-router-dom";
-import { Bell, BellRing, CheckCheck, Router, Server, Settings2, Users, Wallet } from "lucide-react";
+import { Bell, BellRing, CheckCheck, Router, Server, Users, Wallet } from "lucide-react";
 import {
   NotificationFeed,
   type FeedNotification,
   type NotificationCategoryMeta,
 } from "@/components/notifications/NotificationFeed";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
-import { clientPage } from "@/lib/accounts";
+
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
 
@@ -139,13 +139,6 @@ export function IspNotificationsPage() {
     return <Navigate to="/account" replace />;
   }
 
-  const detailLink = (item: NotificationItem) => {
-    const cat = categoryOf(item.kind);
-    if (cat === "mikrotik") return { to: clientPage(user, "/mikrotiks"), label: "Open MikroTiks" };
-    if (cat === "clients") return { to: clientPage(user, "/clients"), label: "Open clients" };
-    if (cat === "billing") return { to: clientPage(user, "/billings"), label: "Open billings" };
-    return { to: clientPage(user, "/account/settings"), label: "System performance" };
-  };
 
   const unread = items.filter((item) => !item.read).length;
   const ongoing = items.filter((item) => item.open).length;
@@ -178,10 +171,6 @@ export function IspNotificationsPage() {
                 Mark all read
               </SecondaryButton>
             ) : null}
-            <PrimaryButton to={clientPage(user, "/account/settings/isp-notifications/settings")}>
-              <Settings2 className="h-4 w-4" aria-hidden="true" />
-              Notification settings
-            </PrimaryButton>
           </div>
         </div>
       </section>
@@ -248,7 +237,7 @@ export function IspNotificationsPage() {
             categoryOf={categoryOf}
             onOpenItem={openItem}
             onMarkAllRead={markAllRead}
-            detailLink={detailLink}
+
             emptyNewDescription="New alerts for this account will show up here."
           />
         </>

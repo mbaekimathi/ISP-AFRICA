@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Eraser } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
 import { DestructiveButton, SecondaryButton } from "@/components/ui/Buttons";
@@ -26,6 +26,7 @@ type ConfirmResult = {
 };
 
 export function BillingResetConfirmPage() {
+  const navigate = useNavigate();
   usePageMeta("Confirm billing reset — ISP CENTRIC", "Confirm a billing ledger reset from email.");
   const { token = "" } = useParams();
   const [summary, setSummary] = useState<ResetSummary | null>(null);
@@ -163,7 +164,7 @@ export function BillingResetConfirmPage() {
           ) : null}
 
           <div className="mt-6">
-            <SecondaryButton to="/login">Back to sign in</SecondaryButton>
+            <SecondaryButton type="button" onClick={() => navigate("/login")}>Back to sign in</SecondaryButton>
           </div>
         </section>
       </div>

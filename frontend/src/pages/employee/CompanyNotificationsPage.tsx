@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from "react";
 import { Navigate } from "react-router-dom";
-import { Bell, BellRing, CheckCheck, Router, Server, Settings2, Users, Wallet } from "lucide-react";
+import { Bell, BellRing, CheckCheck, Router, Server, Users, Wallet } from "lucide-react";
 import {
   NotificationFeed,
   type FeedNotification,
   type NotificationCategoryMeta,
 } from "@/components/notifications/NotificationFeed";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
-import { employeePage } from "@/lib/employees";
+
 import { cn } from "@/lib/cn";
 import { playChime } from "@/lib/pushAlerts";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
@@ -140,14 +140,6 @@ export function CompanyNotificationsPage() {
     return <Navigate to="/employee/account" replace />;
   }
 
-  const detailLink = (item: NotificationItem) => {
-    const cat = categoryOf(item.kind);
-    if (cat === "clients" || cat === "mikrotik")
-      return { to: employeePage(employee, "/clients"), label: "Open ISP clients" };
-    if (cat === "billing")
-      return { to: employeePage(employee, "/company-settings/billings"), label: "Open billings" };
-    return { to: employeePage(employee, "/performance"), label: "System performance" };
-  };
 
   const unread = items.filter((item) => !item.read).length;
   const ongoing = items.filter((item) => item.open).length;
@@ -180,10 +172,6 @@ export function CompanyNotificationsPage() {
                 Mark all read
               </SecondaryButton>
             ) : null}
-            <PrimaryButton to={employeePage(employee, "/company-settings/notifications/settings")}>
-              <Settings2 className="h-4 w-4" aria-hidden="true" />
-              Notification settings
-            </PrimaryButton>
           </div>
         </div>
       </section>
@@ -250,7 +238,7 @@ export function CompanyNotificationsPage() {
             categoryOf={categoryOf}
             onOpenItem={(item) => markRead({ itemIds: [item.id] })}
             onMarkAllRead={() => markRead({ all: true })}
-            detailLink={detailLink}
+
             emptyNewDescription="New company alerts will show up here."
           />
         </>

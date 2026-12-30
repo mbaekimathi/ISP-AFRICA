@@ -1,8 +1,8 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { ArrowLeft, Banknote, Wallet } from "lucide-react";
+import { ArrowLeft, Banknote, ChevronRight, Wallet } from "lucide-react";
 import type { FormEvent, ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { DetailGrid, PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
@@ -94,6 +94,7 @@ function MemberBadges({ entry }: { entry: PayrollEmployee }) {
 }
 
 export function PayrollPage() {
+  const navigate = useNavigate();
   usePageMeta("Payroll — ISP CENTRIC", "Pay employees and track loans and advances.");
   const { user } = useAuth();
   const [employees, setEmployees] = useState<PayrollEmployee[] | null>(null);
@@ -132,18 +133,7 @@ export function PayrollPage() {
   return (
     <div className="page-shell py-8">
       <PageHeader title="Payroll" description="Pay employees and track loans and advances." />
-      <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <nav className="flex flex-wrap gap-2" aria-label="HR views">
-          <SecondaryButton to={user ? clientPage(user, "/hr") : "/hr"}>Employees</SecondaryButton>
-          <SecondaryButton to={user ? clientPage(user, "/hr/performance") : "/hr/performance"}>
-            Performance
-          </SecondaryButton>
-          <SecondaryButton to={user ? clientPage(user, "/hr/payroll") : "/hr/payroll"} aria-current="page">
-            Payroll
-          </SecondaryButton>
-        </nav>
-      </div>
-      <div className="mt-4 grid gap-3 sm:grid-cols-3">
+      <div className="mt-6 grid gap-3 sm:grid-cols-3">
         <StatCard
           label="Base pay"
           value={formatMoney(baseTotal)}
@@ -175,7 +165,15 @@ export function PayrollPage() {
         {employees?.map((entry) => (
           <li
             key={entry.staff.id}
-            className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-fast ease-out hover:bg-surface-muted/50"
+            role="link"
+            tabIndex={0}
+            onClick={() => navigate(user ? clientPage(user, `/hr/payroll/${entry.staff.id}`) : `/hr/payroll/${entry.staff.id}`)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" || event.key === " ") {
+                navigate(user ? clientPage(user, `/hr/payroll/${entry.staff.id}`) : `/hr/payroll/${entry.staff.id}`);
+              }
+            }}
+            className="flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-fast ease-out hover:bg-surface-muted/50"
           >
             <div className="flex min-w-0 items-center gap-3">
               <img
@@ -198,11 +196,10 @@ export function PayrollPage() {
                 ) : null}
               </div>
             </div>
-            <SecondaryButton
-              to={user ? clientPage(user, `/hr/payroll/${entry.staff.id}`) : `/hr/payroll/${entry.staff.id}`}
-            >
+            <span className="inline-flex items-center gap-1 text-sm font-medium text-primary">
               {entry.account ? "Open payroll" : "Register"}
-            </SecondaryButton>
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </span>
           </li>
         ))}
       </ul>
@@ -324,6 +321,7 @@ function SectionCard({ title, action, children }: { title: string; action?: Reac
 }
 
 export function PayrollAccountPage() {
+  const navigate = useNavigate();
   usePageMeta("Payroll account — ISP CENTRIC", "Employee payroll details and payments.");
   const { user } = useAuth();
   const { staffId } = useParams();
@@ -469,13 +467,14 @@ export function PayrollAccountPage() {
     <div className="page-shell py-8">
       <PageHeader title="Payroll account" />
       <nav className="mt-2" aria-label="Payroll">
-        <Link
-          to={payrollTo}
+        <button
+          type="button"
+          onClick={() => navigate(payrollTo)}
           className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Payroll
-        </Link>
+        </button>
       </nav>
       {!view && !error ? (
         <div className="panel mt-6 px-4 py-6" aria-hidden="true">

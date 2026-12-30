@@ -1,6 +1,5 @@
 import { useMemo, useState } from "react";
-import { ArrowRight, Bell, CheckCheck, ChevronDown, type LucideIcon } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Bell, CheckCheck, ChevronDown, type LucideIcon } from "lucide-react";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { cn } from "@/lib/cn";
 
@@ -22,7 +21,6 @@ export type NotificationCategoryMeta = {
 
 type StatusKey = "new" | "read";
 
-export type NotificationDetailLink = { to: string; label: string };
 
 function fullWhen(at: string | null) {
   return at ? at.replace("T", " ").slice(0, 16) : "—";
@@ -84,7 +82,6 @@ export function NotificationFeed<C extends string>({
   categoryOf,
   onOpenItem,
   onMarkAllRead,
-  detailLink,
   emptyNewDescription = "New alerts will show up here.",
   emptyReadDescription = "Notifications you open will be listed here.",
   emptyCategoryDescription = "No notifications in this category.",
@@ -96,7 +93,6 @@ export function NotificationFeed<C extends string>({
   categoryOf: (kind: string) => C;
   onOpenItem: (item: FeedNotification) => void;
   onMarkAllRead: () => void;
-  detailLink?: (item: FeedNotification) => NotificationDetailLink | null;
   emptyNewDescription?: string;
   emptyReadDescription?: string;
   emptyCategoryDescription?: string;
@@ -264,7 +260,6 @@ export function NotificationFeed<C extends string>({
                   const expanded = expandedIds.has(item.id);
                   const meta = categories[categoryOf(item.kind)];
                   const Icon = meta.icon;
-                  const link = expanded && detailLink ? detailLink(item) : null;
                   return (
                     <li key={item.id}>
                       <article
@@ -376,15 +371,6 @@ export function NotificationFeed<C extends string>({
                               >
                                 Ref {item.id.length > 12 ? `${item.id.slice(0, 12)}…` : item.id}
                               </span>
-                              {link ? (
-                                <Link
-                                  to={link.to}
-                                  className="inline-flex items-center gap-1 text-xs font-semibold text-primary transition duration-fast ease-out hover:underline"
-                                >
-                                  {link.label}
-                                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                                </Link>
-                              ) : null}
                             </div>
                           </div>
                         ) : null}

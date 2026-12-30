@@ -1,6 +1,6 @@
 import { Activity, AlertTriangle, ArrowDownToLine, ArrowUpFromLine, Clock, Cpu, Database, Gauge, HardDrive, MemoryStick, Router, Users, Wifi } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { formatBytes, formatDuration, latencyTone, MetricCard, openDropFor, percentTone, Sparkline, type HealthDrop, type MetricTone } from "@/components/performance/MetricCard";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
@@ -670,14 +670,6 @@ export function AccountSettingsPage() {
                 : "No routers are saved on this account yet."}
             </p>
           </div>
-          {devices.length ? (
-            <Link
-              to={user ? clientPage(user, "/mikrotiks") : "/mikrotiks"}
-              className="text-xs font-semibold text-primary hover:underline"
-            >
-              Manage routers
-            </Link>
-          ) : null}
         </div>
         {saved.error ? (
           <p className="notice mt-4" role="alert">
@@ -770,6 +762,7 @@ function RouterCard({
   now: number;
   href: string;
 }) {
+  const navigate = useNavigate();
   const connection = connectionTone(device.tunnelStatus);
   const cpu = live?.reachable ? parseLoad(live.cpuLoad) : null;
   const memory = live?.reachable ? memoryPercent(live) : null;
@@ -912,9 +905,13 @@ function RouterCard({
         )}
 
         <div className="mt-auto flex items-center justify-between gap-3 pt-4">
-          <Link to={href} className="text-xs font-semibold text-primary hover:underline">
+          <button
+            type="button"
+            onClick={() => navigate(href)}
+            className="text-xs font-semibold text-primary hover:underline"
+          >
             Open live view
-          </Link>
+          </button>
           {device.apiReady ? (
             <span className="text-[0.65rem] tabular text-muted-foreground" title={live?.checkedAt ? `Router read at ${live.checkedAt}` : undefined}>
               {readAt ? (stale ? `last read ${formatAge(now - readAt)}` : `read ${formatAge(now - readAt)}`) : "reading…"}

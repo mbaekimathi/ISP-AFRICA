@@ -41,6 +41,8 @@ type Dispatch = {
   recipientName: string;
   recipientKind: string;
   recipientDetail: string;
+  employee: string;
+  client: string;
   subject: string;
   detail: string;
   ok: boolean;
@@ -443,6 +445,16 @@ export function CommunicationStatusPage() {
                     <p className="mt-0.5 truncate text-caption text-muted-foreground">
                       {meta?.label ?? item.channel} → {recipientCaption(item)}
                     </p>
+                    {item.employee || item.client ? (
+                      <p className="mt-0.5 truncate text-caption text-muted-foreground">
+                        {[
+                          item.employee ? `Employee: ${item.employee}` : "",
+                          item.client ? `Client: ${item.client}` : "",
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    ) : null}
                     {item.reason ? (
                       <p
                         className={cn(
@@ -481,11 +493,13 @@ export function CommunicationStatusPage() {
 
           {/* ---- desktop: rows & columns ---- */}
           <div className="table-wrap mt-3 hidden lg:block">
-            <table className="data-table min-w-[60rem]">
+            <table className="data-table min-w-[72rem]">
               <thead>
                 <tr>
                   <th className="px-4 py-3 font-medium">Message</th>
                   <th className="px-4 py-3 font-medium">Recipient</th>
+                  <th className="px-4 py-3 font-medium">Employee</th>
+                  <th className="px-4 py-3 font-medium">Client</th>
                   <th className="px-4 py-3 font-medium">Status</th>
                   <th className="px-4 py-3 font-medium">Sent</th>
                   <th className="px-4 py-3 text-right font-medium">Actions</th>
@@ -535,6 +549,20 @@ export function CommunicationStatusPage() {
                               .join(" · ")}
                           </p>
                         ) : null}
+                      </td>
+                      <td className="px-4 py-3.5 align-top">
+                        {item.employee ? (
+                          <p className="font-medium text-foreground">{item.employee}</p>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-3.5 align-top">
+                        {item.client ? (
+                          <p className="font-medium text-foreground">{item.client}</p>
+                        ) : (
+                          <span className="text-muted-foreground">—</span>
+                        )}
                       </td>
                       <td className="px-4 py-3.5 align-top">
                         <div className="flex flex-wrap items-center gap-1.5">

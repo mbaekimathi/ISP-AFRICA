@@ -1,14 +1,12 @@
 import { useEffect, useState } from "react";
 import { Check, Eye, EyeOff, Smartphone, Wifi } from "lucide-react";
-import { Link } from "react-router-dom";
+
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { FormField, FormPicker } from "@/components/ui/FormField";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
-import { clientPage } from "@/lib/accounts";
 import { cn } from "@/lib/cn";
-import { useAuth } from "@/providers/AuthProvider";
 
 type Offer = {
   id: string;
@@ -128,7 +126,6 @@ function normalizePhone(value: string) {
 export function WifiPaymentPage({ kind }: { kind: keyof typeof copy }) {
   const view = copy[kind];
   usePageMeta(`${view.title} — ISP CENTRIC`, view.description);
-  const { user } = useAuth();
   const [offers, setOffers] = useState<Offer[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
@@ -197,7 +194,6 @@ export function WifiPaymentPage({ kind }: { kind: keyof typeof copy }) {
       (customising ? (devices - 1) * cents(chosen.extraDevicePrice) + (periods - 1) * cents(chosen.extraPeriodPrice) : 0)
     : 0;
   const total = (totalCents / 100).toFixed(2);
-  const home = (path: string) => (user ? clientPage(user, path) : path);
 
   function chooseMode(next: "one" | "multi") {
     setMode(next);
@@ -450,10 +446,8 @@ export function WifiPaymentPage({ kind }: { kind: keyof typeof copy }) {
             </PrimaryButton>
             <p className="text-xs leading-5 text-muted-foreground">
               Guests on a hotspot port see a similar page when they are redirected to pay.{" "}
-              <Link className="font-medium text-primary underline-offset-2 hover:underline" to={home("/account/settings/isp-payments")}>
-                Payment settings
-              </Link>{" "}
-              still decide which Paybill or Till receives the money.
+              <span className="font-medium text-foreground">Payment settings</span>{" "}
+              in the sidebar still decide which Paybill or Till receives the money.
             </p>
           </form>
         ) : null}

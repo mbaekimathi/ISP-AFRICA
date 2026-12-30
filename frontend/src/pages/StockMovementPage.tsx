@@ -1,6 +1,6 @@
 import { ArrowDownToLine, ArrowLeft, Boxes, Landmark, ListOrdered, Package, Wallet } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
-import { useSearchParams } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { StatusBadge } from "@/components/ui/StatusBadge";
@@ -67,6 +67,7 @@ function StatCard({ icon, label, value, hint }: { icon: ReactNode; label: string
 }
 
 export function StockMovementPage() {
+  const navigate = useNavigate();
   const { user } = useAuth();
   const [searchParams] = useSearchParams();
   const itemName = (searchParams.get("item") ?? "").trim();
@@ -104,7 +105,7 @@ export function StockMovementPage() {
           title={item ? item.name : itemName || "Stock movement"}
           description={item?.description || "Purchases and stock in/out for this item."}
         />
-        <SecondaryButton to={backTo}>
+        <SecondaryButton type="button" onClick={() => navigate(backTo)}>
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           All stock
         </SecondaryButton>

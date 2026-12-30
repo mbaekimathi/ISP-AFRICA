@@ -1042,6 +1042,7 @@ def register_subscriber(cursor, client_id, payload):
             subscriber_id,
             paid=billing == "paid" or net <= 0,
             extra={"password": plan["password"]},
+            ref=str(payload.get("ticketRef") or ""),
         )
     except Exception as error:
         print(f"event=pppoe-created-sms sub={subscriber_id} error={error}", flush=True)
@@ -1051,6 +1052,8 @@ def register_subscriber(cursor, client_id, payload):
             api_mod.log_communication_dispatch(
                 cursor, client_id, "sms", "own", plan["phone"], "Account created", "",
                 {"ok": False, "reason": str(error)[:400]},
+                client=f"{plan.get('firstName') or ''} {plan.get('lastName') or ''}".strip(),
+                ref=str(payload.get("ticketRef") or ""),
             )
         except Exception:
             pass
@@ -2616,6 +2619,7 @@ def provision_pending_onboardings(cursor):
                     "serial": row["serial"] or "",
                     "wifiName": row["wifi_ssid"] or "",
                     "wifiPassword": row["wifi_password"] or "",
+                    "ticketRef": row["id"],
                 },
             )
             if body.get("id") and row.get("staff_id"):
@@ -2902,7 +2906,7 @@ def reconcile_all(connect):
         db.close()
 
 
-def set_status(cursor, client_id, subscriber_id, status, billing, reason, active, announce=True):
+def set_status(cursor, client_id, subscriber_id, status, billing, reason, active, announce=True, ref=""):
     row = require_owned(cursor, client_id, subscriber_id)
     was_surfing = subscription_can_surf(row, date.today())
     begin(cursor)
@@ -2923,7 +2927,7 @@ def set_status(cursor, client_id, subscriber_id, status, billing, reason, active
         try:
             import pppoe_notify
 
-            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, status, row["status"])
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, status, row["status"], ref=ref)
         except Exception as error:
             print(f"event=staff-sms sub={subscriber_id} error={error}", flush=True)
     # A session that was already surfing keeps surfing — only disconnect when
@@ -3150,13 +3154,14 @@ def renew(cursor, client_id, subscriber_id, payload):
     except Exception as error:
         abort(cursor)
         raise PppoeError(400, "Renewal was not saved.") from error
+    ticket_ref = str(payload.get("ticketRef") or "")
     try:
         import pppoe_notify
 
         if unpaid:
-            pppoe_notify.notify_access_adjusted(cursor, subscriber_id, days)
+            pppoe_notify.notify_access_adjusted(cursor, subscriber_id, days, ref=ticket_ref)
         else:
-            pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing)
+            pppoe_notify.notify_payment_credited(cursor, subscriber_id, amount, was_surfing, ref=ticket_ref)
     except Exception as error:
         print(f"event=pppoe-payment-sms sub={subscriber_id} error={error}", flush=True)
     if not was_surfing:
@@ -3164,7 +3169,7 @@ def renew(cursor, client_id, subscriber_id, payload):
         try:
             import pppoe_notify
 
-            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, "active", None)
+            pppoe_notify.notify_subscriber_transition(cursor, client_id, subscriber_id, "active", None, ref=ticket_ref)
         except Exception as error:
             print(f"event=staff-sms sub={subscriber_id} error={error}", flush=True)
     body = subscriber_detail(cursor, client_id, subscriber_id)
@@ -3258,7 +3263,7 @@ def adjust_days(cursor, client_id, subscriber_id, payload):
     return body
 
 
-def activate(cursor, client_id, subscriber_id, announce=True):
+def activate(cursor, client_id, subscriber_id, announce=True, ref=""):
     row = require_owned(cursor, client_id, subscriber_id)
     if as_day(row["next_due_date"]) is None:
         start = as_day(row["sub_start"]) or date.today()
@@ -3269,7 +3274,7 @@ def activate(cursor, client_id, subscriber_id, announce=True):
             (start, due, expiry, subscriber_id),
         )
         cursor.execute("UPDATE pppoe_subscribers SET start_date = %s WHERE id = %s", (start, subscriber_id))
-    return set_status(cursor, client_id, subscriber_id, "active", None, "Activated.", True, announce)
+    return set_status(cursor, client_id, subscriber_id, "active", None, "Activated.", True, announce, ref=ref)
 
 
 def reactivate(cursor, client_id, subscriber_id, payload):

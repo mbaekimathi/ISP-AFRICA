@@ -1,4 +1,4 @@
-import { Globe, Menu, Users } from "lucide-react";
+import { Menu } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, Outlet, useLocation } from "react-router-dom";
 import { Logo } from "@/components/brand/Logo";
@@ -172,6 +172,10 @@ export function EmployeeLayout() {
         dashboardTo={employee ? employeeHomePath(employee) : "/employee/dashboard"}
         settingsTo={employee ? employeePage(employee, "/company-settings") : "/employee/company-settings"}
         settingsLabel="Company settings"
+        accountLinks={[
+          { label: "Company HR", to: employee ? employeePage(employee, "/hr") : "/employee/hr" },
+          { label: "Public site", to: "/" },
+        ]}
         notifyTo={employee ? employeePage(employee, "/company-settings/notifications") : "/employee/company-settings/notifications"}
         signOutTo="/employee/login"
         onSignOut={logout}
@@ -245,19 +249,6 @@ export function EmployeeLayout() {
       <footer className="mt-auto border-t border-border bg-surface">
         <div className="app-footer">
           <p>© {new Date().getFullYear()} ISP CENTRIC</p>
-          <nav aria-label="Employee footer" className="flex flex-wrap gap-x-4 gap-y-1">
-            <Link
-              className="inline-flex items-center gap-1.5 text-foreground hover:text-primary"
-              to={employee ? employeePage(employee, "/hr") : "/employee/hr"}
-            >
-              <Users className="h-3.5 w-3.5 text-emerald-500" aria-hidden="true" />
-              Company HR
-            </Link>
-            <Link className="inline-flex items-center gap-1.5 text-foreground hover:text-primary" to="/">
-              <Globe className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-              Public site
-            </Link>
-          </nav>
         </div>
         </footer>
       </div>

@@ -4,7 +4,6 @@ import type { CSSProperties, FormEvent } from "react";
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
-import { TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { DialogHeader, FormSection } from "@/components/ui/DialogHeader";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { FormField } from "@/components/ui/FormField";
@@ -210,16 +209,16 @@ export function ClientOnboardPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <div className="page-header">
-        <div className="page-header-text">
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Technician</p>
-          <h1 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl">New client onboarding</h1>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+      <section className="hero-panel animate-rise flex flex-wrap items-start justify-between gap-x-4 gap-y-3 p-4 sm:p-6">
+        <div className="min-w-0 max-w-2xl">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-accent sm:text-xs">Technician</p>
+          <h1 className="mt-0.5 text-lg font-bold tracking-tight sm:mt-1 sm:text-2xl">New client onboarding</h1>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm sm:leading-6">
             Register a client's details — the account is created once a manager approves it, then stays pending
             until it is activated.
           </p>
         </div>
-        <div className="page-header-actions">
+        <div className="flex flex-wrap items-center gap-2">
           <Dialog.Root open={dialogOpen} onOpenChange={(next) => (next ? setFormOpen(true) : closeForm())}>
             <Dialog.Trigger asChild>
               <PrimaryButton type="button">
@@ -418,31 +417,30 @@ export function ClientOnboardPage() {
             </Dialog.Portal>
           </Dialog.Root>
         </div>
-      </div>
 
-      <section className="mt-5 grid grid-cols-2 gap-3" aria-label="Onboarding summary">
-        {summary.map((stat, index) => (
-          <div
-            key={stat.label}
-            className="stat-tile animate-rise"
-            style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
-          >
-            <span className={cn("icon-tile h-10 w-10", stat.tile)} aria-hidden="true">
-              <stat.icon className="h-5 w-5" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-xl font-bold tracking-tight tabular">
-                {allRows === null ? "—" : stat.value}
+        <div
+          className="mt-1 grid w-full grid-cols-2 gap-1.5 border-t border-border/70 pt-4 sm:gap-3"
+          role="group"
+          aria-label="Onboarding summary"
+        >
+          {summary.map((stat) => (
+            <div key={stat.label} className="stat-item">
+              <span className={cn("icon-tile h-8 w-8 sm:h-10 sm:w-10", stat.tile)} aria-hidden="true">
+                <stat.icon className="h-4 w-4 sm:h-5 sm:w-5" />
               </span>
-              <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                {stat.label}
+              <span className="min-w-0">
+                <span className="block text-lg font-bold tracking-tight tabular sm:text-xl">
+                  {allRows === null ? "—" : stat.value}
+                </span>
+                <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-caption">
+                  {stat.label}
+                </span>
               </span>
-            </span>
-          </div>
-        ))}
+            </div>
+          ))}
+        </div>
       </section>
 
-      <TechnicianMobileNav />
       {listError ? (
         <p className="mt-4 notice" role="alert">
           {listError}

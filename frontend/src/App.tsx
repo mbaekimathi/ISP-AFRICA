@@ -213,6 +213,7 @@ export function App() {
             <Route path="accounts/expenses" element={<ExpensesPage />} />
             <Route path="stock" element={<StockPage />} />
             <Route path="stock/movement" element={<StockMovementPage />} />
+            <Route path="account/settings/isp-communications" element={<CommunicationStatusPage />} />
             <Route path="*" element={<Navigate to="dashboard" replace />} />
           </Route>
           <Route path="/isp-sales/:code" element={<ClientLayout />}>

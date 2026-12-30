@@ -1,5 +1,6 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { FormField } from "@/components/ui/FormField";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -35,6 +36,7 @@ function validate(values: FormState) {
 }
 
 export function DemoPage() {
+  const navigate = useNavigate();
   usePageMeta(
     "Request a Demo — ISP CENTRIC",
     "Request a demo of ISP CENTRIC. The form validates in the browser. Delivery is pending a backend endpoint.",
@@ -125,7 +127,7 @@ export function DemoPage() {
           ) : null}
           <div className="flex flex-col gap-3 sm:flex-row">
             <PrimaryButton type="submit">Check demo request</PrimaryButton>
-            <SecondaryButton to="/">Back to home</SecondaryButton>
+            <SecondaryButton type="button" onClick={() => navigate("/")}>Back to home</SecondaryButton>
           </div>
         </form>
       </div>

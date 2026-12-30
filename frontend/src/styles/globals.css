@@ -3224,6 +3224,29 @@
     box-shadow: var(--shadow-sm);
   }
 
+  /* Compact KPI inside a parent card — no card chrome of its own; the
+     button variant stays clickable for tab-style switching. */
+  .stat-item {
+    display: flex;
+    width: 100%;
+    min-width: 0;
+    align-items: center;
+    gap: 0.625rem;
+    border-radius: var(--radius-md);
+    padding: 0.375rem 0.5rem;
+    text-align: left;
+    transition: background-color var(--duration) var(--ease);
+  }
+
+  a.stat-item:hover,
+  button.stat-item:hover {
+    background: rgb(var(--foreground-rgb) / 0.05);
+  }
+
+  .stat-item[data-active="true"] {
+    background: rgb(var(--primary-rgb) / 0.1);
+  }
+
   /* Tinted icon well */
   .icon-tile {
     display: inline-flex;

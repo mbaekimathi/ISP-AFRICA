@@ -1,13 +1,12 @@
 import { Check, Landmark, Loader2, Receipt, Smartphone, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Navigate } from "react-router-dom";
 import { SettingsVerificationGate } from "@/components/auth/SettingsVerificationGate";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { clientPage } from "@/lib/accounts";
 import { ApiRequestError, apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
@@ -798,8 +797,6 @@ export function IspPaymentsPage() {
 }
 
 function GatewaySettingsCard({ onModeChange }: { onModeChange?: (mode: GatewayMode) => void }) {
-  const { user } = useAuth();
-  const gatewayBillingsTo = user ? clientPage(user, "/billings/gateway") : "/billings/gateway";
   const [settings, setSettings] = useState<PayoutSettings | null>(null);
   const [readOnly, setReadOnly] = useState(false);
   const [password, setPassword] = useState("");
@@ -1082,10 +1079,7 @@ function GatewaySettingsCard({ onModeChange }: { onModeChange?: (mode: GatewayMo
         {pooled ? (
           <p className="rounded-xl border border-border bg-surface-muted/40 px-4 py-3 text-sm text-muted-foreground">
             Change payout destination and frequency under{" "}
-            <Link className="font-medium text-primary underline-offset-2 hover:underline" to={gatewayBillingsTo}>
-              Gateway billings → Gateway settings
-            </Link>
-            .
+            <span className="font-medium text-foreground">Gateway billings → Gateway settings</span> in the sidebar.
           </p>
         ) : null}
       </div>

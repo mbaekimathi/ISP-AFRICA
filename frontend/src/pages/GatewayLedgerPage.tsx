@@ -10,13 +10,13 @@ import {
   Landmark,
   Lock,
   ScrollText,
-  Settings,
   Timer,
   TriangleAlert,
   Wallet,
   type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { GhostButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
@@ -344,8 +344,8 @@ const viewTabs: { id: Tab; label: string; icon: LucideIcon }[] = [
 export function GatewayLedgerPage() {
   const { user } = useAuth();
   usePageMeta("Gateway billings — ISP CENTRIC", "Money collected through the company gateway and its settlement status.");
+  const navigate = useNavigate();
   const paymentsSettingsTo = user ? clientPage(user, "/account/settings/isp-payments") : "/account/settings/isp-payments";
-  const gatewaySettingsTo = user ? clientPage(user, "/billings/gateway/settings") : "/billings/gateway/settings";
 
   const [summary, setSummary] = useState<Summary | null>(null);
   const [tab, setTab] = useState<Tab>("payments");
@@ -404,14 +404,6 @@ export function GatewayLedgerPage() {
             destination.
           </p>
         </div>
-        {pooled ? (
-          <div className="page-header-actions">
-            <SecondaryButton to={gatewaySettingsTo}>
-              <Settings className="h-4 w-4" aria-hidden="true" />
-              Gateway settings
-            </SecondaryButton>
-          </div>
-        ) : null}
       </div>
 
       {message ? (
@@ -429,7 +421,7 @@ export function GatewayLedgerPage() {
               description={`Collections use ${
                 summary.mode === "own_daraja" ? "your own Daraja API" : "no payment source yet"
               }. Enable the company gateway from payment settings to unlock this page.`}
-              action={<SecondaryButton to={paymentsSettingsTo}>Open payment settings</SecondaryButton>}
+              action={<SecondaryButton type="button" onClick={() => navigate(paymentsSettingsTo)}>Open payment settings</SecondaryButton>}
             />
           </div>
         </section>

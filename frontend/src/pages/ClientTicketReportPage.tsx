@@ -1,15 +1,11 @@
 import { CheckCircle2, Download, FileSpreadsheet, LifeBuoy, Wallet } from "lucide-react";
 import { jsPDF } from "jspdf";
 import autoTable from "jspdf-autotable";
-import type { CSSProperties } from "react";
 import { useEffect, useState } from "react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
-import { CustomerCareMobileNav, SalesMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { clientPage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
-import { useAuth } from "@/providers/AuthProvider";
 
 type ReportRow = {
   id: string;
@@ -157,7 +153,6 @@ function downloadReportCsv(rows: ReportRow[]) {
 
 export function ClientTicketReportPage() {
   usePageMeta("Ticket report — ISP CENTRIC", "Every ticket with the client, the employee involved, payments, gadgets used, and location.");
-  const { user } = useAuth();
   const [reportRows, setReportRows] = useState<ReportRow[] | null>(null);
   const [reportError, setReportError] = useState("");
 
@@ -179,16 +174,15 @@ export function ClientTicketReportPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <div className="page-header">
-        <div className="page-header-text">
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Tickets</p>
-          <h1 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl">Ticket report</h1>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+      <section className="hero-panel animate-rise flex flex-wrap items-start justify-between gap-x-4 gap-y-3 p-4 sm:p-6">
+        <div className="min-w-0 max-w-2xl">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-accent sm:text-xs">Tickets</p>
+          <h1 className="mt-0.5 text-lg font-bold tracking-tight sm:mt-1 sm:text-2xl">Ticket report</h1>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm sm:leading-6">
             Every ticket with the client, who filed it, who handled it, payments, and gadgets used.
           </p>
         </div>
-        <div className="page-header-actions">
-          <SecondaryButton to={user ? clientPage(user, "/tickets") : "/tickets"}>All tickets</SecondaryButton>
+        <div className="flex flex-wrap items-center gap-2">
           <SecondaryButton
             type="button"
             disabled={!reportRows || reportRows.length === 0}
@@ -206,42 +200,33 @@ export function ClientTicketReportPage() {
             Download PDF
           </PrimaryButton>
         </div>
-      </div>
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-technician" ? (
-        <TechnicianMobileNav />
-      ) : null}
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-customercare" ? (
-        <CustomerCareMobileNav />
-      ) : null}
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-sales" ? (
-        <SalesMobileNav />
-      ) : null}
-      {reportError ? <p className="notice mt-4" role="alert">{reportError}</p> : null}
-      {reportRows && reportRows.length > 0 ? (
-        <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3">
-          {[
-            { label: "Tickets", value: String(reportRows.length), icon: LifeBuoy, tile: "icon-tile-primary" },
-            { label: "Completed", value: String(completed), icon: CheckCircle2, tile: "icon-tile-success" },
-            { label: "Collected", value: `KSh ${money(collectedTotal(reportRows))}`, icon: Wallet, tile: "icon-tile-accent" },
-          ].map((stat, index) => (
-            <div
-              key={stat.label}
-              className="stat-tile animate-rise max-sm:last:col-span-2"
-              style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
-            >
-              <span className={`icon-tile h-10 w-10 ${stat.tile}`} aria-hidden="true">
-                <stat.icon className="h-5 w-5" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-xl font-bold tracking-tight tabular">{stat.value}</span>
-                <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                  {stat.label}
+        {reportRows && reportRows.length > 0 ? (
+          <div
+            className="mt-1 grid w-full grid-cols-2 gap-1.5 border-t border-border/70 pt-4 sm:grid-cols-3 sm:gap-3"
+            role="group"
+            aria-label="Report summary"
+          >
+            {[
+              { label: "Tickets", value: String(reportRows.length), icon: LifeBuoy, tile: "icon-tile-primary" },
+              { label: "Completed", value: String(completed), icon: CheckCircle2, tile: "icon-tile-success" },
+              { label: "Collected", value: `KSh ${money(collectedTotal(reportRows))}`, icon: Wallet, tile: "icon-tile-accent" },
+            ].map((stat) => (
+              <div key={stat.label} className="stat-item max-sm:last:col-span-2">
+                <span className={`icon-tile h-8 w-8 sm:h-10 sm:w-10 ${stat.tile}`} aria-hidden="true">
+                  <stat.icon className="h-4 w-4 sm:h-5 sm:w-5" />
                 </span>
-              </span>
-            </div>
-          ))}
-        </div>
-      ) : null}
+                <span className="min-w-0">
+                  <span className="block text-lg font-bold tracking-tight tabular sm:text-xl">{stat.value}</span>
+                  <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-caption">
+                    {stat.label}
+                  </span>
+                </span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </section>
+      {reportError ? <p className="notice mt-4" role="alert">{reportError}</p> : null}
       <div className="table-wrap mt-4">
         <table className="data-table min-w-[46rem]">
           <thead>

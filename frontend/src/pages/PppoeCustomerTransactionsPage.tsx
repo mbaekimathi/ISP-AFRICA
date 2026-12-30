@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { ArrowLeft, CalendarClock, Wallet } from "lucide-react";
 import { DestructiveButton, PrimaryButton, SecondaryButton, SuccessButton, WarningButton } from "@/components/ui/Buttons";
@@ -32,6 +32,7 @@ function cycleDaysFromAnchor(cycle: string, customDays: number, anchor: string) 
 }
 
 export function PppoeCustomerTransactionsPage() {
+  const navigate = useNavigate();
   const { subscriberId = "" } = useParams();
   const [search] = useSearchParams();
   const { user } = useAuth();
@@ -257,7 +258,7 @@ export function PppoeCustomerTransactionsPage() {
 
   return (
     <div className="page-shell py-8">
-      <SecondaryButton to={home(`/pppoe/${subscriberId}`)}>
+      <SecondaryButton type="button" onClick={() => navigate(home(`/pppoe/${subscriberId}`))}>
         <ArrowLeft className="h-4 w-4" />
         Back to customer
       </SecondaryButton>

@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { AlertTriangle, RefreshCw, X } from "lucide-react";
 import { SecondaryButton } from "@/components/ui/Buttons";
 import { apiRequest } from "@/lib/api";
@@ -170,6 +170,7 @@ function TunnelAlertCard({
   onDismiss: () => void;
   onRetry: () => void;
 }) {
+  const navigate = useNavigate();
   return (
     <div
       className="tunnel-toast pointer-events-auto w-full overflow-hidden rounded-2xl border border-destructive-border/50 bg-surface-raised shadow-lift"
@@ -188,9 +189,13 @@ function TunnelAlertCard({
           <p id={`tunnel-alert-detail-${alert.id}`} className="mt-1 text-sm leading-5 text-muted-foreground">
             The management tunnel did not answer. This stays open until you cancel it or the MikroTik comes back online.
           </p>
-          <Link to={href} className="mt-2 inline-flex text-caption font-medium text-primary hover:underline">
+          <button
+            type="button"
+            onClick={() => navigate(href)}
+            className="mt-2 inline-flex text-caption font-medium text-primary hover:underline"
+          >
             Open router
-          </Link>
+          </button>
         </div>
         <button
           type="button"

@@ -179,6 +179,18 @@ Frontend placeholder lists + defaults live in `notificationMessages.ts` and
 must mirror `ISP_CLIENT_NOTIFICATION_DEFAULT_MESSAGES` /
 `ISP_EMPLOYEE_NOTIFICATION_DEFAULT_MESSAGES`.
 
+Every send lands in `isp_communication_dispatches` via
+`log_communication_dispatch`; its `ref` column links a dispatch back to the
+`isp_onboardings` id that caused it — the notify helpers take `ref=` and the
+ticket paths pass the row id (`register_subscriber`/`renew` read it from the
+payload's `ticketRef`; `activate`/`set_status` carry a `ref` kwarg). Resends
+(`failed_dispatch_row` → `resend_*_communication`) keep the same `ref`.
+`list_onboardings` joins the assignee's name (`tech_first`/`tech_last` →
+`assignedName`) and attaches each ticket's newest `ref`-tagged dispatch as
+`smsStatus`/`smsSubject`/`smsReason`/`smsAt` on `public_onboarding` — the
+customercare dashboard's "Latest tickets" table renders them as the
+Sent/Failed message line under each row.
+
 ## Date adjustments
 
 `POST /api/pppoe/subscribers/:id/adjust` (`pppoe_store.adjust_days`) shifts a
@@ -314,7 +326,15 @@ sign-in note).
 status + `isp_communication_dispatches` delivery log); `/sms|whatsapp|email`
 are the settings forms. Log every send through
 `api.log_communication_dispatch(cursor, client_id, channel, source, recipient,
-subject, detail, outcome)` — it feeds `GET /api/communications/status`. The
+subject, detail, outcome, employee, client)` — it feeds `GET
+/api/communications/status`. The optional `employee`/`client` kwargs snapshot
+who the message concerned (the staff member the ticket/subscriber is
+allocated to and the customer it was about) into same-named columns — the
+status page shows them as the Employee and Client columns. Staff SMS fill
+`employee` from the recipient employee and `client` from `values["client"]`;
+client SMS fill `client` from the subscriber/ticket contact and `employee`
+from `pppoe_subscribers.staff_id` (joined into `_subscriber_billing_row`) or
+the ticket's `assigned_to`. Resends carry the stored pair forward. The
 company status page (`/company-settings/communications`, endpoint
 `GET /api/employee/company/communications/status`) shows the company gateways
 plus every dispatch logged with `source='company'`. Every send funnels

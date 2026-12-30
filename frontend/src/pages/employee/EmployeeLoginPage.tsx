@@ -1,6 +1,6 @@
 import type { FormEvent } from "react";
 import { useState } from "react";
-import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "@/components/brand/Logo";
 import { FormField } from "@/components/ui/FormField";
 import { PasswordInput } from "@/components/ui/PasswordInput";
@@ -105,15 +105,15 @@ export function EmployeeLoginPage() {
         </form>
         <p className="mt-6 text-sm text-muted-foreground">
           New employee?{" "}
-          <Link to="/employee/signup" className="font-semibold text-primary">
+          <button type="button" onClick={() => navigate("/employee/signup")} className="font-semibold text-primary">
             Create an employee account
-          </Link>
+          </button>
         </p>
         <p className="mt-3 text-sm text-muted-foreground">
           Client?{" "}
-          <Link to="/login" className="font-semibold text-primary">
+          <button type="button" onClick={() => navigate("/login")} className="font-semibold text-primary">
             Client login
-          </Link>
+          </button>
         </p>
       </div>
     </div>

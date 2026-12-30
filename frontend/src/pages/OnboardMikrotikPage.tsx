@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Check, Loader2, Radio, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
@@ -75,6 +75,7 @@ function localPassword() {
 }
 
 export function OnboardMikrotikPage() {
+  const navigate = useNavigate();
   usePageMeta("Onboard Mikrotik — ISP CENTRIC", "Name the router, copy one WinBox script, and paste it once.");
   const [name, setName] = useState("");
   const [site, setSite] = useState("");
@@ -276,9 +277,9 @@ export function OnboardMikrotikPage() {
             <p className="mb-5 notice" role="alert">
               {error}{" "}
               {error.includes("Sign in") ? (
-                <Link className="font-semibold text-primary" to="/login">
+                <button type="button" className="font-semibold text-primary" onClick={() => navigate("/login")}>
                   ISP client login
-                </Link>
+                </button>
               ) : null}
             </p>
           ) : null}
@@ -446,7 +447,7 @@ export function OnboardMikrotikPage() {
                   <p className="rounded-xl border border-border bg-surface-muted px-4 py-3 text-sm leading-6">
                     Saved for local testing. WinBox reported the backup, and this app will not mark a handshake, tunnel address, API login, or identity until the VPS peer is added. The router address {device.tunnelIp} is only reachable through that tunnel.
                   </p>
-                  <PrimaryButton to={`/mikrotiks/${device.id}`}>Open router</PrimaryButton>
+                  <PrimaryButton type="button" onClick={() => navigate(`/mikrotiks/${device.id}`)}>Open router</PrimaryButton>
                 </div>
               ) : null}
               {finished && !localOnly && connection ? (
@@ -601,7 +602,7 @@ export function OnboardMikrotikPage() {
                   </ul>
 
                   {device.checks.ready ? (
-                    <PrimaryButton to={`/mikrotiks/${device.id}`} className="gap-2">
+                    <PrimaryButton type="button" onClick={() => navigate(`/mikrotiks/${device.id}`)} className="gap-2">
                       <Check className="h-4 w-4" aria-hidden="true" />
                       Router active
                     </PrimaryButton>

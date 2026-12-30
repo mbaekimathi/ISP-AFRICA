@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import {
   Activity,
   ArrowLeft,
@@ -157,6 +157,7 @@ function CheckRow({ ok, label, detail }: { ok: boolean | null; label: string; de
 }
 
 export function PppoeRemoteAccessPage() {
+  const navigate = useNavigate();
   const { subscriberId = "" } = useParams();
   const { user } = useAuth();
   const [subscriber, setSubscriber] = useState<Subscriber | null>(null);
@@ -327,13 +328,14 @@ export function PppoeRemoteAccessPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <Link
-        to={home(`/pppoe/${subscriberId}`)}
+      <button
+        type="button"
+        onClick={() => navigate(home(`/pppoe/${subscriberId}`))}
         className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition hover:text-foreground"
       >
         <ArrowLeft className="h-4 w-4" />
         Back to customer
-      </Link>
+      </button>
 
       <section className="mt-4 overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary/90 to-primary/65 text-primary-foreground shadow-card sm:rounded-3xl">
         <div className="flex flex-col gap-4 px-4 py-5 sm:px-7 sm:py-6 lg:flex-row lg:items-center lg:justify-between">

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
@@ -596,13 +596,14 @@ export function HotspotClientPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <Link
-        to={home("/clients/hotspot")}
+      <button
+        type="button"
+        onClick={() => navigate(home("/clients/hotspot"))}
         className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition hover:text-foreground"
       >
         <ArrowLeft className="h-4 w-4" />
         Hotspot clients
-      </Link>
+      </button>
 
       <section className="mt-4 overflow-hidden rounded-2xl bg-gradient-to-br from-primary via-primary/90 to-primary/65 text-primary-foreground shadow-card sm:rounded-3xl">
         <div className="flex flex-col gap-4 px-4 py-5 sm:px-7 sm:py-6 lg:flex-row lg:items-center lg:justify-between">
@@ -911,9 +912,13 @@ export function HotspotClientPage() {
                   {tx.current ? (
                     <span className="shrink-0 text-xs text-muted-foreground">Viewing</span>
                   ) : (
-                    <Link to={home(`/hotspot/${tx.id}`)} className="shrink-0 text-xs font-semibold text-primary hover:underline">
+                    <button
+                      type="button"
+                      onClick={() => navigate(home(`/hotspot/${tx.id}`))}
+                      className="shrink-0 text-xs font-semibold text-primary hover:underline"
+                    >
                       Open
-                    </Link>
+                    </button>
                   )}
                 </li>
               ))}

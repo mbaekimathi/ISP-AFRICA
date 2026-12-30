@@ -1,16 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { useNavigate } from "react-router-dom";
 import {
   Activity,
   ChevronLeft,
   ChevronRight,
   CirclePause,
   CirclePlay,
-  CirclePlus,
   HeartPulse,
   MapPin,
   Router,
   Trash2,
-  Upload,
   Wifi,
   WifiOff,
 } from "lucide-react";
@@ -319,6 +318,7 @@ function CardSkeleton() {
 }
 
 export function MikrotiksPage() {
+  const navigate = useNavigate();
   usePageMeta("Mikrotiks — ISP CENTRIC", "Saved MikroTik records.");
   const { user } = useAuth();
   const [offset, setOffset] = useState(0);
@@ -470,16 +470,6 @@ export function MikrotiksPage() {
               {page?.generatedAt ? ` — tunnels checked ${page.generatedAt}` : ""}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <SecondaryButton to={href("/mikrotiks/import-clients")}>
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              Import clients
-            </SecondaryButton>
-            <PrimaryButton to={href("/mikrotiks/onboard")}>
-              <CirclePlus className="h-4 w-4" aria-hidden="true" />
-              Onboard MikroTik
-            </PrimaryButton>
-          </div>
         </div>
       </section>
 
@@ -533,13 +523,7 @@ export function MikrotiksPage() {
           <EmptyState
             icon={<Router />}
             title="No routers are saved yet"
-            description="Onboard your first MikroTik to manage tunnels, PPPoE, and hotspot access from here."
-            action={
-              <PrimaryButton to={href("/mikrotiks/onboard")}>
-                <CirclePlus className="h-4 w-4" aria-hidden="true" />
-                Onboard MikroTik
-              </PrimaryButton>
-            }
+            description="Onboard your first MikroTik from the sidebar to manage tunnels, PPPoE, and hotspot access from here."
           />
         </div>
       ) : null}
@@ -713,7 +697,11 @@ export function MikrotiksPage() {
                           ) : null}
 
                           <div className="mt-auto flex flex-wrap gap-2 pt-5">
-                            <PrimaryButton to={href(`/mikrotiks/${device.id}`)} className="max-sm:flex-1">
+                            <PrimaryButton
+                              type="button"
+                              onClick={() => navigate(href(`/mikrotiks/${device.id}`))}
+                              className="max-sm:flex-1"
+                            >
                               <Activity className="h-4 w-4" aria-hidden="true" />
                               View live
                             </PrimaryButton>

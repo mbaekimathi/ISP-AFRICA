@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { AlertTriangle, CheckCircle2, Send } from "lucide-react";
 import { Logo } from "@/components/brand/Logo";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
@@ -33,6 +33,7 @@ function destinationLabel(destination: Destination | undefined) {
 }
 
 export function PayoutDestinationConfirmPage() {
+  const navigate = useNavigate();
   usePageMeta("Confirm payout destination — ISP CENTRIC", "Approve a payout destination change from email.");
   const { token = "" } = useParams();
   const [summary, setSummary] = useState<ChangeSummary | null>(null);
@@ -150,7 +151,7 @@ export function PayoutDestinationConfirmPage() {
           ) : null}
 
           <div className="mt-6">
-            <SecondaryButton to="/login">Back to sign in</SecondaryButton>
+            <SecondaryButton type="button" onClick={() => navigate("/login")}>Back to sign in</SecondaryButton>
           </div>
         </section>
       </div>

@@ -20,7 +20,7 @@ import {
   type AccountInput,
   type PublicAccount,
 } from "@/lib/accounts";
-import { employeeHomePath, employeePage } from "@/lib/employees";
+import { employeeHomePath } from "@/lib/employees";
 import { useAuth } from "@/providers/AuthProvider";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
@@ -376,7 +376,6 @@ export function IspClientsPage() {
           title="ISP clients"
           description="Every ISP client in this system. Approve a pending client to activate their account; access opens their portal in this browser as that client."
         />
-        <SecondaryButton to={employeePage(employee, "/hr")}>Company HR</SecondaryButton>
       </div>
       {message ? (
         <p className="notice mt-4" role="alert">

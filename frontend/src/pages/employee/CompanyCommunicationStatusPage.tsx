@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, Navigate } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { Mail, MessageCircle, MessageSquareText, Send, type LucideIcon } from "lucide-react";
 import {
   type Channel,
@@ -60,6 +60,7 @@ const filters: { filter: Filter; label: string }[] = [
 ];
 
 export function CompanyCommunicationStatusPage() {
+  const navigate = useNavigate();
   const { employee, ready } = useEmployeeAuth();
   usePageMeta(
     "COMPANY COMMUNICATION STATUS — ISP CENTRIC",
@@ -273,12 +274,13 @@ export function CompanyCommunicationStatusPage() {
                             : "Connection not tested yet."}
                 </span>
               </div>
-              <Link
-                to={employeePage(employee, `/company-settings/communications/${item.channel}`)}
+              <button
+                type="button"
+                onClick={() => navigate(employeePage(employee, `/company-settings/communications/${item.channel}`))}
                 className="text-sm font-medium text-primary hover:underline"
               >
                 Open {item.label} settings →
-              </Link>
+              </button>
             </div>
           );
         })}

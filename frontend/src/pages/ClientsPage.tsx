@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { Clock, Search, Users, Wifi, WifiOff } from "lucide-react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ChevronRight, Clock, Search, Users, Wifi, WifiOff } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
@@ -196,6 +196,7 @@ const desktopRowClass =
 export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
   usePageMeta(kind === "pppoe" ? "PPPoE-clients — ISP CENTRIC" : "Hotspot-clients — ISP CENTRIC", "ISP subscriber records.");
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [page, setPage] = useState<ListPage | null>(null);
   const [options, setOptions] = useState<Pick<ListPage, "routers" | "packages">>({ routers: [], packages: [] });
@@ -273,14 +274,6 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
               {kind === "pppoe" ? "Subscribers who connect with a PPPoE login." : "Subscribers who connect through the hotspot."}
             </p>
           </div>
-          {kind === "pppoe" ? (
-            <Link
-              to={home("/pppoe/register")}
-              className="inline-flex min-h-10 w-full items-center justify-center rounded-xl bg-primary-foreground px-4 text-sm font-semibold text-primary shadow-sm transition duration-fast ease-out hover:bg-primary-foreground/90 sm:w-auto"
-            >
-              + Register PPPoE client
-            </Link>
-          ) : null}
         </div>
         <div className="grid grid-cols-2 gap-x-3 gap-y-3 border-t border-primary-foreground/15 px-4 py-3 sm:grid-cols-4 sm:gap-x-6 sm:gap-y-4 sm:px-7 sm:py-4">
           <HeroStat label={kind === "hotspot" ? "Devices" : "Clients"} value={page?.total ?? "…"} icon={<Users className="h-3.5 w-3.5 sm:h-4 sm:w-4" />} tint="bg-primary-foreground/15" />
@@ -389,7 +382,13 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
           {clients.map((client) => (
             <li
               key={client.id}
-              className={`transition-colors duration-fast ease-out ${
+              onClick={() => navigate(viewPath(client))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") navigate(viewPath(client));
+              }}
+              role="link"
+              tabIndex={0}
+              className={`cursor-pointer transition-colors duration-fast ease-out ${
                 isBusiness(client)
                   ? "bg-info-soft/30 hover:bg-info-soft/50"
                   : family.isLinked(client)
@@ -458,9 +457,7 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                   <div className="min-w-0 flex-1">
                     <UsedMeter percent={client.usedPercent} detail={client.usedDetail} />
                   </div>
-                  <SecondaryButton to={viewPath(client)} className="min-h-9 shrink-0 px-3 text-xs">
-                    View
-                  </SecondaryButton>
+                  <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 </div>
               </article>
 
@@ -514,9 +511,7 @@ export function ClientsPage({ kind }: { kind: "pppoe" | "hotspot" }) {
                 </div>
                 <p className="whitespace-nowrap text-sm font-medium tabular">{client.expiry ?? "—"}</p>
                 <div className="flex justify-end">
-                  <SecondaryButton to={viewPath(client)} className="min-h-9 w-full justify-center px-3 text-sm">
-                    View
-                  </SecondaryButton>
+                  <ChevronRight className="h-5 w-5 text-muted-foreground" aria-hidden="true" />
                 </div>
               </div>
             </li>

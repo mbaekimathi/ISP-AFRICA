@@ -7,7 +7,6 @@ import {
   CircleX,
   Clock3,
   Eye,
-  FileSpreadsheet,
   FileText,
   Inbox,
   MapPin,
@@ -30,9 +29,7 @@ import { EmptyState } from "@/components/ui/EmptyState";
 import { FormField } from "@/components/ui/FormField";
 import { PeriodCalendar, type PeriodMode } from "@/components/ui/PeriodCalendar";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
-import { CustomerCareMobileNav, SalesMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { clientPage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
@@ -1074,25 +1071,21 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <div className="page-header">
-        <div className="page-header-text">
-          <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+      <section className="hero-panel animate-rise flex flex-wrap items-start justify-between gap-x-4 gap-y-3 p-4 sm:p-6">
+        <div className="min-w-0 max-w-2xl">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-accent sm:text-xs">
             {overview ? "Team queue" : "My work"}
           </p>
-          <h1 className="mt-1 text-xl font-bold tracking-tight sm:text-2xl">
+          <h1 className="mt-0.5 text-lg font-bold tracking-tight sm:mt-1 sm:text-2xl">
             {faultOnly ? "Faulty tickets" : "Tickets"}
           </h1>
-          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+          <p className="mt-1 text-xs leading-5 text-muted-foreground sm:text-sm sm:leading-6">
             {faultOnly
               ? "Every fault ticket filed for your clients — pick one up, fix it, and mark it resolved."
               : "Pick up client tickets, onboard them, and track activation."}
           </p>
         </div>
-        <div className="page-header-actions">
-          <SecondaryButton to={user ? clientPage(user, "/tickets/report") : "/tickets/report"}>
-            <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
-            Report
-          </SecondaryButton>
+        <div className="flex flex-wrap items-center gap-2">
           <Dialog.Root open={ticketOpen} onOpenChange={(next) => (next ? setFormOpen(true) : closeTicketForm())}>
             <Dialog.Trigger asChild>
               <PrimaryButton type="button">
@@ -1352,17 +1345,53 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
             </Dialog.Portal>
           </Dialog.Root>
         </div>
-      </div>
 
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-technician" ? (
-        <TechnicianMobileNav />
-      ) : null}
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-customercare" ? (
-        <CustomerCareMobileNav />
-      ) : null}
-      {user?.delegate?.kind === "isp-employee" && user.delegate.role === "isp-sales" ? (
-        <SalesMobileNav />
-      ) : null}
+        {/* ---- status tiles: for technicians they double as the tab switcher ---- */}
+        <div
+          className="mt-1 grid w-full grid-cols-2 gap-1.5 border-t border-border/70 pt-4 sm:gap-3 lg:grid-cols-4"
+          role="group"
+          aria-label="Ticket queues"
+        >
+          {tabs.map((item) => {
+            const count = filtered?.filter(
+              (row) => row.status === item.status && (!faultOnly || row.kind === "fault"),
+            ).length;
+            const active = !overview && !faultOnly && tab === item.id;
+            const body = (
+              <>
+                <span className={cn("icon-tile h-8 w-8 sm:h-10 sm:w-10", item.tile)} aria-hidden="true">
+                  <item.icon className="h-4 w-4 sm:h-5 sm:w-5" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-lg font-bold tracking-tight tabular sm:text-xl">
+                    {rows === null ? "—" : count}
+                  </span>
+                  <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-caption">
+                    {item.label}
+                  </span>
+                </span>
+              </>
+            );
+            return overview || faultOnly ? (
+              <div key={item.id} className="stat-item">
+                {body}
+              </div>
+            ) : (
+              <button
+                key={item.id}
+                type="button"
+                data-active={active}
+                aria-pressed={active}
+                className="stat-item"
+                onClick={() => setSearchParams({ tab: item.id }, { replace: true })}
+              >
+                {body}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
 
       {/* ---- period filter: filed date within the picked range (defaults to today) ---- */}
       <div className="mt-5 flex flex-wrap items-center gap-2">
@@ -1420,50 +1449,6 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           Today
         </SecondaryButton>
       </div>
-
-      {/* ---- status tiles: for technicians they double as the tab switcher ---- */}
-      <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Ticket queues">
-        {tabs.map((item, index) => {
-          const count = filtered?.filter(
-            (row) => row.status === item.status && (!faultOnly || row.kind === "fault"),
-          ).length;
-          const active = !overview && !faultOnly && tab === item.id;
-          const body = (
-            <>
-              <span className={cn("icon-tile h-10 w-10", item.tile)} aria-hidden="true">
-                <item.icon className="h-5 w-5" />
-              </span>
-              <span className="min-w-0">
-                <span className="block text-xl font-bold tracking-tight tabular">{rows === null ? "—" : count}</span>
-                <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                  {item.label}
-                </span>
-              </span>
-            </>
-          );
-          return overview || faultOnly ? (
-            <div
-              key={item.id}
-              className="stat-tile animate-rise"
-              style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
-            >
-              {body}
-            </div>
-          ) : (
-            <button
-              key={item.id}
-              type="button"
-              data-active={active}
-              aria-pressed={active}
-              className="stat-tile animate-rise"
-              style={{ "--rise-delay": `${index * 50}ms` } as CSSProperties}
-              onClick={() => setSearchParams({ tab: item.id }, { replace: true })}
-            >
-              {body}
-            </button>
-          );
-        })}
-      </section>
 
       {notice ? <p className="mt-4 notice" role="alert">{notice}</p> : null}
       {listError ? <p className="mt-4 notice" role="alert">{listError}</p> : null}

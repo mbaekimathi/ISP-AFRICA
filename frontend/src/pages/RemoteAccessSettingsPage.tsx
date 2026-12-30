@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Navigate, Link } from "react-router-dom";
+import { Navigate, useNavigate } from "react-router-dom";
 import { ExternalLink, MonitorSmartphone, RefreshCw } from "lucide-react";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
@@ -48,6 +48,7 @@ function stateTone(row: RouterClient): StatusTone {
 
 export function RemoteAccessSettingsPage() {
   const { user, ready } = useAuth();
+  const navigate = useNavigate();
   usePageMeta(
     "REMOTE ACCESS SETTINGS — ISP CENTRIC",
     "Set the admin login used on every client router and see which routers answer.",
@@ -284,12 +285,13 @@ export function RemoteAccessSettingsPage() {
                           {test === "busy" ? "Checking…" : "Check"}
                         </SecondaryButton>
                         {user ? (
-                          <Link
-                            to={clientPage(user, `/pppoe/${row.id}/remote-access`)}
+                          <button
+                            type="button"
+                            onClick={() => navigate(clientPage(user, `/pppoe/${row.id}/remote-access`))}
                             className="inline-flex items-center gap-1 text-caption font-medium text-primary hover:underline"
                           >
                             Open <ExternalLink className="h-3 w-3" aria-hidden="true" />
-                          </Link>
+                          </button>
                         ) : null}
                       </div>
                     </td>

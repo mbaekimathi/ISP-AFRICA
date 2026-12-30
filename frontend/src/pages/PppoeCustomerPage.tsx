@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   ArrowLeft,
@@ -865,13 +865,14 @@ export function PppoeCustomerPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <Link
-        to={home("/clients")}
+      <button
+        type="button"
+        onClick={() => navigate(home("/clients"))}
         className="inline-flex items-center gap-1.5 text-sm font-medium text-muted-foreground transition hover:text-foreground"
       >
         <ArrowLeft className="h-4 w-4" />
         PPPoE clients
-      </Link>
+      </button>
 
       <section
         className={cn(
@@ -931,13 +932,14 @@ export function PppoeCustomerPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-            <Link
-              to={`${home(`/pppoe/${subscriberId}/transactions`)}?pay=1`}
+            <button
+              type="button"
+              onClick={() => navigate(`${home(`/pppoe/${subscriberId}/transactions`)}?pay=1`)}
               className="inline-flex min-h-10 flex-1 items-center justify-center gap-2 rounded-lg bg-white px-4 text-sm font-semibold text-slate-900 shadow-sm transition hover:bg-white/90 sm:flex-none"
             >
               <Wallet className="h-4 w-4" aria-hidden="true" />
               Recharge
-            </Link>
+            </button>
             <div>
               <button
                 type="button"
@@ -1361,18 +1363,27 @@ export function PppoeCustomerPage() {
                 {subscriber.parent ? (
                   <InfoRow label="Account">
                     Sub-account of{" "}
-                    <Link className="text-primary hover:underline" to={home(`/pppoe/${subscriber.parent.id}`)}>
+                    <button
+                      type="button"
+                      className="text-primary hover:underline"
+                      onClick={() => navigate(home(`/pppoe/${subscriber.parent!.id}`))}
+                    >
                       {subscriber.parent.name}
-                    </Link>
+                    </button>
                   </InfoRow>
                 ) : null}
                 {subscriber.subAccounts?.length ? (
                   <InfoRow label="Sub-accounts">
                     <span className="inline-flex flex-wrap justify-end gap-x-3 gap-y-1">
                       {subscriber.subAccounts.map((item) => (
-                        <Link key={item.id} className="text-primary hover:underline" to={home(`/pppoe/${item.id}`)}>
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="text-primary hover:underline"
+                          onClick={() => navigate(home(`/pppoe/${item.id}`))}
+                        >
                           {item.name}
-                        </Link>
+                        </button>
                       ))}
                     </span>
                   </InfoRow>

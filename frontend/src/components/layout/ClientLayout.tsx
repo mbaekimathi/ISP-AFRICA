@@ -1,4 +1,4 @@
-import { ArrowLeft, Globe, Menu, UserRound } from "lucide-react";
+import { ArrowLeft, Menu, UserRound } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { Link, Navigate, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { Logo } from "@/components/brand/Logo";
@@ -107,6 +107,7 @@ const customercareLinks = [
   { label: "Tickets", to: "/tickets" },
   { label: "Clients", to: "/clients" },
   { label: "Accounts", to: "/accounts" },
+  { label: "Communications", to: "/account/settings/isp-communications" },
 ];
 
 const managerLinks = [
@@ -168,6 +169,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
   if (subscriber && subscriber[1] !== "register") {
     const id = subscriber[1];
     return [
+      { label: "Recharge", to: `/pppoe/${id}/transactions?pay=1` },
       { label: "Client payments", to: `/pppoe/${id}/transactions` },
       { label: "Client usage", to: `/pppoe/${id}` },
       { label: "Remote access", to: `/pppoe/${id}/remote-access` },
@@ -190,8 +192,10 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "PPPoE-payment", to: "/clients/payments" },
       { label: "PPPoE-usage", to: "/clients/usage" },
       { label: "Hotspot-clients", to: "/clients/hotspot" },
+      { label: "Register client", to: "/pppoe/register" },
       { label: "Import Clients", to: "/mikrotiks/import-clients" },
       { label: "Packages", to: "/account/settings/isp-package" },
+      { label: "Payments", to: "/account/settings/isp-payments" },
     ];
   }
   if (pathname === "/clients/hotspot" || pathname === "/clients/hotspot/payments" || pathname === "/clients/hotspot/usage") {
@@ -201,6 +205,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "Hotspot-usage", to: "/clients/hotspot/usage" },
       { label: "PPPoE-clients", to: "/clients" },
       { label: "Packages", to: "/account/settings/isp-package" },
+      { label: "Payments", to: "/account/settings/isp-payments" },
     ];
   }
   if (pathname === "/tickets/report" || pathname.endsWith("/tickets/report")) {
@@ -215,7 +220,7 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
   if (pathname === "/hr" || pathname.endsWith("/hr") || pathname.startsWith("/hr/payroll")) {
     return hrLinks;
   }
-  if (pathname === "/hr/performance" || pathname.endsWith("/hr/performance")) {
+  if (pathname === "/hr/performance" || pathname.endsWith("/hr/performance") || pathname.endsWith("/hr/performance/settings")) {
     return performanceLinks;
   }
   if (/(?:^|\/)hr\/performance\/[^/]+$/.test(pathname) && !pathname.endsWith("/settings")) {
@@ -233,6 +238,8 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
   }
   if (pathname === "/stock" || pathname === "/stock/movement") {
     return [
+      { label: "All stock", to: "/stock" },
+      { label: "Stock movement", to: "/stock/movement" },
       { label: "Register stock", to: "/stock?register=1" },
       { label: "Buy stock", to: "/stock?buy=1" },
     ];
@@ -243,14 +250,24 @@ function linksForPage(pathname: string, advertsEnabled: boolean) {
       { label: "Gateway billings", to: "/billings/gateway" },
       { label: "Gateway settings", to: "/billings/gateway/settings" },
       { label: "Packages", to: "/account/settings/isp-package" },
+      { label: "Payments", to: "/account/settings/isp-payments" },
     ];
   }
   if (pathname.startsWith("/account/settings/isp-notifications")) return notificationLinks;
   if (pathname.startsWith("/account/settings/isp-communications")) return communicationsLinks;
   if (pathname.endsWith("/account/settings/isp-adverts")) return advertLinks;
+  if (pathname.startsWith("/account/settings/isp-company")) return ispCompanyLinks;
+  if (pathname === "/account/settings/isp-payments")
+    return [
+      ...(advertsEnabled ? [...settingsLinks, advertsLink] : settingsLinks),
+      { label: "Gateway billings", to: "/billings/gateway" },
+    ];
   if (pathname === "/account/settings" || pathname.endsWith("/account/settings"))
+    return advertsEnabled
+      ? [...settingsLinks, advertsLink, { label: "Mikrotiks", to: "/mikrotiks" }]
+      : [...settingsLinks, { label: "Mikrotiks", to: "/mikrotiks" }];
+  if (pathname.startsWith("/account/settings"))
     return advertsEnabled ? [...settingsLinks, advertsLink] : settingsLinks;
-  if (pathname.endsWith("/account/settings/isp-company")) return ispCompanyLinks;
   return [];
 }
 
@@ -307,11 +324,11 @@ export function ClientLayout() {
   const clientSidebar =
     staffRole === "isp-technician"
       ? (page === "/dashboard"
-          ? technicianLinks
+          ? [...technicianLinks, ticketReportLink]
           : page === "/onboard"
             ? onboardLinks
             : page === "/chat"
-              ? technicianLinks
+              ? [...technicianLinks, ticketReportLink]
               : page === "/tickets" || page === "/tickets/report" || page === "/faulty"
                 ? [
                       ...ticketLinks.map((item) => ({
@@ -327,9 +344,11 @@ export function ClientLayout() {
         }))
       : staffRole === "isp-customercare"
         ? (page === "/dashboard"
-            ? customercareLinks
+            ? [...customercareLinks, ticketReportLink]
             : page === "/chat"
-              ? customercareLinks
+              ? [...customercareLinks, ticketReportLink]
+              : page.startsWith("/account/settings/isp-communications")
+                ? [...customercareLinks, ticketReportLink]
               : page === "/tickets" || page === "/tickets/report"
                 ? [...createTicketLinks, ticketReportLink]
                 : page.startsWith("/clients")
@@ -343,6 +362,8 @@ export function ClientLayout() {
                         ]
                       : page === "/stock" || page === "/stock/movement"
                         ? [
+                            { label: "All stock", to: "/stock" },
+                            { label: "Stock movement", to: "/stock/movement" },
                             { label: "Register stock", to: "/stock?register=1" },
                             { label: "Buy stock", to: "/stock?buy=1" },
                           ]
@@ -350,14 +371,14 @@ export function ClientLayout() {
           ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))
         : staffRole === "isp-manager"
           ? (page === "/dashboard" || page === "/chat"
-              ? managerLinks
+              ? [...managerLinks, ticketReportLink]
               : page === "/tickets" || page === "/tickets/report"
                 ? [...createTicketLinks, ticketReportLink]
                 : []
             ).map((item) => ({ ...item, to: user ? clientPage(user, item.to) : item.to }))
         : staffRole === "isp-sales"
           ? (page === "/dashboard" || page === "/chat"
-              ? salesLinks
+              ? [...salesLinks, ticketReportLink]
               : page === "/tickets" || page === "/tickets/report"
                 ? [...createTicketLinks, ticketReportLink]
                 : []
@@ -418,6 +439,10 @@ export function ClientLayout() {
         onClose={closeSidebar}
         dashboardTo={clientPage(user, "/dashboard")}
         settingsTo={isStaff ? undefined : clientPage(user, "/account/settings")}
+        accountLinks={[
+          { label: "My account", to: clientPage(user, "/account") },
+          { label: "Public site", to: "/" },
+        ]}
         notifyTo={isStaff ? undefined : clientPage(user, "/account/settings/isp-notifications")}
         signOutTo="/login"
         onSignOut={logout}
@@ -503,19 +528,6 @@ export function ClientLayout() {
         <footer className="mt-auto border-t border-border bg-surface">
           <div className="app-footer">
             <p>© {new Date().getFullYear()} ISP CENTRIC</p>
-            <nav aria-label="Account footer" className="flex flex-wrap gap-x-4 gap-y-1">
-              <Link
-                className="inline-flex items-center gap-1.5 text-foreground hover:text-primary"
-                to={clientPage(user, "/account")}
-              >
-                <UserRound className="h-3.5 w-3.5 text-indigo-500" aria-hidden="true" />
-                Account
-              </Link>
-              <Link className="inline-flex items-center gap-1.5 text-foreground hover:text-primary" to="/">
-                <Globe className="h-3.5 w-3.5 text-sky-500" aria-hidden="true" />
-                Public site
-              </Link>
-            </nav>
           </div>
         </footer>
       </div>

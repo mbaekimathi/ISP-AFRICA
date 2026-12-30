@@ -1,6 +1,6 @@
 import { ArrowRight, CalendarDays, ChevronRight, Clock, Flame, Hourglass, Inbox, LogIn, Sunrise, TicketCheck, Timer, UserCheck, Wrench } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
@@ -134,6 +134,7 @@ function statusBadge(member: ClientStaff) {
 export function ClientStaffPerformancePage() {
   usePageMeta("Staff performance — ISP CENTRIC", "Open an employee to review their performance.");
   const { user } = useAuth();
+  const navigate = useNavigate();
   const [staff, setStaff] = useState<ClientStaff[] | null>(null);
   const [listError, setListError] = useState("");
   const isDelegate = Boolean(user?.delegate);
@@ -185,9 +186,16 @@ export function ClientStaffPerformancePage() {
         ) : null}
         {staff?.map((member) => (
           <li key={member.id}>
-            <Link
-              to={user ? clientPage(user, `/hr/performance/${member.id}`) : `/hr/performance/${member.id}`}
-              className="flex items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-fast ease-out hover:bg-surface-muted/50"
+            <div
+              role="link"
+              tabIndex={0}
+              onClick={() => navigate(user ? clientPage(user, `/hr/performance/${member.id}`) : `/hr/performance/${member.id}`)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  navigate(user ? clientPage(user, `/hr/performance/${member.id}`) : `/hr/performance/${member.id}`);
+                }
+              }}
+              className="flex cursor-pointer items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-fast ease-out hover:bg-surface-muted/50"
             >
               <div className="flex min-w-0 items-center gap-3">
                 <img
@@ -210,7 +218,7 @@ export function ClientStaffPerformancePage() {
                 </div>
               </div>
               <ChevronRight className="h-5 w-5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </Link>
+            </div>
           </li>
         ))}
       </ul>

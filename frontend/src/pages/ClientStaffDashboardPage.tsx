@@ -1,22 +1,21 @@
 import {
   CheckCircle2,
-  ClipboardList,
   Clock3,
   Inbox,
   LifeBuoy,
   MapPin,
+  MessageSquare,
   Phone,
   UserCheck,
   Wrench,
 } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
-import { CustomerCareMobileNav, SalesMobileNav, TechnicianMobileNav } from "@/components/staff/TechnicianNav";
+
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { clientPage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
@@ -33,6 +32,11 @@ type Ticket = {
   wifiName: string;
   status: string;
   assignedTo: string | null;
+  assignedName: string;
+  smsStatus: string;
+  smsSubject: string;
+  smsReason: string;
+  smsAt: string;
   kind: string;
   faultClient: string;
   faultDetails: string;
@@ -118,6 +122,109 @@ function TicketCard({ row, action, index }: { row: Ticket; action?: ReactNode; i
   );
 }
 
+function TicketMessageLine({ row }: { row: Ticket }) {
+  return (
+    <p className="flex flex-wrap items-center gap-2 text-caption text-muted-foreground">
+      <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />
+      {row.smsStatus ? (
+        <>
+          <StatusBadge tone={row.smsStatus === "sent" ? "active" : "error"}>
+            {row.smsStatus === "sent" ? "Sent" : "Failed"}
+          </StatusBadge>
+          <span>{[row.smsSubject || "Message", row.smsAt].filter(Boolean).join(" · ")}</span>
+          {row.smsStatus === "failed" && row.smsReason ? (
+            <span className="text-destructive">{row.smsReason}</span>
+          ) : null}
+        </>
+      ) : (
+        <span>No message sent yet</span>
+      )}
+    </p>
+  );
+}
+
+function LatestTicketsTable({ tickets }: { tickets: Ticket[] }) {
+  return (
+    <div className="table-wrap mt-3 animate-rise">
+      <table className="data-table min-w-[64rem]">
+        <thead>
+          <tr>
+            <th className="px-5 py-3 font-medium">Ticket</th>
+            <th className="px-5 py-3 font-medium">Client details</th>
+            <th className="px-5 py-3 font-medium">Assigned to</th>
+            <th className="px-5 py-3 font-medium">Status</th>
+          </tr>
+        </thead>
+        {tickets.map((row) => {
+          const fault = row.kind === "fault";
+          const location = [row.buildingName, row.houseNumber].filter(Boolean).join(" · ");
+          return (
+            <tbody key={row.id}>
+              <tr>
+                <td className="px-5 py-3 align-top">
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={cn(
+                        "icon-tile h-10 w-10 rounded-xl text-xs font-bold",
+                        fault ? "icon-tile-danger" : "icon-tile-primary",
+                      )}
+                      aria-hidden="true"
+                    >
+                      {fault ? <Wrench className="h-4 w-4" /> : ticketInitials(row)}
+                    </span>
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold">{ticketName(row)}</p>
+                      <div className="mt-0.5">
+                        <StatusBadge tone={fault ? "error" : "neutral"}>
+                          {fault ? "Fault" : "Onboarding"}
+                        </StatusBadge>
+                      </div>
+                    </div>
+                  </div>
+                </td>
+                <td className="max-w-72 px-5 py-3 align-top">
+                  <p className="truncate">
+                    {fault
+                      ? row.faultDetails || "—"
+                      : [row.phone, row.email].filter(Boolean).join(" · ") || "—"}
+                  </p>
+                  <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                    {(fault ? [row.phone, location] : [location, row.packageName])
+                      .filter(Boolean)
+                      .join(" · ") || "—"}
+                  </p>
+                  <p className="mt-0.5 text-xs text-muted-foreground">Filed {row.createdAt}</p>
+                </td>
+                <td className="px-5 py-3 align-top">
+                  <p className="font-semibold">
+                    {row.assignedName || (row.assignedTo ? "—" : "Unassigned")}
+                  </p>
+                  {row.returnReason && row.status === "onboarding" ? (
+                    <p className="mt-0.5 text-xs font-medium text-warning">
+                      Returned: {row.returnReason}
+                    </p>
+                  ) : null}
+                </td>
+                <td className="px-5 py-3 align-top">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <StatusBadge tone={badgeTone(row.status)}>{badgeLabel(row.status)}</StatusBadge>
+                    {row.pendingApproval ? <StatusBadge tone="due">Awaiting approval</StatusBadge> : null}
+                  </div>
+                </td>
+              </tr>
+              <tr style={{ borderTop: "none" }}>
+                <td colSpan={5} className="px-5 pb-3.5 pt-0">
+                  <TicketMessageLine row={row} />
+                </td>
+              </tr>
+            </tbody>
+          );
+        })}
+      </table>
+    </div>
+  );
+}
+
 function TicketSkeleton() {
   return (
     <div className="panel flex items-center gap-4 p-4" aria-hidden="true">
@@ -198,11 +305,11 @@ export function ClientStaffDashboardPage() {
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      {/* ---- greeting hero ---- */}
-      <section className="hero-panel animate-rise p-5 sm:p-7">
-        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-6">
+      {/* ---- greeting hero + queue stats in one card ---- */}
+      <section className="hero-panel animate-rise p-4 sm:p-7">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:gap-6">
           <span
-            className="icon-tile icon-tile-primary h-14 w-14 rounded-2xl text-xl font-bold ring-1 ring-inset ring-primary/20"
+            className="icon-tile icon-tile-primary h-12 w-12 rounded-2xl text-lg font-bold ring-1 ring-inset ring-primary/20 sm:h-14 sm:w-14 sm:text-xl"
             aria-hidden="true"
           >
             {(delegate?.name || user?.firstName || "?")
@@ -213,13 +320,13 @@ export function ClientStaffDashboardPage() {
               .toUpperCase()}
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">
+            <p className="text-[10px] font-semibold uppercase tracking-[0.16em] text-accent sm:text-xs">
               {delegate?.title ?? "ISP employee"}
             </p>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">
+            <h1 className="mt-0.5 text-xl font-bold tracking-tight sm:mt-1 sm:text-3xl">
               Welcome back{firstName ? `, ${firstName}` : ""}
             </h1>
-            <p className="mt-1.5 max-w-xl text-sm leading-6 text-muted-foreground">
+            <p className="mt-1 max-w-xl text-xs leading-5 text-muted-foreground sm:mt-1.5 sm:text-sm sm:leading-6">
               {isTechnician
                 ? mine.length
                   ? `You have ${mine.length} ticket${mine.length === 1 ? "" : "s"} allocated to you.`
@@ -227,38 +334,30 @@ export function ClientStaffDashboardPage() {
                 : "Track every ticket across the team and keep activations moving."}
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <SecondaryButton to={clientPage(user ?? { dashboardCode: null }, "/tickets/report")}>
-              <ClipboardList className="h-4 w-4" aria-hidden="true" />
-              Report
-            </SecondaryButton>
-            <PrimaryButton to={clientPage(user ?? { dashboardCode: null }, "/tickets")}>
-              <LifeBuoy className="h-4 w-4" aria-hidden="true" />
-              Open tickets
-            </PrimaryButton>
-          </div>
         </div>
-      </section>
 
-      {/* ---- queue stats ---- */}
-      <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Ticket summary">
-        {stats.map((stat, index) => (
-          <div
-            key={stat.label}
-            className="stat-tile animate-rise"
-            style={{ "--rise-delay": `${60 + index * 50}ms` } as CSSProperties}
-          >
-            <span className={cn("icon-tile h-10 w-10", stat.tile)} aria-hidden="true">
-              <stat.icon className="h-5 w-5" />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-xl font-bold tracking-tight tabular">{rows === null ? "—" : stat.value}</span>
-              <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
-                {stat.label}
+        {/* ---- queue stats ---- */}
+        <div
+          className="mt-4 grid grid-cols-2 gap-1.5 border-t border-border/70 pt-4 sm:mt-5 sm:gap-3 sm:pt-5 lg:grid-cols-4"
+          role="group"
+          aria-label="Ticket summary"
+        >
+          {stats.map((stat) => (
+            <div key={stat.label} className="stat-item">
+              <span className={cn("icon-tile h-8 w-8 sm:h-10 sm:w-10", stat.tile)} aria-hidden="true">
+                <stat.icon className="h-4 w-4 sm:h-5 sm:w-5" />
               </span>
-            </span>
-          </div>
-        ))}
+              <span className="min-w-0">
+                <span className="block text-lg font-bold tracking-tight tabular sm:text-xl">
+                  {rows === null ? "—" : stat.value}
+                </span>
+                <span className="block truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground sm:text-caption">
+                  {stat.label}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
       </section>
 
       {notice ? <p className="mt-4 notice" role="alert">{notice}</p> : null}
@@ -291,11 +390,9 @@ export function ClientStaffDashboardPage() {
                   row={row}
                   index={index}
                   action={
-                    <PrimaryButton
-                      to={clientPage(user ?? { dashboardCode: null }, "/tickets?tab=onboarding")}
-                    >
-                      {row.status === "pending_activation" ? "Waiting for activation" : "Continue work"}
-                    </PrimaryButton>
+                    row.status === "pending_activation" ? (
+                      <StatusBadge tone="due">Waiting for activation</StatusBadge>
+                    ) : undefined
                   }
                 />
               ))}
@@ -355,27 +452,11 @@ export function ClientStaffDashboardPage() {
               />
             </div>
           ) : (
-            <div className="mt-3 grid gap-3">
-              {tickets.slice(0, 5).map((row, index) => (
-                <TicketCard
-                  key={row.id}
-                  row={row}
-                  index={index}
-                  action={
-                    <SecondaryButton to={clientPage(user ?? { dashboardCode: null }, "/tickets")}>
-                      Open
-                    </SecondaryButton>
-                  }
-                />
-              ))}
-            </div>
+            <LatestTicketsTable tickets={tickets.slice(0, 5)} />
           )}
         </>
       )}
 
-      {delegate?.role === "isp-technician" ? <TechnicianMobileNav /> : null}
-      {delegate?.role === "isp-customercare" ? <CustomerCareMobileNav /> : null}
-      {delegate?.role === "isp-sales" ? <SalesMobileNav /> : null}
     </div>
   );
 }

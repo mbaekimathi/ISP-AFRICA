@@ -1,8 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import {
-  ArrowRight,
   ArrowUpRight,
   Bell,
   Boxes,
@@ -17,21 +15,20 @@ import {
   Router,
   Server,
   Sparkles,
-  UserRound,
   Users,
   Wallet,
   Wifi,
   X,
   type LucideIcon,
 } from "lucide-react";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { SecondaryButton } from "@/components/ui/Buttons";
 import { DetailGrid } from "@/components/ui/DetailGrid";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { employeePage, type PublicEmployee } from "@/lib/employees";
+import { type PublicEmployee } from "@/lib/employees";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 const POLL_MS = 30_000;
@@ -204,11 +201,9 @@ function hostOf(website: string) {
 function SectionTitle({
   title,
   description,
-  action,
 }: {
   title: string;
   description?: string;
-  action?: { label: string; to: string };
 }) {
   return (
     <div className="flex flex-wrap items-end justify-between gap-3">
@@ -216,28 +211,17 @@ function SectionTitle({
         <h2 className="text-base font-semibold tracking-tight sm:text-lg">{title}</h2>
         {description ? <p className="mt-0.5 text-sm text-muted-foreground">{description}</p> : null}
       </div>
-      {action ? (
-        <Link
-          to={action.to}
-          className="group inline-flex items-center gap-1.5 text-sm font-semibold text-primary transition-colors hover:text-primary-hover"
-        >
-          {action.label}
-          <ArrowRight className="h-4 w-4 transition-transform duration-fast ease-out group-hover:translate-x-0.5" aria-hidden="true" />
-        </Link>
-      ) : null}
     </div>
   );
 }
 
 function StatTile({
-  to,
   icon: Icon,
   tint,
   value,
   label,
   hint,
 }: {
-  to: string;
   icon: LucideIcon;
   tint: string;
   value: string;
@@ -245,60 +229,20 @@ function StatTile({
   hint: string;
 }) {
   return (
-    <Link
-      to={to}
-      className="group card relative overflow-hidden p-4 transition duration-fast ease-out hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lift sm:p-5"
-    >
+    <article className="card relative overflow-hidden p-4 sm:p-5">
       <span
-        className="pointer-events-none absolute -right-6 -top-8 h-24 w-24 rounded-full bg-primary/[0.07] blur-2xl transition-colors duration-fast group-hover:bg-primary/[0.12]"
+        className="pointer-events-none absolute -right-6 -top-8 h-24 w-24 rounded-full bg-primary/[0.07] blur-2xl"
         aria-hidden="true"
       />
       <div className="flex items-start justify-between gap-2">
         <span className={cn("flex h-10 w-10 items-center justify-center rounded-xl", tint)} aria-hidden="true">
           <Icon className="h-5 w-5" />
         </span>
-        <ArrowUpRight
-          className="h-4 w-4 text-muted-foreground/50 opacity-0 transition duration-fast ease-out group-hover:text-primary group-hover:opacity-100"
-          aria-hidden="true"
-        />
       </div>
       <p className="mt-3 text-2xl font-semibold tabular tracking-tight sm:text-3xl">{value}</p>
       <p className="mt-0.5 text-caption font-semibold uppercase tracking-[0.1em] text-muted-foreground">{label}</p>
       <p className="mt-1 truncate text-xs text-muted-foreground">{hint}</p>
-    </Link>
-  );
-}
-
-function ToolTile({
-  to,
-  icon: Icon,
-  tint,
-  title,
-  description,
-}: {
-  to: string;
-  icon: LucideIcon;
-  tint: string;
-  title: string;
-  description: string;
-}) {
-  return (
-    <Link
-      to={to}
-      className="group card flex items-center gap-4 p-4 transition duration-fast ease-out hover:-translate-y-0.5 hover:border-primary/30 hover:shadow-lift"
-    >
-      <span className={cn("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl", tint)} aria-hidden="true">
-        <Icon className="h-5 w-5" />
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="block truncate text-sm font-semibold">{title}</span>
-        <span className="mt-0.5 block truncate text-xs text-muted-foreground">{description}</span>
-      </span>
-      <ArrowUpRight
-        className="h-4 w-4 shrink-0 text-muted-foreground/50 transition duration-fast ease-out group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-primary"
-        aria-hidden="true"
-      />
-    </Link>
+    </article>
   );
 }
 
@@ -350,13 +294,11 @@ function PackageDialog({
   item,
   open,
   clients,
-  catalogTo,
   onClose,
 }: {
   item: CompanyPackage | null;
   open: boolean;
   clients: PackageClient[];
-  catalogTo: string;
   onClose: () => void;
 }) {
   return (
@@ -415,7 +357,6 @@ function PackageDialog({
                   <Dialog.Close asChild>
                     <SecondaryButton type="button">Close</SecondaryButton>
                   </Dialog.Close>
-                  <PrimaryButton to={catalogTo}>Open catalog</PrimaryButton>
                 </div>
               </div>
             </>
@@ -556,54 +497,6 @@ export function SalesDashboardPage() {
   }
 
   const today = new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" });
-  const catalogTo = employeePage(employee, "/company-settings/packages");
-  const advertsTo = employeePage(employee, "/company-settings/adverts");
-  const notifyTo = employeePage(employee, "/company-settings/notifications");
-
-  const tools: { to: string; icon: LucideIcon; tint: string; title: string; description: string }[] = [
-    {
-      to: catalogTo,
-      icon: Boxes,
-      tint: "bg-primary/10 text-primary",
-      title: "Product catalog",
-      description: "Company packages and what each ISP sells.",
-    },
-    {
-      to: advertsTo,
-      icon: Megaphone,
-      tint: "bg-violet-500/10 text-violet-500",
-      title: "Campaigns & adverts",
-      description: "Partner adverts running on client portals.",
-    },
-    {
-      to: employeePage(employee, "/company-settings/communications"),
-      icon: MessagesSquare,
-      tint: "bg-sky-500/10 text-sky-500",
-      title: "Communications",
-      description: "SMS, WhatsApp and email channel status.",
-    },
-    {
-      to: employeePage(employee, "/company-settings/payments"),
-      icon: Wallet,
-      tint: "bg-emerald-500/10 text-emerald-500",
-      title: "Payments",
-      description: "How the company collects from ISPs.",
-    },
-    {
-      to: notifyTo,
-      icon: Bell,
-      tint: "bg-amber-500/10 text-amber-500",
-      title: "Notifications",
-      description: unread > 0 ? `${unread} unread alert${unread === 1 ? "" : "s"} waiting.` : "Company alerts and events.",
-    },
-    {
-      to: employeePage(employee, "/account"),
-      icon: UserRound,
-      tint: "bg-rose-500/10 text-rose-500",
-      title: "My account",
-      description: "Profile, sign-in code and password.",
-    },
-  ];
 
   return (
     <div className="page-shell grid gap-8 py-8">
@@ -625,21 +518,12 @@ export function SalesDashboardPage() {
               {today}. Everything {company?.name || "the company"} sells and every signal worth your
               attention — catalog, campaigns, and alerts in one place.
             </p>
-            <div className="mt-5 flex flex-wrap items-center gap-3">
-              <PrimaryButton to={catalogTo}>
-                <Boxes className="h-4 w-4" aria-hidden="true" />
-                Browse the catalog
-              </PrimaryButton>
-              <SecondaryButton to={notifyTo}>
-                <Bell className="h-4 w-4" aria-hidden="true" />
-                Alerts
-                {unread > 0 ? (
-                  <span className="ml-0.5 inline-flex min-h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1.5 text-[0.65rem] font-bold tabular text-primary-foreground">
-                    {unread > 99 ? "99+" : unread}
-                  </span>
-                ) : null}
-              </SecondaryButton>
-            </div>
+            {unread > 0 ? (
+              <p className="mt-5 inline-flex items-center gap-1.5 rounded-full bg-amber-500/10 px-3 py-1 text-xs font-semibold text-amber-600">
+                <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+                {unread > 99 ? "99+" : unread} unread alert{unread === 1 ? "" : "s"}
+              </p>
+            ) : null}
           </div>
           <div className="flex items-center gap-4 lg:flex-col lg:items-end lg:text-right">
             <div className="relative shrink-0">
@@ -683,7 +567,6 @@ export function SalesDashboardPage() {
           ) : (
             <>
               <StatTile
-                to={catalogTo}
                 icon={Boxes}
                 tint="bg-primary/10 text-primary"
                 value={String(activePackages.length)}
@@ -691,7 +574,6 @@ export function SalesDashboardPage() {
                 hint={`${packages.length} on the catalog`}
               />
               <StatTile
-                to={advertsTo}
                 icon={Megaphone}
                 tint="bg-violet-500/10 text-violet-500"
                 value={String(liveAdverts.length)}
@@ -699,7 +581,6 @@ export function SalesDashboardPage() {
                 hint={`${adverts.length} partner${adverts.length === 1 ? "" : "s"} registered`}
               />
               <StatTile
-                to={employeePage(employee, "/company-settings/profile")}
                 icon={Building2}
                 tint="bg-sky-500/10 text-sky-500"
                 value={String(clients.length)}
@@ -707,7 +588,6 @@ export function SalesDashboardPage() {
                 hint="Accounts you can sell into"
               />
               <StatTile
-                to={notifyTo}
                 icon={Bell}
                 tint="bg-amber-500/10 text-amber-500"
                 value={String(unread)}
@@ -719,22 +599,12 @@ export function SalesDashboardPage() {
         </div>
       </section>
 
-      {/* Toolkit */}
-      <section aria-labelledby="sales-toolkit" className="grid gap-4">
-        <SectionTitle title="Your toolkit" description="Jump straight into the part of the console you need." />
-        <div className="grid gap-3 sm:grid-cols-2 sm:gap-4 xl:grid-cols-3">
-          {tools.map((tool) => (
-            <ToolTile key={tool.title} {...tool} />
-          ))}
-        </div>
-      </section>
 
       {/* Catalog spotlight */}
       <section aria-labelledby="catalog-spotlight" className="grid gap-4">
         <SectionTitle
           title="Catalog spotlight"
           description="The packages currently live for ISP clients."
-          action={{ label: `View all ${packages.length}`, to: catalogTo }}
         />
         {!loaded ? (
           <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-hidden="true">
@@ -776,7 +646,6 @@ export function SalesDashboardPage() {
           <SectionTitle
             title="Campaigns on air"
             description="Partner adverts enabled on client portals."
-            action={{ label: "Manage adverts", to: advertsTo }}
           />
           {!loaded ? (
             <div className="flex gap-4 overflow-hidden" aria-hidden="true">
@@ -841,7 +710,6 @@ export function SalesDashboardPage() {
           <SectionTitle
             title="Latest alerts"
             description="Company events worth knowing about."
-            action={{ label: "Open notifications", to: notifyTo }}
           />
           {!loaded ? (
             <div className="panel divide-y divide-border overflow-hidden" aria-hidden="true">
@@ -874,7 +742,7 @@ export function SalesDashboardPage() {
         item={spotlight}
         open={sheetOpen}
         clients={clients}
-        catalogTo={catalogTo}
+
         onClose={() => setSheetOpen(false)}
       />
     </div>

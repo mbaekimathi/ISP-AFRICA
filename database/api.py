@@ -1431,16 +1431,23 @@ def send_whatsapp(row, phone, message):
         return {"ok": False, "reason": f"The WhatsApp API could not be reached: {getattr(error, 'reason', error)}."}
 
 
-def log_communication_dispatch(cursor, client_id, channel, source, recipient, subject, detail, outcome):
+def log_communication_dispatch(
+    cursor, client_id, channel, source, recipient, subject, detail, outcome,
+    employee="", client="", ref="",
+):
     """Best-effort audit row for one SMS/WhatsApp/email send — powers the
-    communication status page; a logging failure never blocks the send."""
+    communication status page; a logging failure never blocks the send.
+    `employee`/`client` snapshot who the message concerned — the staff member
+    the ticket or account is allocated to and the customer it was about;
+    `ref` links the send back to its ticket so a row can show whether the
+    client was texted."""
     outcome = outcome or {}
     try:
         cursor.execute(
             """
             INSERT INTO isp_communication_dispatches
-              (id, client_id, channel, source, recipient, subject, detail, ok, reason)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+              (id, client_id, channel, source, recipient, subject, detail, ok, reason, employee, client, ref)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
             (
                 str(uuid.uuid4()),
@@ -1452,6 +1459,9 @@ def log_communication_dispatch(cursor, client_id, channel, source, recipient, su
                 str(detail or "")[:300],
                 1 if outcome.get("ok") else 0,
                 str(outcome.get("reason") or "")[:400],
+                str(employee or "")[:160],
+                str(client or "")[:160],
+                str(ref or "")[:64],
             ),
         )
     except Exception:
@@ -1654,6 +1664,7 @@ def deliver_client_message(cursor, client_id, channel, service, subject, message
         log_communication_dispatch(
             cursor, client_id, channel, mode, recipient or row["phone"] or "-",
             f"Client message · {row['name']}", text, outcome,
+            client=row["name"],
         )
         ok = bool(outcome.get("ok"))
         if ok:
@@ -3383,11 +3394,25 @@ def ensure_schema():
                   detail VARCHAR(300) NOT NULL DEFAULT '',
                   ok TINYINT NOT NULL DEFAULT 0,
                   reason VARCHAR(400) NOT NULL DEFAULT '',
+                  employee VARCHAR(160) NOT NULL DEFAULT '',
+                  client VARCHAR(160) NOT NULL DEFAULT '',
+                  ref VARCHAR(64) NOT NULL DEFAULT '',
                   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                  KEY idx_isp_dispatch_client (client_id, created_at)
+                  KEY idx_isp_dispatch_client (client_id, created_at),
+                  KEY idx_isp_dispatch_ref (client_id, ref)
                 )
                 """
             )
+            for column, ddl in (
+                ("employee", "VARCHAR(160) NOT NULL DEFAULT ''"),
+                ("client", "VARCHAR(160) NOT NULL DEFAULT ''"),
+                ("ref", "VARCHAR(64) NOT NULL DEFAULT ''"),
+            ):
+                cursor.execute("SHOW COLUMNS FROM isp_communication_dispatches LIKE %s", (column,))
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE isp_communication_dispatches ADD COLUMN {column} {ddl}"
+                    )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS isp_scheduled_messages (
@@ -4216,6 +4241,21 @@ def _staff_role(cursor, staff_id):
     return row["role"] if row else None
 
 
+def _staff_name(cursor, staff_id):
+    """Display name of an ISP staff account — '' for the owner or unknown ids."""
+    if not staff_id:
+        return ""
+    try:
+        cursor.execute(
+            "SELECT first_name, last_name FROM isp_client_employees WHERE id = %s",
+            (staff_id,),
+        )
+        row = cursor.fetchone() or {}
+        return f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+    except Exception:
+        return ""
+
+
 def _ticket_pending_approval(row):
     """A technician-filed ticket holds every client-facing step until an
     approver (owner, manager, or customercare) signs off."""
@@ -4223,6 +4263,7 @@ def _ticket_pending_approval(row):
 
 
 def public_onboarding(row):
+    sms = row.get("sms") or {}
     return {
         "id": row["id"],
         "firstName": row["first_name"],
@@ -4243,6 +4284,11 @@ def public_onboarding(row):
         "createdAt": str(row["created_at"]),
         "onboardedBy": row["staff_id"],
         "assignedTo": row["assigned_to"],
+        "assignedName": f"{row.get('tech_first') or ''} {row.get('tech_last') or ''}".strip(),
+        "smsStatus": ("sent" if sms.get("ok") else "failed") if sms else "",
+        "smsSubject": str(sms.get("subject") or ""),
+        "smsReason": str(sms.get("reason") or ""),
+        "smsAt": str(sms.get("created_at") or ""),
         "kind": row["kind"],
         "faultClient": row["fault_client"],
         "faultClientId": row["fault_client_id"],
@@ -4297,6 +4343,7 @@ def _notify_ticket_assigned(cursor, row, client_id, technician_id):
         staff = cursor.fetchone() or {}
         technician = f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip()
         tech_phone = str(staff.get("phone") or "").strip()
+        tech_name = technician
         if technician and tech_phone:
             technician = f"{technician} ({tech_phone})"
         elif tech_phone:
@@ -4311,6 +4358,8 @@ def _notify_ticket_assigned(cursor, row, client_id, technician_id):
                 recipient,
                 "technicianAssigned",
                 {**pppoe_notify.ticket_sms_values(row), "technician": technician},
+                employee=tech_name,
+                ref=str(row.get("id") or ""),
             )
     except Exception as error:
         print(f"event=ticket-assigned-sms ticket={row.get('id')} error={error}", flush=True)
@@ -4337,6 +4386,7 @@ def _notify_ticket_closed(cursor, row, outcome, reason=""):
     import pppoe_notify
 
     try:
+        employee = _staff_name(cursor, row.get("assigned_to") or row.get("staff_id"))
         recipient = _ticket_notify_recipient(cursor, row)
         phone = str((recipient or {}).get("phone") or "").strip()
         if not recipient or not phone:
@@ -4344,6 +4394,9 @@ def _notify_ticket_closed(cursor, row, outcome, reason=""):
                 cursor, row.get("client_id"), "sms", "own",
                 str(row.get("phone") or ""), "Ticket closed", "",
                 {"ok": False, "reason": "This ticket has no client phone number to notify."},
+                employee=employee,
+                client=pppoe_notify.ticket_sms_values(row).get("client") or "",
+                ref=str(row.get("id") or ""),
             )
             return
         event_key = "ticketResolved" if outcome == "successful" else "ticketFailed"
@@ -4356,6 +4409,8 @@ def _notify_ticket_closed(cursor, row, outcome, reason=""):
                 **pppoe_notify.ticket_sms_values(row),
                 "reason": f"Reason: {reason}. " if reason else "",
             },
+            employee=employee,
+            ref=str(row.get("id") or ""),
         )
     except Exception as error:
         print(f"event=ticket-close-sms ticket={row.get('id')} error={error}", flush=True)
@@ -4373,15 +4428,21 @@ def _notify_ticket_done(cursor, row):
                 cursor, row.get("client_id"), "sms", "own",
                 str(row.get("fault_client") or row.get("phone") or ""), "Account activated", "",
                 {"ok": False, "reason": "This ticket has no linked client account to notify."},
+                employee=_staff_name(cursor, row.get("assigned_to") or row.get("staff_id")),
+                client=str(row.get("fault_client") or ""),
+                ref=str(row.get("id") or ""),
             )
             return
-        pppoe_notify.notify_ticket_done(cursor, subscriber_id)
+        pppoe_notify.notify_ticket_done(cursor, subscriber_id, ref=str(row.get("id") or ""))
     except Exception as error:
         print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
         log_communication_dispatch(
             cursor, row.get("client_id"), "sms", "own",
             str(row.get("fault_client") or row.get("phone") or ""), "Account activated", "",
             {"ok": False, "reason": str(error)[:400]},
+            employee=_staff_name(cursor, row.get("assigned_to") or row.get("staff_id")),
+            client=str(row.get("fault_client") or ""),
+            ref=str(row.get("id") or ""),
         )
 
 
@@ -6918,19 +6979,42 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute("SELECT role FROM isp_client_employees WHERE id = %s", (session["opened_by"],))
             staff = cursor.fetchone()
             overview = bool(staff and staff["role"] in ("isp-customercare", "isp-manager"))
+        base = """
+            SELECT o.*, tech.first_name AS tech_first, tech.last_name AS tech_last
+            FROM isp_onboardings o
+            LEFT JOIN isp_client_employees tech ON tech.id = o.assigned_to
+        """
         if session["opened_by"] and not overview:
             cursor.execute(
-                """SELECT * FROM isp_onboardings
-                   WHERE client_id = %s AND ((assigned_to IS NULL AND status = 'new') OR assigned_to = %s OR staff_id = %s)
-                   ORDER BY created_at DESC""",
+                base + """ WHERE o.client_id = %s AND ((o.assigned_to IS NULL AND o.status = 'new') OR o.assigned_to = %s OR o.staff_id = %s)
+                       ORDER BY o.created_at DESC""",
                 (session["account_id"], session["opened_by"], session["opened_by"]),
             )
         else:
             cursor.execute(
-                "SELECT * FROM isp_onboardings WHERE client_id = %s ORDER BY created_at DESC",
+                base + " WHERE o.client_id = %s ORDER BY o.created_at DESC",
                 (session["account_id"],),
             )
-        return {"onboardings": [public_onboarding(row) for row in cursor.fetchall()]}
+        rows = cursor.fetchall()
+        ticket_ids = [str(row["id"]) for row in rows]
+        if ticket_ids:
+            # The newest dispatch tagged with each ticket id decides whether
+            # the client's last SMS went out — the dashboard reads it as the
+            # ticket's message status.
+            marks = ",".join(["%s"] * len(ticket_ids))
+            cursor.execute(
+                f"""SELECT ref, ok, reason, subject, recipient, created_at
+                    FROM isp_communication_dispatches
+                    WHERE client_id = %s AND ref IN ({marks})
+                    ORDER BY created_at DESC""",
+                (session["account_id"], *ticket_ids),
+            )
+            latest = {}
+            for dispatch in cursor.fetchall():
+                latest.setdefault(str(dispatch["ref"]), dispatch)
+            for row in rows:
+                row["sms"] = latest.get(str(row["id"]))
+        return {"onboardings": [public_onboarding(row) for row in rows]}
 
     def report_onboardings(self, cursor, token):
         session = self.onboarding_session(cursor, token)
@@ -7120,11 +7204,11 @@ document.getElementById('pay').onclick=async function(){{
         existing = cursor.fetchone()
         if existing:
             if existing["status"] == "pending_activation" and existing["billing_status"] == "paid":
-                pppoe_store.activate(cursor, client_id, existing["id"])
+                pppoe_store.activate(cursor, client_id, existing["id"], ref=log_id)
             import pppoe_notify
 
             try:
-                pppoe_notify.notify_onboarded(cursor, existing["id"])
+                pppoe_notify.notify_onboarded(cursor, existing["id"], ref=log_id)
             except Exception as error:
                 print(f"event=ticket-done-sms ticket={log_id} error={error}", flush=True)
             return
@@ -7148,6 +7232,7 @@ document.getElementById('pay').onclick=async function(){{
                 "wifiPassword": fields.get("wifiPassword") or "",
                 "initialPayment": "0.00",
                 "startDate": date.today().isoformat() if free else None,
+                "ticketRef": log_id,
             },
         )
 
@@ -7532,6 +7617,7 @@ document.getElementById('pay').onclick=async function(){{
                     target_id,
                     "ticketAssigned",
                     pppoe_notify.ticket_sms_values(row),
+                    ref=str(row["id"]),
                 )
             else:
                 # Empty target hands the ticket back to the pool — it shows up
@@ -7594,6 +7680,7 @@ document.getElementById('pay').onclick=async function(){{
                             "wifiName": row["wifi_ssid"],
                             "wifiPassword": row["wifi_password"],
                             "startDate": datetime.now().date().isoformat() if free else None,
+                            "ticketRef": row["id"],
                         },
                     )
                     cursor.execute(
@@ -7610,7 +7697,7 @@ document.getElementById('pay').onclick=async function(){{
                         cursor,
                         row["client_id"],
                         existing["id"],
-                        {"amount": format(paid, ".2f"), "mpesaReference": reference},
+                        {"amount": format(paid, ".2f"), "mpesaReference": reference, "ticketRef": row["id"]},
                     )
                 elif existing["status"] == "pending_activation" and str(existing["client_id"]) == str(row["client_id"]):
                     # Provisioned at technician submit but still restricted —
@@ -7620,11 +7707,11 @@ document.getElementById('pay').onclick=async function(){{
                             400,
                             "Enter the amount the client paid — an unpaid account activates itself through the SMS pay link.",
                         )
-                    pppoe_store.activate(cursor, row["client_id"], existing["id"])
+                    pppoe_store.activate(cursor, row["client_id"], existing["id"], ref=str(row["id"]))
                     import pppoe_notify
 
                     try:
-                        pppoe_notify.notify_onboarded(cursor, existing["id"])
+                        pppoe_notify.notify_onboarded(cursor, existing["id"], ref=str(row["id"]))
                     except Exception as error:
                         print(f"event=ticket-done-sms ticket={row.get('id')} error={error}", flush=True)
             cursor.execute("UPDATE isp_onboardings SET status = 'completed', completed_at = NOW() WHERE id = %s", (row["id"],))
@@ -10913,7 +11000,8 @@ document.getElementById('pay').onclick=async function(){{
         channels = self.read_communications(cursor, token)
         cursor.execute(
             """
-            SELECT id, channel, source, recipient, subject, detail, ok, reason, created_at
+            SELECT id, channel, source, recipient, subject, detail, ok, reason,
+                   employee, client, created_at
             FROM isp_communication_dispatches
             WHERE client_id = %s
             ORDER BY created_at DESC
@@ -10931,6 +11019,8 @@ document.getElementById('pay').onclick=async function(){{
                 "detail": row["detail"],
                 "ok": bool(row["ok"]),
                 "reason": row["reason"],
+                "employee": row["employee"],
+                "client": row["client"],
                 "at": stamp(row["created_at"]),
             }
             for row in cursor.fetchall()
@@ -10975,7 +11065,7 @@ document.getElementById('pay').onclick=async function(){{
             params.append(source)
         cursor.execute(
             f"""
-            SELECT id, client_id, channel, recipient, subject, detail, ok
+            SELECT id, client_id, channel, recipient, subject, detail, ok, employee, client, ref
             FROM isp_communication_dispatches
             WHERE {" AND ".join(clauses)}
             """,
@@ -11007,6 +11097,7 @@ document.getElementById('pay').onclick=async function(){{
         log_communication_dispatch(
             cursor, client_id, channel, mode, dispatch["recipient"],
             f"Resend · {dispatch['subject']}", dispatch["detail"], outcome,
+            employee=dispatch["employee"], client=dispatch["client"], ref=dispatch.get("ref"),
         )
         return {"resend": {"ok": bool(outcome.get("ok")), "reason": str(outcome.get("reason") or "")}}
 
@@ -12653,6 +12744,7 @@ document.getElementById('pay').onclick=async function(){{
         log_communication_dispatch(
             cursor, dispatch["client_id"], channel, "company", dispatch["recipient"],
             f"Resend · {dispatch['subject']}", dispatch["detail"], outcome,
+            employee=dispatch["employee"], client=dispatch["client"], ref=dispatch.get("ref"),
         )
         return {"resend": {"ok": bool(outcome.get("ok")), "reason": str(outcome.get("reason") or "")}}
 

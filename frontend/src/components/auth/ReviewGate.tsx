@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { reviewerAccess, type ReviewerAccess } from "@/lib/employees";
 import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 export function ReviewGate({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
   const { employee, ready } = useEmployeeAuth();
   const [access, setAccess] = useState<ReviewerAccess | null>(null);
 
@@ -33,9 +34,9 @@ export function ReviewGate({ children }: { children: ReactNode }) {
             {employee ? " This signed-in employee does not have that role." : ""}
           </p>
           <p className="mt-4 text-sm">
-            <Link to="/employee/login" className="font-semibold text-primary">
+            <button type="button" onClick={() => navigate("/employee/login")} className="font-semibold text-primary">
               Employee login
-            </Link>
+            </button>
           </p>
         </div>
       </div>

@@ -8,7 +8,9 @@ import {
   CirclePlus,
   CreditCard,
   Download,
+  FileSpreadsheet,
   Gauge,
+  Globe,
   Import,
   KeyRound,
   LayoutDashboard,
@@ -99,12 +101,38 @@ const ITEM_ICONS: Record<string, { icon: LucideIcon; chip: string }> = {
   Completed: { icon: UserRound, chip: "bg-indigo-500/15 text-indigo-400" },
   "Faulty tickets": { icon: LifeBuoy, chip: "bg-rose-500/15 text-rose-400" },
   "Create ticket": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Ticket report": { icon: FileSpreadsheet, chip: "bg-amber-500/15 text-amber-400" },
+  "Register client": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Register PPPoE client": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  Recharge: { icon: Wallet, chip: "bg-green-500/15 text-green-400" },
+  Stock: { icon: Package, chip: "bg-cyan-500/15 text-cyan-400" },
+  "All stock": { icon: Package, chip: "bg-cyan-500/15 text-cyan-400" },
+  "All tickets": { icon: LifeBuoy, chip: "bg-amber-500/15 text-amber-400" },
+  "All clients": { icon: Users, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Client payments": { icon: Banknote, chip: "bg-green-500/15 text-green-400" },
+  "Client usage": { icon: Gauge, chip: "bg-violet-500/15 text-violet-400" },
+  "Public site": { icon: Globe, chip: "bg-sky-500/15 text-sky-400" },
+  "Company HR": { icon: Users, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Payment settings": { icon: CreditCard, chip: "bg-amber-500/15 text-amber-400" },
+  "Gateway settings": { icon: SlidersHorizontal, chip: "bg-amber-500/15 text-amber-400" },
   "PPPoE clients": { icon: Wifi, chip: "bg-cyan-500/15 text-cyan-400" },
   "Hotspot clients": { icon: Wifi, chip: "bg-violet-500/15 text-violet-400" },
   Materials: { icon: Package, chip: "bg-cyan-500/15 text-cyan-400" },
   "My account": { icon: UserRound, chip: "bg-indigo-500/15 text-indigo-400" },
   Chats: { icon: MessageSquare, chip: "bg-emerald-500/15 text-emerald-400" },
   "Install app": { icon: Download, chip: "bg-emerald-500/15 text-emerald-400" },
+  Transactions: { icon: Receipt, chip: "bg-amber-500/15 text-amber-400" },
+  Accounts: { icon: Wallet, chip: "bg-indigo-500/15 text-indigo-400" },
+  Expenses: { icon: Receipt, chip: "bg-amber-500/15 text-amber-400" },
+  "Register expense": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Register stock": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Buy stock": { icon: Banknote, chip: "bg-green-500/15 text-green-400" },
+  "Stock movement": { icon: Activity, chip: "bg-violet-500/15 text-violet-400" },
+  HR: { icon: Users, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Performance settings": { icon: SlidersHorizontal, chip: "bg-slate-500/20 text-slate-300" },
+  "All employees": { icon: Users, chip: "bg-emerald-500/15 text-emerald-400" },
+  "Register employee": { icon: CirclePlus, chip: "bg-emerald-500/15 text-emerald-400" },
+  Status: { icon: Activity, chip: "bg-violet-500/15 text-violet-400" },
 };
 
 const FALLBACK_ICON = { icon: LayoutDashboard, chip: "bg-sidebar-active text-sidebar-accent" };
@@ -158,6 +186,7 @@ type AppSidebarProps = {
   dashboardTo: string;
   settingsTo?: string;
   settingsLabel?: string;
+  accountLinks?: readonly SidebarItem[];
   notifyTo?: string;
   notifyLabel?: string;
   signOutTo: string;
@@ -199,6 +228,7 @@ export function AppSidebar({
   dashboardTo,
   settingsTo,
   settingsLabel = "Account settings",
+  accountLinks = [],
   notifyTo,
   notifyLabel = "Notify",
   signOutTo,
@@ -342,6 +372,23 @@ export function AppSidebar({
             <span className="truncate">{notifyLabel}</span>
           </Link>
         ) : null}
+        {accountLinks.map((item) => {
+          const active = isCurrent(item.to, location.pathname, location.hash);
+          const { icon, chip } = ITEM_ICONS[item.label] ?? FALLBACK_ICON;
+          return (
+            <Link
+              key={`${item.to}-${item.label}`}
+              to={item.to}
+              aria-current={active ? "page" : undefined}
+              title={item.label}
+              className={cn(linkClass(active), "truncate")}
+              onClick={onClose}
+            >
+              <LinkIcon icon={icon} chip={chip} />
+              <span className="truncate">{item.label}</span>
+            </Link>
+          );
+        })}
         <InstallAppItem className="relative flex min-h-11 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-sidebar-foreground transition-colors duration-fast ease-out hover:bg-sidebar-hover hover:text-white" />
         <button
           type="button"

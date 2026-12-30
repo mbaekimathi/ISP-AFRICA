@@ -8,7 +8,7 @@ import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { checkLoginCode, clientPage, fileToProfilePhoto } from "@/lib/accounts";
+import { checkLoginCode, fileToProfilePhoto } from "@/lib/accounts";
 import {
   approveClientStaff,
   changeClientStaff,
@@ -298,17 +298,9 @@ export function ClientStaffPage({ view }: { view: "all" | "pending" }) {
     <div className="page-shell py-8">
       <PageHeader title="HR" description="Employees who sign in to this ISP client account." />
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
-        <nav className="flex flex-wrap gap-2" aria-label="Staff views">
-          <SecondaryButton to={user ? clientPage(user, "/hr") : "/hr"} aria-current={view === "all" ? "page" : undefined}>
-            All employees{staff ? ` (${staff.length})` : ""}
-          </SecondaryButton>
-          <SecondaryButton
-            to={user ? clientPage(user, "/hr/pending") : "/hr/pending"}
-            aria-current={view === "pending" ? "page" : undefined}
-          >
-            Pending approvals{staff ? ` (${pendingCount})` : ""}
-          </SecondaryButton>
-        </nav>
+        <p className="text-sm text-muted-foreground">
+          {view === "all" ? `All employees${staff ? ` (${staff.length})` : ""}` : `Pending approvals${staff ? ` (${pendingCount})` : ""}`}
+        </p>
         <PrimaryButton type="button" onClick={openAdd}>
           Add employee
         </PrimaryButton>

@@ -113,7 +113,7 @@ def resolve_employee_message(cursor, client_id, key):
     )
 
 
-def notify_staff(cursor, client_id, staff_id, event_key, values=None):
+def notify_staff(cursor, client_id, staff_id, event_key, values=None, client="", ref=""):
     """SMS one ISP employee about a staff notification event — skips and
     failures land in the dispatch ledger just like client SMS."""
     subject = NOTIFY_SUBJECTS.get(event_key, "Staff notification")
@@ -132,28 +132,38 @@ def notify_staff(cursor, client_id, staff_id, event_key, values=None):
     phone = str(staff.get("phone") or "").strip()
     if not phone or str(staff.get("status") or "") != "active":
         return False
+    name = f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip() or "there"
+    client = str(client or (values or {}).get("client") or "")
     try:
         if not employee_pref_enabled(cursor, client_id, staff.get("role"), event_key):
             _dispatch_skip(
                 cursor, client_id, phone, subject,
                 f"The {event_key} SMS was skipped — the notification is turned off in settings.",
+                employee=name, client=client, ref=ref,
             )
             return False
         import api as api_mod
 
         template = resolve_employee_message(cursor, client_id, event_key)
         if not template:
-            _dispatch_skip(cursor, client_id, phone, subject, "No notification message is configured.")
+            _dispatch_skip(
+                cursor, client_id, phone, subject, "No notification message is configured.",
+                employee=name, client=client, ref=ref,
+            )
             return False
-        name = f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip() or "there"
         message = api_mod.fill_notification_message(template, {**(values or {}), "name": name}).strip()
         if not message:
             return False
-        result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+        result = send_client_sms(
+            cursor, client_id, phone, message, subject=subject, employee=name, client=client, ref=ref
+        )
         return bool(result.get("ok"))
     except Exception as error:
         print(f"event=staff-sms event={event_key} staff={staff_id} error={error}", flush=True)
-        _dispatch_skip(cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.")
+        _dispatch_skip(
+            cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.",
+            employee=name, client=client, ref=ref,
+        )
         return False
 
 
@@ -216,7 +226,9 @@ def notify_ticket_staff(cursor, row, event_key, actor_id=None, extra=None, skip=
     sent = False
     for staff_id in targets:
         try:
-            sent = notify_staff(cursor, client_id, staff_id, event_key, values) or sent
+            sent = notify_staff(
+                cursor, client_id, staff_id, event_key, values, ref=str(row.get("id") or "")
+            ) or sent
         except Exception as error:
             print(
                 f"event=staff-sms event={event_key} ticket={row.get('id')} staff={staff_id} error={error}",
@@ -231,7 +243,7 @@ def notify_ticket_status(cursor, row, status_text, actor_id=None, skip=None):
     )
 
 
-def notify_subscriber_transition(cursor, client_id, subscriber_id, new_status, old_status=None):
+def notify_subscriber_transition(cursor, client_id, subscriber_id, new_status, old_status=None, ref=""):
     """Tell the staff member who brought a client in when that client's surf
     state flips — online, expired, or cut off."""
     if not new_status or new_status == old_status:
@@ -239,16 +251,16 @@ def notify_subscriber_transition(cursor, client_id, subscriber_id, new_status, o
     event_key = SUBSCRIBER_STATUS_EVENTS.get(str(new_status))
     if not event_key:
         return False
-    return notify_subscriber_staff(cursor, client_id, subscriber_id, event_key)
+    return notify_subscriber_staff(cursor, client_id, subscriber_id, event_key, ref=ref)
 
 
-def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key):
+def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key, ref=""):
     """SMS the staff member recorded on the subscriber (staff_id)."""
     subject = NOTIFY_SUBJECTS.get(event_key, "Staff notification")
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, subject, error)
+        _lookup_failure(cursor, subscriber_id, subject, error, ref=ref)
         return False
     if not row or str(row.get("client_id") or "") != str(client_id):
         return False
@@ -268,7 +280,7 @@ def notify_subscriber_staff(cursor, client_id, subscriber_id, event_key):
     if values.get("phone"):
         contact = f"{contact} — {values['phone']}"
     values["contact"] = contact
-    return notify_staff(cursor, client_id, staff_id, event_key, values)
+    return notify_staff(cursor, client_id, staff_id, event_key, values, ref=ref)
 
 
 def _unsealed_password(row):
@@ -341,7 +353,10 @@ def subscriber_message_values(cursor, row, extra=None):
     return values
 
 
-def send_client_sms(cursor, client_id, phone, message, subject="Client notification"):
+def send_client_sms(
+    cursor, client_id, phone, message,
+    subject="Client notification", employee="", client="", ref="",
+):
     import api as api_mod
 
     mode, sms = api_mod.load_active_sms(cursor, client_id)
@@ -353,11 +368,17 @@ def send_client_sms(cursor, client_id, phone, message, subject="Client notificat
             result = {"ok": False, "reason": "The SMS channel is turned off."}
         else:
             result = api_mod.send_sms(sms, phone, message)
-    api_mod.log_communication_dispatch(cursor, client_id, "sms", mode, phone, subject, message, result)
+    api_mod.log_communication_dispatch(
+        cursor, client_id, "sms", mode, phone, subject, message, result,
+        employee=employee, client=client, ref=ref,
+    )
     return result
 
 
-def send_client_whatsapp(cursor, client_id, phone, message, subject="Client notification"):
+def send_client_whatsapp(
+    cursor, client_id, phone, message,
+    subject="Client notification", employee="", client="", ref="",
+):
     import api as api_mod
 
     mode, whatsapp = api_mod.load_active_channel(cursor, client_id, "whatsapp")
@@ -366,12 +387,16 @@ def send_client_whatsapp(cursor, client_id, phone, message, subject="Client noti
     else:
         result = api_mod.send_whatsapp(whatsapp, phone, message)
     api_mod.log_communication_dispatch(
-        cursor, client_id, "whatsapp", mode, phone, subject, message, result
+        cursor, client_id, "whatsapp", mode, phone, subject, message, result,
+        employee=employee, client=client, ref=ref,
     )
     return result
 
 
-def send_client_email(cursor, client_id, address, subject, text_body, html_body=""):
+def send_client_email(
+    cursor, client_id, address, subject, text_body, html_body="",
+    employee="", client="", ref="",
+):
     import api as api_mod
 
     mode, mail = api_mod.load_active_channel(cursor, client_id, "email")
@@ -380,7 +405,8 @@ def send_client_email(cursor, client_id, address, subject, text_body, html_body=
     else:
         result = api_mod.send_email(mail, address, subject, text_body, html_body)
     api_mod.log_communication_dispatch(
-        cursor, client_id, "email", mode, address, subject, text_body, result
+        cursor, client_id, "email", mode, address, subject, text_body, result,
+        employee=employee, client=client, ref=ref,
     )
     return result
 
@@ -459,15 +485,16 @@ def notify_employee_welcome(cursor, client_id, staff, password, link):
         if not message:
             return False
         sent = False
+        employee = values["name"]
         if phone:
-            result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+            result = send_client_sms(cursor, client_id, phone, message, subject=subject, employee=employee)
             sent = bool(result.get("ok")) or sent
-            result = send_client_whatsapp(cursor, client_id, phone, message, subject=subject)
+            result = send_client_whatsapp(cursor, client_id, phone, message, subject=subject, employee=employee)
             sent = bool(result.get("ok")) or sent
         if email:
             result = send_client_email(
                 cursor, client_id, email, subject, message,
-                _welcome_email_html(message, link),
+                _welcome_email_html(message, link), employee=employee,
             )
             sent = bool(result.get("ok")) or sent
         return sent
@@ -476,11 +503,12 @@ def notify_employee_welcome(cursor, client_id, staff, password, link):
         _dispatch_skip(
             cursor, client_id, str(staff.get("phone") or ""), subject,
             str(error)[:400] or "The welcome could not be prepared.",
+            employee=f"{staff.get('first_name') or ''} {staff.get('last_name') or ''}".strip(),
         )
         return False
 
 
-def _dispatch_skip(cursor, client_id, phone, subject, reason):
+def _dispatch_skip(cursor, client_id, phone, subject, reason, employee="", client="", ref=""):
     """Record a blocked client SMS in the dispatch ledger so it is visible on
     the communications status page instead of vanishing silently."""
     import api as api_mod
@@ -492,20 +520,26 @@ def _dispatch_skip(cursor, client_id, phone, subject, reason):
     except Exception:
         mode = "own"
     api_mod.log_communication_dispatch(
-        cursor, client_id, "sms", mode, phone, subject, "", {"ok": False, "reason": reason}
+        cursor, client_id, "sms", mode, phone, subject, "", {"ok": False, "reason": reason},
+        employee=employee, client=client, ref=ref,
     )
 
 
-def _lookup_failure(cursor, subscriber_id, subject, error):
+def _lookup_failure(cursor, subscriber_id, subject, error, ref=""):
     """Dispatch a ledger row for a notify that died reading the subscriber —
     e.g. a schema the running code does not match."""
     print(f"event=client-sms sub={subscriber_id} error={error}", flush=True)
     try:
-        cursor.execute("SELECT client_id, phone FROM pppoe_subscribers WHERE id = %s", (subscriber_id,))
+        cursor.execute(
+            "SELECT client_id, phone, first_name, last_name FROM pppoe_subscribers WHERE id = %s",
+            (subscriber_id,),
+        )
         row = cursor.fetchone() or {}
         _dispatch_skip(
             cursor, row.get("client_id") or "", row.get("phone") or "", subject,
             str(error)[:400] or "The SMS could not be prepared.",
+            client=f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip(),
+            ref=ref,
         )
     except Exception:
         pass
@@ -553,7 +587,15 @@ def append_wifi_details(message, row):
     return f"{message} {suffix}".strip()
 
 
-def notify_subscriber(cursor, row, event_key, extra=None):
+def _row_names(row):
+    """(employee, client) display names for the dispatch ledger — the staff
+    member the subscriber is linked to and the subscriber themselves."""
+    employee = f"{row.get('staff_first_name') or ''} {row.get('staff_last_name') or ''}".strip()
+    client = f"{row.get('first_name') or ''} {row.get('last_name') or ''}".strip()
+    return employee, client
+
+
+def notify_subscriber(cursor, row, event_key, extra=None, ref=""):
     """Send one client-notification SMS; skips and failures are dispatched to
     the ledger with a reason so they are visible on the status page."""
     client_id = str(row.get("client_id") or "")
@@ -561,19 +603,28 @@ def notify_subscriber(cursor, row, event_key, extra=None):
     subject = NOTIFY_SUBJECTS.get(event_key, "Client notification")
     if not client_id or not phone:
         return False
+    employee, client = _row_names(row)
     try:
         message, reason = subscriber_message(cursor, row, event_key, extra)
         if not message:
-            _dispatch_skip(cursor, client_id, phone, subject, f"The {event_key} SMS was skipped — {reason}.")
+            _dispatch_skip(
+                cursor, client_id, phone, subject, f"The {event_key} SMS was skipped — {reason}.",
+                employee=employee, client=client, ref=ref,
+            )
             return False
         if event_key in ("accountCreated", "accountActivated"):
             message = append_pppoe_details(message, row)
             message = append_wifi_details(message, row)
-        result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+        result = send_client_sms(
+            cursor, client_id, phone, message, subject=subject, employee=employee, client=client, ref=ref
+        )
         return bool(result.get("ok"))
     except Exception as error:
         print(f"event=client-sms event={event_key} sub={row.get('id')} error={error}", flush=True)
-        _dispatch_skip(cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.")
+        _dispatch_skip(
+            cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.",
+            employee=employee, client=client, ref=ref,
+        )
         return False
 
 
@@ -585,6 +636,7 @@ def notify_stk_pushed(cursor, row, amount):
     phone = str(row.get("phone") or "").strip()
     if not client_id or not phone:
         return False
+    employee, client = _row_names(row)
     extra = {"amount": format(Decimal(amount or 0), ".2f")}
     template = resolve_client_message(cursor, client_id, "stkPushed") or (
         "Hi {name}, an M-Pesa prompt of KSh {amount} was sent. "
@@ -595,10 +647,14 @@ def notify_stk_pushed(cursor, row, amount):
     ).strip()
     if not message:
         return False
-    return bool(send_client_sms(cursor, client_id, phone, message, subject="Payment prompt").get("ok"))
+    return bool(
+        send_client_sms(
+            cursor, client_id, phone, message, subject="Payment prompt", employee=employee, client=client
+        ).get("ok")
+    )
 
 
-def notify_account_created(cursor, subscriber_id, paid=False, extra=None):
+def notify_account_created(cursor, subscriber_id, paid=False, extra=None, ref=""):
     """Welcome SMS on registration — the unpaid case carries the payment link
     that activates the account on first payment; an already-paid or free
     account gets the activation welcome instead."""
@@ -606,47 +662,57 @@ def notify_account_created(cursor, subscriber_id, paid=False, extra=None):
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, subject, error)
+        _lookup_failure(cursor, subscriber_id, subject, error, ref=ref)
         return False
     if not row:
         return False
-    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated", extra)
+    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated", extra, ref=ref)
 
 
-def notify_ticket_client(cursor, client_id, recipient, event_key, extra=None):
+def notify_ticket_client(cursor, client_id, recipient, event_key, extra=None, employee="", ref=""):
     """SMS for ticket events — the ticket's client may not be a subscriber yet."""
     phone = str((recipient or {}).get("phone") or "").strip()
     subject = NOTIFY_SUBJECTS.get(event_key, "Client notification")
     if not client_id or not phone:
         return False
+    client = str((recipient or {}).get("name") or "").strip()
     try:
         if not client_pref_enabled(cursor, client_id, event_key):
             _dispatch_skip(
                 cursor, client_id, phone, subject,
                 f"The {event_key} SMS was skipped — the notification is turned off in settings.",
+                employee=employee, client=client, ref=ref,
             )
             return False
         import api as api_mod
 
         template = resolve_client_message(cursor, client_id, event_key)
         if not template:
-            _dispatch_skip(cursor, client_id, phone, subject, "No notification message is configured.")
+            _dispatch_skip(
+                cursor, client_id, phone, subject, "No notification message is configured.",
+                employee=employee, client=client, ref=ref,
+            )
             return False
-        values = {"name": str((recipient or {}).get("name") or "").strip() or "customer"}
+        values = {"name": client or "customer"}
         if extra:
             values.update(extra)
         message = api_mod.fill_notification_message(template, values).strip()
         if not message:
             return False
-        result = send_client_sms(cursor, client_id, phone, message, subject=subject)
+        result = send_client_sms(
+            cursor, client_id, phone, message, subject=subject, employee=employee, client=client, ref=ref
+        )
         return bool(result.get("ok"))
     except Exception as error:
         print(f"event=ticket-sms event={event_key} error={error}", flush=True)
-        _dispatch_skip(cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.")
+        _dispatch_skip(
+            cursor, client_id, phone, subject, str(error)[:400] or "The SMS could not be prepared.",
+            employee=employee, client=client, ref=ref,
+        )
         return False
 
 
-def notify_ticket_done(cursor, subscriber_id):
+def notify_ticket_done(cursor, subscriber_id, ref=""):
     """Fault/support ticket resolved — a pay-to-reconnect prompt when the line
     still cannot surf, otherwise confirmation that the account is active."""
     import pppoe_store
@@ -654,22 +720,22 @@ def notify_ticket_done(cursor, subscriber_id):
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, "Account activated", error)
+        _lookup_failure(cursor, subscriber_id, "Account activated", error, ref=ref)
         return False
     if not row:
         return False
     can_surf = pppoe_store.subscription_can_surf(row, date.today())
-    return notify_subscriber(cursor, row, "accountActivated" if can_surf else "subscriptionExpired")
+    return notify_subscriber(cursor, row, "accountActivated" if can_surf else "subscriptionExpired", ref=ref)
 
 
-def notify_onboarded(cursor, subscriber_id):
+def notify_onboarded(cursor, subscriber_id, ref=""):
     """Onboarding ticket submitted for an account that already exists — the
     activation welcome when the client has paid in full (or the package is
     free), otherwise the pay link that activates them once it lands."""
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, "Account created", error)
+        _lookup_failure(cursor, subscriber_id, "Account created", error, ref=ref)
         return False
     if not row:
         return False
@@ -678,17 +744,17 @@ def notify_onboarded(cursor, subscriber_id):
     except (InvalidOperation, TypeError, ValueError):
         price = Decimal(0)
     paid = str(row.get("billing_status") or "") == "paid" or price <= 0
-    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated")
+    return notify_subscriber(cursor, row, "accountActivated" if paid else "accountCreated", ref=ref)
 
 
-def notify_payment_credited(cursor, subscriber_id, amount, was_surfing):
+def notify_payment_credited(cursor, subscriber_id, amount, was_surfing, ref=""):
     """Post-payment SMS — the activation welcome when the line could not surf
     before the payment, a receipt with the new expiry otherwise."""
     subject = "Payment received" if was_surfing else "Account activated"
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, subject, error)
+        _lookup_failure(cursor, subscriber_id, subject, error, ref=ref)
         return False
     if not row:
         return False
@@ -696,16 +762,18 @@ def notify_payment_credited(cursor, subscriber_id, amount, was_surfing):
         extra = {"amount": format(Decimal(amount or 0), ".2f")}
     except Exception:
         extra = {"amount": str(amount or "0.00")}
-    return notify_subscriber(cursor, row, "paymentReceived" if was_surfing else "accountActivated", extra)
+    return notify_subscriber(
+        cursor, row, "paymentReceived" if was_surfing else "accountActivated", extra, ref=ref
+    )
 
 
-def notify_access_adjusted(cursor, subscriber_id, days):
+def notify_access_adjusted(cursor, subscriber_id, days, ref=""):
     """Staff moved the service window without a payment — tell the client how
     many days were added or removed and where access now ends."""
     try:
         row = _subscriber_billing_row(cursor, subscriber_id)
     except Exception as error:
-        _lookup_failure(cursor, subscriber_id, "Access adjusted", error)
+        _lookup_failure(cursor, subscriber_id, "Access adjusted", error, ref=ref)
         return False
     if not row:
         return False
@@ -713,7 +781,7 @@ def notify_access_adjusted(cursor, subscriber_id, days):
         signed = f"{int(days):+d}"
     except (TypeError, ValueError):
         signed = str(days or "0")
-    return notify_subscriber(cursor, row, "accessAdjusted", {"days": signed})
+    return notify_subscriber(cursor, row, "accessAdjusted", {"days": signed}, ref=ref)
 
 
 def _subscriber_billing_row(cursor, subscriber_id):
@@ -724,11 +792,13 @@ def _subscriber_billing_row(cursor, subscriber_id):
                s.building_name, s.house_number,
                sub.expiry_date, sub.price, sub.billing_status,
                sub.ending_notice_on, sub.expired_notice_on,
-               p.name AS package_name, p.download_mbps, p.upload_mbps, d.name AS router_name
+               p.name AS package_name, p.download_mbps, p.upload_mbps, d.name AS router_name,
+               e.first_name AS staff_first_name, e.last_name AS staff_last_name
         FROM pppoe_subscribers s
         LEFT JOIN pppoe_subscriptions sub ON sub.subscriber_id = s.id
         LEFT JOIN isp_packages p ON p.id = s.package_id
         LEFT JOIN isp_mikrotik_devices d ON d.id = s.router_id
+        LEFT JOIN isp_client_employees e ON e.id = s.staff_id
         WHERE s.id = %s AND s.deleted = 0
         """,
         (subscriber_id,),

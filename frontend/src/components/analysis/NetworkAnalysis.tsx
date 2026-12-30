@@ -1,4 +1,4 @@
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -95,6 +95,7 @@ function Metric({
   icon: LucideIcon;
   live?: boolean;
 }) {
+  const navigate = useNavigate();
   const toneClass = {
     good: "border-success-border",
     warn: "border-warning-border",
@@ -142,12 +143,17 @@ function Metric({
   );
   if (!to) return body;
   return (
-    <Link
-      className="block h-full min-w-0 rounded-xl outline-none transition-transform duration-fast ease-out hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
-      to={to}
+    <div
+      role="link"
+      tabIndex={0}
+      onClick={() => navigate(to)}
+      onKeyDown={(event) => {
+        if (event.key === "Enter" || event.key === " ") navigate(to);
+      }}
+      className="block h-full min-w-0 cursor-pointer rounded-xl outline-none transition-transform duration-fast ease-out hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {body}
-    </Link>
+    </div>
   );
 }
 
@@ -333,6 +339,7 @@ function RouterUsageList({
   loading: boolean;
   home: (path: string) => string;
 }) {
+  const navigate = useNavigate();
   if (loading) {
     return (
       <div className="mt-3 flex gap-3 overflow-x-auto pb-2" aria-hidden="true">
@@ -367,9 +374,14 @@ function RouterUsageList({
               : { label: "Unknown", tone: "due" as const };
         return (
           <li key={router.id} className="w-64 shrink-0 snap-start">
-            <Link
-              to={home(`/mikrotiks/${router.id}`)}
-              className="card flex h-full flex-col px-4 py-4 outline-none transition-transform duration-fast ease-out hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            <div
+              role="link"
+              tabIndex={0}
+              onClick={() => navigate(home(`/mikrotiks/${router.id}`))}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") navigate(home(`/mikrotiks/${router.id}`));
+              }}
+              className="card flex h-full cursor-pointer flex-col px-4 py-4 outline-none transition-transform duration-fast ease-out hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="truncate text-sm font-semibold">{router.name}</p>
@@ -402,7 +414,7 @@ function RouterUsageList({
                   />
                 </div>
               </div>
-            </Link>
+            </div>
           </li>
         );
       })}
