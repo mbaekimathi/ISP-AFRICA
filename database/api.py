@@ -1086,6 +1086,10 @@ def probe_communication(channel, row):
         label = SMS_PROVIDER_LABELS.get(provider, "SMS")
         sender = str(row.get("sender") or "").strip()
         result["reason"] = f"{label} — sender ID {sender}." if sender else f"{label} endpoint answered."
+        balance = sms_credit_balance(row, provider)
+        if balance.get("credits"):
+            result["credits"] = balance["credits"]
+            result["creditUnits"] = balance.get("units") or "sms"
     return result
 
 
@@ -1219,6 +1223,134 @@ def sms_send_target(provider, endpoint):
     if not path.endswith("/sendsms"):
         target = urlunparse(parsed._replace(path=f"{path}/sendsms" if path else "/api/sms/v1/sendsms"))
     return target
+
+
+def sms_credit_target(provider, endpoint):
+    """Balance-check URL derived from the saved send endpoint — BlessedTexts
+    serves /credit-balance on the same /api/sms/v1 base as /sendsms, and
+    Africa's Talking serves /version1/user beside /version1/messaging."""
+    target = str(endpoint or "").strip()
+    if not target:
+        return ""
+    if provider == "blessedtexts":
+        parsed = urlparse(sms_send_target(provider, target))
+        path = parsed.path.rstrip("/")
+        if path.endswith("/sendsms"):
+            path = f"{path[:-len('/sendsms')]}/credit-balance"
+        elif not path.endswith("/credit-balance"):
+            path = f"{path}/credit-balance" if path else "/api/sms/v1/credit-balance"
+        return urlunparse(parsed._replace(path=path, query=""))
+    if provider == "africastalking":
+        parsed = urlparse(target)
+        path = parsed.path.rstrip("/")
+        if path.endswith("/messaging"):
+            path = f"{path[:-len('/messaging')]}/user"
+        elif not path.endswith("/user"):
+            path = "/version1/user"
+        return urlunparse(parsed._replace(path=path, query=""))
+    return ""
+
+
+def sms_credit_value(payload):
+    """Pull a credit/balance figure out of a provider JSON body — the platform
+    behind BlessedTexts answers [{"status": "200", "balance": "200"}],
+    Africa's Talking {"UserData": {"balance": "KES 1,522.00"}}, and Twilio
+    {"balance": "16.11", "currency": "USD"}."""
+    if isinstance(payload, list):
+        payload = payload[0] if payload else None
+    if not isinstance(payload, dict):
+        return ""
+    currency = str(payload.get("currency") or "").strip()
+    for key in ("balance", "credit_balance", "creditBalance", "sms_balance", "credits", "units"):
+        value = payload.get(key)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)):
+            text = f"{value:g}"
+        elif isinstance(value, str):
+            text = value.strip()
+        else:
+            continue
+        if text:
+            return f"{text} {currency}" if currency and currency not in text else text
+    for key in ("data", "UserData"):
+        found = sms_credit_value(payload.get(key))
+        if found:
+            return found
+    return ""
+
+
+def sms_credit_balance(row, provider):
+    """Ask the saved SMS provider for the remaining credit — best effort, so a
+    failed balance call never turns into a failed connection test."""
+    import urllib.error
+    import urllib.parse
+    import urllib.request
+
+    row = row or {}
+    details = communication_details(row.get("details"))
+    api_key = open_secret(row.get("api_key") or "")
+    api_secret = open_secret(details.get("apiSecret") or "")
+    username = str(details.get("username") or "").strip()
+    empty = {"ok": False, "credits": None, "units": None}
+    if not api_key:
+        return empty
+    units = None
+    try:
+        if provider == "africastalking":
+            at_user = username or api_key
+            at_key = api_secret or (api_key if username else "")
+            target = sms_credit_target(provider, row.get("endpoint"))
+            if not at_key or not target:
+                return empty
+            joiner = "&" if "?" in target else "?"
+            request = urllib.request.Request(
+                f"{target}{joiner}{urllib.parse.urlencode({'username': at_user})}",
+                headers={
+                    "Accept": "application/json",
+                    "apiKey": at_key,
+                    "User-Agent": HTTP_USER_AGENT,
+                },
+            )
+            units = "money"
+        elif provider == "twilio":
+            request = urllib.request.Request(
+                f"https://api.twilio.com/2010-04-01/Accounts/{api_key}/Balance.json",
+                headers={
+                    "Accept": "application/json",
+                    "Authorization": "Basic "
+                    + base64.b64encode(f"{api_key}:{api_secret or username}".encode()).decode(),
+                    "User-Agent": HTTP_USER_AGENT,
+                },
+            )
+            units = "money"
+        elif provider == "blessedtexts":
+            target = sms_credit_target(provider, row.get("endpoint"))
+            if not target:
+                return empty
+            body = json.dumps(
+                {"api_key": api_key, "apiKey": api_key, "username": username or api_key}
+            ).encode()
+            request = urllib.request.Request(
+                target,
+                data=body,
+                headers={
+                    "Accept": "application/json",
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {api_key}",
+                    "User-Agent": HTTP_USER_AGENT,
+                },
+                method="POST",
+            )
+            units = "sms"
+        else:
+            return empty
+        with urllib.request.urlopen(request, timeout=8) as response:
+            payload = response.read(4000)
+        credits = sms_credit_value(json.loads(payload.decode("utf-8", errors="replace")))
+        return {"ok": bool(credits), "credits": credits or None, "units": units if credits else None}
+    except (urllib.error.URLError, OSError, ValueError):
+        return empty
 
 
 def send_sms(row, phone, message):

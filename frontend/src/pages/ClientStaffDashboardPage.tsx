@@ -11,11 +11,13 @@ import {
 } from "lucide-react";
 import type { CSSProperties, ReactNode } from "react";
 import { useEffect, useState } from "react";
-import { SecondaryButton } from "@/components/ui/Buttons";
+import { useNavigate } from "react-router-dom";
+import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge } from "@/components/ui/StatusBadge";
 
 import { usePageMeta } from "@/hooks/usePageMeta";
+import { clientPage } from "@/lib/accounts";
 import { apiRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
@@ -240,6 +242,7 @@ function TicketSkeleton() {
 export function ClientStaffDashboardPage() {
   usePageMeta("Staff portal — ISP CENTRIC", "ISP employee portal.");
   const { user } = useAuth();
+  const navigate = useNavigate();
   const delegate = user?.delegate;
   const firstName = delegate?.name.split(" ")[0];
   const isTechnician = delegate?.role === "isp-technician";
@@ -279,8 +282,27 @@ export function ClientStaffDashboardPage() {
     }
   }
 
+  async function resolve(row: Ticket) {
+    setBusyId(row.id);
+    setNotice("");
+    try {
+      const body = await apiRequest<{ onboarding: Ticket }>(`/api/client/onboardings/${row.id}/onboard`, {
+        method: "POST",
+        body: "{}",
+      });
+      setRows((current) => (current ?? []).map((item) => (item.id === row.id ? body.onboarding : item)));
+      setNotice("Fault ticket marked resolved.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not resolve that ticket.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
   const tickets = rows ?? [];
-  const mine = tickets.filter((row) => row.assignedTo === delegate?.id && row.status !== "completed");
+  const mine = tickets.filter(
+    (row) => row.assignedTo === delegate?.id && row.status !== "completed" && row.status !== "cancelled",
+  );
   const pickup = tickets.filter((row) => row.status === "new" && !row.assignedTo);
   const counts = {
     new: tickets.filter((row) => row.status === "new").length,
@@ -392,6 +414,20 @@ export function ClientStaffDashboardPage() {
                   action={
                     row.status === "pending_activation" ? (
                       <StatusBadge tone="due">Waiting for activation</StatusBadge>
+                    ) : row.status === "onboarding" && row.kind === "fault" ? (
+                      <PrimaryButton type="button" disabled={busyId === row.id} onClick={() => void resolve(row)}>
+                        {busyId === row.id ? "Resolving…" : "Mark resolved"}
+                      </PrimaryButton>
+                    ) : row.status === "onboarding" ? (
+                      <PrimaryButton
+                        type="button"
+                        onClick={() =>
+                          user &&
+                          navigate(clientPage(user, `/tickets?tab=onboarding&onboard=${row.id}`))
+                        }
+                      >
+                        Onboard
+                      </PrimaryButton>
                     ) : undefined
                   }
                 />

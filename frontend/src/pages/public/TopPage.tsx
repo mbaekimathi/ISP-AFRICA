@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { BackgroundGlow } from "@/components/public/BackgroundGlow";
 import { CtaBand } from "@/components/public/CtaBand";
 import { LiveChip } from "@/components/public/LiveChip";
@@ -5,6 +6,7 @@ import { OrbitGlobe } from "@/components/public/OrbitGlobe";
 import { RotatingGlobe } from "@/components/public/RotatingGlobe";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { usePageMeta } from "@/hooks/usePageMeta";
+import { useAuth } from "@/providers/AuthProvider";
 
 const COPY = {
   meta: {
@@ -31,6 +33,7 @@ const COPY = {
 
 export function TopPage() {
   usePageMeta(COPY.meta.title, COPY.meta.description);
+  const { user } = useAuth();
 
   return (
     <>
@@ -49,6 +52,14 @@ export function TopPage() {
               <PrimaryButton to={COPY.hero.primaryCta.to}>{COPY.hero.primaryCta.label}</PrimaryButton>
               <SecondaryButton to={COPY.hero.secondaryCta.to}>{COPY.hero.secondaryCta.label}</SecondaryButton>
             </div>
+            {user ? null : (
+              <p className="mt-4 text-sm text-muted-foreground sm:hidden">
+                Already have an account?{" "}
+                <Link to="/login" className="font-semibold text-primary underline-offset-4 hover:underline">
+                  Login
+                </Link>
+              </p>
+            )}
           </div>
           <div className="relative mx-auto w-full max-w-md lg:max-w-none">
             <OrbitGlobe>

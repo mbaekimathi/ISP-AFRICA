@@ -6,6 +6,7 @@ import { AppSidebar } from "@/components/layout/AppSidebar";
 import { NotificationBell } from "@/components/layout/NotificationBell";
 import { SessionMenu } from "@/components/layout/SessionMenu";
 import { SecondaryButton } from "@/components/ui/Buttons";
+import { HardRefreshButton } from "@/components/ui/HardRefreshButton";
 import { LiveClock } from "@/components/ui/LiveClock";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -216,6 +217,7 @@ export function EmployeeLayout() {
           </span>
           <LiveClock />
           <nav className="ml-auto flex items-center gap-2 border-l border-border pl-3 max-sm:border-l-0 max-sm:pl-0" aria-label={identity}>
+            <HardRefreshButton />
             <NotificationBell
               feedPath="/api/employee/company/notifications/feed"
               to={employee ? employeePage(employee, "/company-settings/notifications") : "/employee/company-settings/notifications"}

@@ -5,6 +5,7 @@ import { Logo } from "@/components/brand/Logo";
 import { AppSidebar } from "@/components/layout/AppSidebar";
 import { NotificationBell } from "@/components/layout/NotificationBell";
 import { SessionMenu } from "@/components/layout/SessionMenu";
+import { HardRefreshButton } from "@/components/ui/HardRefreshButton";
 import { LiveClock } from "@/components/ui/LiveClock";
 import { LiveLoad } from "@/components/ui/LiveLoad";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -499,6 +500,7 @@ export function ClientLayout() {
                   <span className="hidden sm:inline">Staff console</span>
                 </button>
               ) : null}
+              <HardRefreshButton />
               <NotificationBell
                 feedPath="/api/notifications/feed"
                 to={clientPage(user, "/account/settings/isp-notifications")}

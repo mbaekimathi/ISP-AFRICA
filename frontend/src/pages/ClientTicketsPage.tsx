@@ -462,6 +462,16 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
     ? new Date(Date.now() + activateDays * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
     : "";
 
+  function openOnboard(row: Ticket) {
+    setService({
+      ...emptyService,
+      pppoePassword: generatePassword(),
+      pppoeUsername: row.pppoeUsername || row.phone.replace(/\D/g, ""),
+    });
+    setFormError("");
+    setTarget(row);
+  }
+
   function openActivate(row: Ticket) {
     setActivateDraft({ amount: "", reference: "" });
     setActivatePackages([]);
@@ -777,6 +787,16 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
   }, []);
 
   useEffect(() => {
+    const wantsOnboard = searchParams.get("onboard");
+    if (!wantsOnboard || !rows) return;
+    const next = new URLSearchParams(searchParams);
+    next.delete("onboard");
+    setSearchParams(next, { replace: true });
+    const row = rows.find((item) => item.id === wantsOnboard);
+    if (row && row.status === "onboarding" && row.kind !== "fault") openOnboard(row);
+  }, [rows, searchParams, setSearchParams]);
+
+  useEffect(() => {
     if (!service.routerId) {
       setPackages([]);
       return;
@@ -1042,14 +1062,7 @@ export function ClientTicketsPage({ kind }: { kind?: "fault" }) {
           </PrimaryButton>
         ) : null}
         {!overview && row.status === "onboarding" && row.kind !== "fault" ? (
-          <PrimaryButton
-            type="button"
-            onClick={() => {
-              setService({ ...emptyService, pppoePassword: generatePassword(), pppoeUsername: row.pppoeUsername || row.phone.replace(/\D/g, "") });
-              setFormError("");
-              setTarget(row);
-            }}
-          >
+          <PrimaryButton type="button" onClick={() => openOnboard(row)}>
             Onboard
           </PrimaryButton>
         ) : null}

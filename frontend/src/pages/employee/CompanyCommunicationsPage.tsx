@@ -21,7 +21,12 @@ import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 
 type CommunicationSettings = Record<Channel, CommunicationRecord | null>;
 
-type ConnectionCheck = { state: "idle" | "checking" | "ok" | "failed"; reason: string };
+type ConnectionCheck = {
+  state: "idle" | "checking" | "ok" | "failed";
+  reason: string;
+  credits?: string;
+  creditUnits?: string;
+};
 
 const idleCheck: ConnectionCheck = { state: "idle", reason: "" };
 
@@ -76,7 +81,9 @@ export function CompanyCommunicationsPage() {
 
   const testConnection = useCallback((tested: Channel, form?: CommunicationDraft) => {
     setChecks((current) => ({ ...current, [tested]: { state: "checking", reason: "" } }));
-    apiRequest<{ test: { connected: boolean; reason: string } }>("/api/employee/company/communications/test", {
+    apiRequest<{
+      test: { connected: boolean; reason: string; credits?: string; creditUnits?: string };
+    }>("/api/employee/company/communications/test", {
       method: "POST",
       body: JSON.stringify(form ? { channel: tested, endpoint: form.endpoint } : { channel: tested }),
     })
@@ -84,7 +91,7 @@ export function CompanyCommunicationsPage() {
         setChecks((current) => ({
           ...current,
           [tested]: body.test.connected
-            ? { state: "ok", reason: body.test.reason }
+            ? { state: "ok", reason: body.test.reason, credits: body.test.credits, creditUnits: body.test.creditUnits }
             : { state: "failed", reason: body.test.reason },
         }));
       })
@@ -256,6 +263,11 @@ export function CompanyCommunicationsPage() {
               ) : check.state === "checking" ? (
                 <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
                   Checking
+                </span>
+              ) : null}
+              {check.state === "ok" && check.credits ? (
+                <span className="rounded-full border border-info-border bg-info-soft/70 px-2.5 py-0.5 text-[0.7rem] font-semibold uppercase tracking-[0.08em] text-info">
+                  {check.creditUnits === "money" ? `Balance ${check.credits}` : `${check.credits} SMS left`}
                 </span>
               ) : null}
               <span className="text-sm text-muted-foreground">
