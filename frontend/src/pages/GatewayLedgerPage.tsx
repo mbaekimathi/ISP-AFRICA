@@ -1,12 +1,29 @@
-import { ArrowLeftRight, BellRing, Landmark, ScrollText, Timer, Wallet } from "lucide-react";
+import {
+  ArrowLeftRight,
+  ArrowUpFromLine,
+  BellRing,
+  CalendarClock,
+  ChevronDown,
+  Clock,
+  Hourglass,
+  Inbox,
+  Landmark,
+  Lock,
+  ScrollText,
+  Settings,
+  Timer,
+  TriangleAlert,
+  Wallet,
+  type LucideIcon,
+} from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Link } from "react-router-dom";
-import { PageHeader } from "@/components/ui/DetailGrid";
-import { FormPicker } from "@/components/ui/FormField";
+import { GhostButton, SecondaryButton } from "@/components/ui/Buttons";
+import { EmptyState } from "@/components/ui/EmptyState";
 import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
 import { clientPage } from "@/lib/accounts";
+import { cn } from "@/lib/cn";
 import { useAuth } from "@/providers/AuthProvider";
 
 type Summary = {
@@ -151,18 +168,159 @@ function signedMoney(value: string) {
   return amount < 0 ? `−${formatted}` : `+${formatted}`;
 }
 
-function StatCard({ icon, label, value, hint }: { icon: ReactNode; label: string; value: ReactNode; hint?: string }) {
+function localDay(value = new Date()) {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+}
+
+function dayKey(createdAt: string) {
+  const match = createdAt.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (match) return match[1];
+  const parsed = new Date(createdAt);
+  if (Number.isNaN(parsed.getTime())) return createdAt;
+  return localDay(parsed);
+}
+
+function dayHeading(key: string) {
+  const today = localDay();
+  const yesterdayDate = new Date();
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  const yesterday = localDay(yesterdayDate);
+  if (key === today) return "Today";
+  if (key === yesterday) return "Yesterday";
+  const parsed = new Date(`${key}T12:00:00`);
+  if (Number.isNaN(parsed.getTime())) return key;
+  return parsed.toLocaleDateString("en-KE", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+
+function timeOf(createdAt: string) {
+  const match = createdAt.match(/(?:^|\s)(\d{2}):(\d{2})/);
+  return match ? `${match[1]}:${match[2]}` : "";
+}
+
+function WhenCell({ createdAt }: { createdAt: string }) {
+  const time = timeOf(createdAt);
   return (
-    <div className="rounded-2xl border border-border bg-surface p-4 shadow-card">
-      <div className="flex items-center justify-between gap-2">
-        <p className="truncate text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{label}</p>
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary" aria-hidden="true">
-          {icon}
-        </span>
-      </div>
-      <div className="mt-2 flex min-w-0 items-center gap-1.5 text-lg font-semibold tracking-tight">{value}</div>
-      {hint ? <p className="mt-0.5 truncate text-xs text-muted-foreground">{hint}</p> : null}
+    <td className="whitespace-nowrap px-5 py-3">
+      <p className="font-medium">{dayHeading(dayKey(createdAt))}</p>
+      <p className="mt-0.5 text-xs tabular text-muted-foreground" title={createdAt}>
+        {time || createdAt}
+      </p>
+    </td>
+  );
+}
+
+function MetaChip({ children, className }: { children: ReactNode; className?: string }) {
+  return (
+    <span
+      className={cn(
+        "inline-flex items-center gap-1 rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground",
+        className,
+      )}
+    >
+      {children}
+    </span>
+  );
+}
+
+function ReceiptChip({ value }: { value: string | null }) {
+  if (!value) return <span className="text-muted-foreground">—</span>;
+  return (
+    <span
+      className="inline-flex max-w-full items-center truncate rounded-md border border-dashed border-border px-1.5 py-0.5 font-mono text-[10px] text-foreground/75"
+      title={value}
+    >
+      {value}
+    </span>
+  );
+}
+
+function MetricChip({
+  icon: Icon,
+  label,
+  value,
+  tone = "neutral",
+}: {
+  icon: LucideIcon;
+  label: string;
+  value: ReactNode;
+  tone?: "neutral" | "success" | "danger";
+}) {
+  return (
+    <div className="min-w-0 rounded-xl border border-white/10 bg-white/5 px-3.5 py-3 backdrop-blur-sm">
+      <p className="flex items-center gap-1.5 truncate text-[10px] font-semibold uppercase tracking-[0.14em] text-white/55">
+        <Icon className="h-3 w-3 shrink-0" aria-hidden="true" />
+        <span className="truncate">{label}</span>
+      </p>
+      <p
+        className={cn(
+          "mt-1.5 truncate text-sm font-semibold tabular tracking-tight sm:text-base",
+          tone === "success" && "text-emerald-300",
+          tone === "danger" && "text-rose-300",
+          tone === "neutral" && "text-white",
+        )}
+      >
+        {value}
+      </p>
     </div>
+  );
+}
+
+function PanelHeader({
+  icon: Icon,
+  title,
+  subtitle,
+  aside,
+}: {
+  icon: LucideIcon;
+  title: string;
+  subtitle?: string;
+  aside?: ReactNode;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border bg-surface-muted/40 px-4 py-3 sm:px-5">
+      <span
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+        aria-hidden="true"
+      >
+        <Icon className="h-4 w-4" />
+      </span>
+      <div className="min-w-0">
+        <h2 className="text-sm font-semibold">{title}</h2>
+        {subtitle ? <p className="text-[11px] text-muted-foreground">{subtitle}</p> : null}
+      </div>
+      {aside ? <div className="ml-auto flex flex-wrap items-center gap-1.5">{aside}</div> : null}
+    </div>
+  );
+}
+
+function SkeletonRows({ cols }: { cols: number }) {
+  const widths = ["w-24", "w-32", "w-20", "w-28", "w-16", "w-36"];
+  return (
+    <>
+      {Array.from({ length: 5 }, (_, row) => (
+        <tr key={row} aria-hidden="true">
+          {Array.from({ length: cols }, (_, col) => (
+            <td key={col} className="px-5 py-3.5">
+              <div className={cn("skeleton h-4", widths[(row + col) % widths.length])} />
+            </td>
+          ))}
+        </tr>
+      ))}
+      <tr className="sr-only">
+        <td colSpan={cols}>Loading…</td>
+      </tr>
+    </>
+  );
+}
+
+function EmptyCell({ cols, children }: { cols: number; children: ReactNode }) {
+  return (
+    <tr>
+      <td colSpan={cols} className="px-5 py-6">
+        {children}
+      </td>
+    </tr>
   );
 }
 
@@ -176,10 +334,18 @@ function pendingChangeText(raw: string | null) {
   }
 }
 
+const viewTabs: { id: Tab; label: string; icon: LucideIcon }[] = [
+  { id: "payments", label: "Payments", icon: ArrowLeftRight },
+  { id: "payouts", label: "Payouts", icon: ArrowUpFromLine },
+  { id: "ledger", label: "Ledger", icon: ScrollText },
+  { id: "notices", label: "Notices", icon: BellRing },
+];
+
 export function GatewayLedgerPage() {
   const { user } = useAuth();
   usePageMeta("Gateway billings — ISP CENTRIC", "Money collected through the company gateway and its settlement status.");
   const paymentsSettingsTo = user ? clientPage(user, "/account/settings/isp-payments") : "/account/settings/isp-payments";
+  const gatewaySettingsTo = user ? clientPage(user, "/billings/gateway/settings") : "/billings/gateway/settings";
 
   const [summary, setSummary] = useState<Summary | null>(null);
   const [tab, setTab] = useState<Tab>("payments");
@@ -203,6 +369,7 @@ export function GatewayLedgerPage() {
   }, [refreshSummary]);
 
   useEffect(() => {
+    if (summary?.mode !== "company_gateway") return;
     const fail = (cause: unknown) =>
       setMessage(cause instanceof Error ? cause.message : "That view could not be loaded.");
     if (tab === "payments") {
@@ -220,16 +387,33 @@ export function GatewayLedgerPage() {
     if (tab === "payouts") apiRequest<{ payouts?: PayoutRow[] }>("/api/gateway/payouts").then((b) => setPayouts(b.payouts ?? [])).catch(fail);
     if (tab === "ledger") apiRequest<{ entries?: LedgerRow[] }>("/api/gateway/ledger").then((b) => setEntries(b.entries ?? [])).catch(fail);
     if (tab === "notices") apiRequest<{ notifications?: NoticeRow[] }>("/api/gateway/notifications").then((b) => setNotices(b.notifications ?? [])).catch(fail);
-  }, [tab, paymentStatus, paymentsOffset]);
+  }, [tab, paymentStatus, paymentsOffset, summary]);
 
   const pooled = summary?.mode === "company_gateway";
+  const holdCritical = summary?.hold
+    ? (holdTone[summary.hold.code] ?? "neutral") === "critical" || (holdTone[summary.hold.code] ?? "neutral") === "overdue"
+    : false;
 
   return (
     <div className="page-shell py-6 sm:py-8">
-      <PageHeader
-        title="Gateway billings"
-        description="Payments collected through the company M-Pesa gateway, held safely, then settled to your payout destination."
-      />
+      <div className="page-header">
+        <div className="page-header-text">
+          <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Gateway billings</h1>
+          <p className="mt-1 text-sm leading-6 text-muted-foreground">
+            Payments collected through the company M-Pesa gateway, held safely, then settled to your payout
+            destination.
+          </p>
+        </div>
+        {pooled ? (
+          <div className="page-header-actions">
+            <SecondaryButton to={gatewaySettingsTo}>
+              <Settings className="h-4 w-4" aria-hidden="true" />
+              Gateway settings
+            </SecondaryButton>
+          </div>
+        ) : null}
+      </div>
+
       {message ? (
         <p className="notice mt-4" role="alert">
           {message}
@@ -237,14 +421,16 @@ export function GatewayLedgerPage() {
       ) : null}
 
       {summary && !pooled ? (
-        <section className="card mt-4">
-          <div className="px-5 py-8 text-sm text-muted-foreground">
-            This account is not on the company gateway — collections use{" "}
-            {summary.mode === "own_daraja" ? "your own Daraja API" : "no payment source yet"}. Opt in from{" "}
-            <Link className="font-medium text-primary" to={paymentsSettingsTo}>
-              payment settings
-            </Link>
-            .
+        <section className="card mt-5">
+          <div className="p-4 sm:p-5">
+            <EmptyState
+              icon={<Lock className="h-5 w-5" />}
+              title="Gateway billings is locked"
+              description={`Collections use ${
+                summary.mode === "own_daraja" ? "your own Daraja API" : "no payment source yet"
+              }. Enable the company gateway from payment settings to unlock this page.`}
+              action={<SecondaryButton to={paymentsSettingsTo}>Open payment settings</SecondaryButton>}
+            />
           </div>
         </section>
       ) : null}
@@ -252,83 +438,175 @@ export function GatewayLedgerPage() {
       {summary && pooled ? (
         <>
           {summary.pendingChange ? (
-            <p className="notice mt-4" role="status">
-              A payout destination change ({pendingChangeText(summary.pendingChange)}) applies at{" "}
-              {summary.pendingChangeEffectiveAt}. Contact the company before then to stop it.
-            </p>
+            <div className="notice mt-4 flex flex-wrap items-center gap-3" role="status">
+              <CalendarClock className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <p className="min-w-0 flex-1 text-sm leading-6">
+                A payout destination change ({pendingChangeText(summary.pendingChange)}) applies at{" "}
+                <strong>{summary.pendingChangeEffectiveAt}</strong>. Contact the company before then to stop it.
+              </p>
+            </div>
           ) : null}
 
           {summary.hold ? (
-            <p className="notice mt-4" role="status">
-              <StatusBadge tone={holdTone[summary.hold.code] ?? "neutral"}>{summary.hold.code}</StatusBadge>{" "}
-              {summary.hold.message}
-            </p>
+            <div className="notice mt-4 flex flex-wrap items-center gap-3" role="status">
+              <TriangleAlert className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <StatusBadge tone={holdTone[summary.hold.code] ?? "neutral"}>{summary.hold.code}</StatusBadge>
+              <p className="min-w-0 flex-1 text-sm leading-6">{summary.hold.message}</p>
+            </div>
           ) : null}
 
-          <div className="mt-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-            <StatCard
-              icon={<Wallet className="h-4 w-4" />}
-              label="Held balance"
-              value={money(summary.balance)}
-              hint={`${summary.unbatchedPayments} payment${summary.unbatchedPayments === 1 ? "" : "s"} awaiting settlement`}
+          <section
+            className="relative mt-5 overflow-hidden rounded-2xl border border-border shadow-lift sm:rounded-3xl"
+            style={{
+              background:
+                "radial-gradient(ellipse 80% 70% at 12% 0%, rgb(var(--accent-rgb) / 0.28), transparent 55%), radial-gradient(ellipse 60% 50% at 100% 100%, rgb(var(--primary-rgb) / 0.35), transparent 50%), linear-gradient(145deg, #0e1322 0%, #151b2e 48%, #1a2340 100%)",
+            }}
+          >
+            <div
+              className="pointer-events-none absolute inset-0 opacity-[0.12]"
+              style={{
+                backgroundImage:
+                  "linear-gradient(rgb(255 255 255 / 0.06) 1px, transparent 1px), linear-gradient(90deg, rgb(255 255 255 / 0.06) 1px, transparent 1px)",
+                backgroundSize: "28px 28px",
+              }}
+              aria-hidden="true"
             />
-            <StatCard
-              icon={<Timer className="h-4 w-4" />}
-              label="Settlement"
-              value={settlementText(summary.settlement)}
-              hint="When held money is released"
-            />
-            <StatCard
-              icon={<Landmark className="h-4 w-4" />}
-              label="Pays to"
-              value={summary.destination.type ? `${summary.destination.type}` : "Not set"}
-              hint={
-                summary.destination.type
-                  ? `${summary.destination.value ?? ""}${summary.destination.accountReference ? ` · ref ${summary.destination.accountReference}` : ""}`
-                  : "Set a payout destination under Gateway settings"
-              }
-            />
-            <StatCard
-              icon={<ScrollText className="h-4 w-4" />}
-              label="Mode"
-              value="Company gateway"
-              hint="Collections pool through the company shortcode"
-            />
-          </div>
+            <div className="relative grid gap-6 p-5 text-white sm:p-7 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)] lg:items-end lg:gap-8">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] font-semibold tracking-wide text-white/85">
+                    <Landmark className="h-3.5 w-3.5" aria-hidden="true" />
+                    Company gateway
+                  </span>
+                  <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-black/20 px-2.5 py-1 text-[11px] font-medium text-white/70">
+                    <Timer className="h-3.5 w-3.5" aria-hidden="true" />
+                    {settlementText(summary.settlement)}
+                  </span>
+                  {summary.destination.type ? (
+                    <span className="inline-flex max-w-full items-center gap-1.5 truncate rounded-full border border-white/10 bg-black/20 px-2.5 py-1 text-[11px] font-medium text-white/70">
+                      <Wallet className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">
+                        {summary.destination.type} · {summary.destination.value ?? "—"}
+                      </span>
+                    </span>
+                  ) : null}
+                  {summary.hold ? (
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-semibold",
+                        holdCritical
+                          ? "border-rose-400/30 bg-rose-500/15 text-rose-200"
+                          : "border-amber-400/30 bg-amber-500/15 text-amber-200",
+                      )}
+                    >
+                      <span
+                        className={cn("h-1.5 w-1.5 rounded-full", holdCritical ? "bg-rose-300" : "bg-amber-300")}
+                        aria-hidden="true"
+                      />
+                      {summary.hold.code}
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-semibold text-emerald-200">
+                      <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" aria-hidden="true" />
+                      Settling normally
+                    </span>
+                  )}
+                </div>
 
-          <div className="mt-6">
-            <FormPicker
-              label="Gateway views"
-              value={tab}
-              onChange={(id) => { setTab(id as Tab); setPaymentsOffset(0); }}
-              options={[
-                { id: "payments", label: "Payments" },
-                { id: "payouts", label: "Payouts" },
-                { id: "ledger", label: "Ledger" },
-                { id: "notices", label: "Notices" },
-              ]}
-            />
+                <p className="mt-5 text-xs font-semibold uppercase tracking-[0.18em] text-white/50">Held balance</p>
+                <p className="mt-1.5 text-4xl font-semibold tracking-tight tabular sm:text-5xl">
+                  {money(summary.balance)}
+                </p>
+                <p className="mt-2 max-w-md text-sm leading-6 text-white/60">
+                  {summary.hold
+                    ? summary.hold.message
+                    : `${summary.unbatchedPayments} payment${summary.unbatchedPayments === 1 ? "" : "s"} waiting in the pool for the next settlement run.`}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <MetricChip icon={Hourglass} label="Queued" value={String(summary.unbatchedPayments)} />
+                <MetricChip icon={Timer} label="Settlement" value={settlementText(summary.settlement)} />
+                <MetricChip
+                  icon={Clock}
+                  label="Last settled"
+                  value={
+                    summary.settlement.lastSettledAt
+                      ? `${dayHeading(dayKey(summary.settlement.lastSettledAt))} ${timeOf(summary.settlement.lastSettledAt)}`.trim()
+                      : "Never"
+                  }
+                />
+              </div>
+            </div>
+          </section>
+
+          <div
+            className="mt-6 flex gap-1 overflow-x-auto rounded-xl border border-border bg-surface-muted p-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            role="tablist"
+            aria-label="Gateway views"
+            style={{ animation: "port-rise 420ms var(--ease-out) both" }}
+          >
+            {viewTabs.map((view) => {
+              const selected = tab === view.id;
+              const Icon = view.icon;
+              return (
+                <button
+                  key={view.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={cn(
+                    "flex min-h-9 flex-1 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3 text-sm font-medium transition duration-fast ease-out",
+                    selected
+                      ? "bg-surface text-foreground shadow-xs ring-1 ring-inset ring-border"
+                      : "text-muted-foreground hover:bg-surface/60 hover:text-foreground",
+                  )}
+                  onClick={() => {
+                    setTab(view.id);
+                    setPaymentsOffset(0);
+                  }}
+                >
+                  <Icon className="h-3.5 w-3.5" aria-hidden="true" />
+                  {view.label}
+                </button>
+              );
+            })}
           </div>
 
           {tab === "payments" ? (
-            <section className="card mt-4 overflow-hidden">
-              <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><ArrowLeftRight className="h-4 w-4" /></span>
-                <h2 className="text-sm font-semibold">All gateway transactions</h2>
-                <select
-                  className="field ml-auto w-auto py-1.5 text-xs"
-                  value={paymentStatus}
-                  onChange={(event) => { setPaymentStatus(event.target.value); setPaymentsOffset(0); }}
-                  aria-label="Filter by status"
-                >
-                  <option value="all">All statuses</option>
-                  <option value="initiated">Initiated</option>
-                  <option value="confirmed">Confirmed</option>
-                  <option value="unmatched">Unmatched</option>
-                  <option value="failed">Failed</option>
-                  <option value="cancelled">Cancelled</option>
-                </select>
-              </header>
+            <section
+              className="card mt-4 overflow-hidden"
+              style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}
+            >
+              <PanelHeader
+                icon={ArrowLeftRight}
+                title="All gateway transactions"
+                subtitle={`Newest first${payments ? ` · ${payments.length} shown` : ""}`}
+                aside={
+                  <div className="relative">
+                    <select
+                      className="field h-9 min-h-9 w-auto appearance-none py-0 pl-3 pr-8 text-xs"
+                      value={paymentStatus}
+                      onChange={(event) => {
+                        setPaymentStatus(event.target.value);
+                        setPaymentsOffset(0);
+                      }}
+                      aria-label="Filter by status"
+                    >
+                      <option value="all">All statuses</option>
+                      <option value="initiated">Initiated</option>
+                      <option value="confirmed">Confirmed</option>
+                      <option value="unmatched">Unmatched</option>
+                      <option value="failed">Failed</option>
+                      <option value="cancelled">Cancelled</option>
+                    </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                  </div>
+                }
+              />
               <div className="overflow-x-auto">
                 <table className="data-table min-w-[48rem]">
                   <thead>
@@ -342,23 +620,45 @@ export function GatewayLedgerPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {payments === null ? <LoadingRow cols={6} /> : null}
+                    {payments === null ? <SkeletonRows cols={6} /> : null}
                     {payments !== null && payments.length === 0 ? (
-                      <tr><td colSpan={6} className="px-5 py-10 text-center text-muted-foreground">No transactions through the gateway yet.</td></tr>
+                      <EmptyCell cols={6}>
+                        <EmptyState
+                          icon={<Inbox className="h-5 w-5" />}
+                          title="No transactions"
+                          description="No transactions through the gateway match this filter yet."
+                        />
+                      </EmptyCell>
                     ) : null}
                     {(payments ?? []).map((row) => (
                       <tr key={row.id}>
-                        <td className="whitespace-nowrap px-5 py-3 tabular">{row.created_at}</td>
-                        <td className="px-5 py-3">{row.channel}/{row.source}</td>
-                        <td className="px-5 py-3 tabular">{row.msisdn || "—"}</td>
-                        <td className="px-5 py-3 font-mono text-xs">{row.mpesa_receipt || "—"}</td>
-                        <td className="px-5 py-3 text-right font-semibold tabular">{money(row.amount)}</td>
+                        <WhenCell createdAt={row.created_at} />
                         <td className="px-5 py-3">
-                          <StatusBadge tone={custodyTone[row.custody] ?? "neutral"}>{custodyLabel[row.custody] ?? row.custody}</StatusBadge>
+                          <MetaChip>{row.channel}</MetaChip>
+                          <p className="mt-1 text-xs text-muted-foreground">{row.source}</p>
+                        </td>
+                        <td className="px-5 py-3 tabular">{row.msisdn || "—"}</td>
+                        <td className="max-w-36 px-5 py-3">
+                          <ReceiptChip value={row.mpesa_receipt} />
+                        </td>
+                        <td className="px-5 py-3 text-right">
+                          <span className="font-semibold tabular tracking-tight text-success">
+                            +{money(row.amount)}
+                          </span>
+                        </td>
+                        <td className="px-5 py-3">
+                          <StatusBadge tone={custodyTone[row.custody] ?? "neutral"}>
+                            {custodyLabel[row.custody] ?? row.custody}
+                          </StatusBadge>
                           {row.transfers_total ? (
                             <div className="mt-0.5 text-[11px] text-muted-foreground">
                               {row.transfers_confirmed}/{row.transfers_total} payout{row.transfers_total === 1 ? "" : "s"}
-                              {row.transfer_receipt ? <> · <span className="font-mono">{row.transfer_receipt}</span></> : null}
+                              {row.transfer_receipt ? (
+                                <>
+                                  {" "}
+                                  · <span className="font-mono">{row.transfer_receipt}</span>
+                                </>
+                              ) : null}
                             </div>
                           ) : null}
                         </td>
@@ -369,24 +669,24 @@ export function GatewayLedgerPage() {
               </div>
               {paymentsMore ? (
                 <div className="border-t border-border px-5 py-3 text-center">
-                  <button
-                    type="button"
-                    className="field w-auto py-1.5 text-xs"
-                    onClick={() => setPaymentsOffset((n) => n + 500)}
-                  >
+                  <GhostButton className="min-h-8 px-3 text-xs" onClick={() => setPaymentsOffset((n) => n + 500)}>
                     Show older transactions
-                  </button>
+                  </GhostButton>
                 </div>
               ) : null}
             </section>
           ) : null}
 
           {tab === "payouts" ? (
-            <section className="card mt-4 overflow-hidden">
-              <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><ArrowLeftRight className="h-4 w-4" /></span>
-                <h2 className="text-sm font-semibold">Settlement payouts</h2>
-              </header>
+            <section
+              className="card mt-4 overflow-hidden"
+              style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}
+            >
+              <PanelHeader
+                icon={ArrowUpFromLine}
+                title="Settlement payouts"
+                subtitle={`Money released to your payout destination${payouts ? ` · ${payouts.length} payout${payouts.length === 1 ? "" : "s"}` : ""}`}
+              />
               <div className="overflow-x-auto">
                 <table className="data-table min-w-[48rem]">
                   <thead>
@@ -400,21 +700,42 @@ export function GatewayLedgerPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {payouts === null ? <LoadingRow cols={6} /> : null}
+                    {payouts === null ? <SkeletonRows cols={6} /> : null}
                     {payouts !== null && payouts.length === 0 ? (
-                      <tr><td colSpan={6} className="px-5 py-10 text-center text-muted-foreground">No payouts yet — money settles once the minimum is reached.</td></tr>
+                      <EmptyCell cols={6}>
+                        <EmptyState
+                          icon={<ArrowUpFromLine className="h-5 w-5" />}
+                          title="No payouts yet"
+                          description="Money settles to your destination once the minimum is reached."
+                        />
+                      </EmptyCell>
                     ) : null}
                     {(payouts ?? []).map((row) => (
                       <tr key={row.id}>
-                        <td className="whitespace-nowrap px-5 py-3 tabular">{row.created_at}</td>
+                        <WhenCell createdAt={row.created_at} />
                         <td className="px-5 py-3">
-                          <div className="tabular">{row.destination_type} {row.destination_value}</div>
-                          {row.account_reference ? <div className="text-xs text-muted-foreground">ref {row.account_reference}</div> : null}
+                          <div className="tabular font-medium">
+                            {row.destination_type} {row.destination_value}
+                          </div>
+                          {row.account_reference ? (
+                            <div className="mt-0.5 text-xs text-muted-foreground">ref {row.account_reference}</div>
+                          ) : null}
                         </td>
-                        <td className="px-5 py-3 text-right font-semibold tabular">{money(row.amount)}</td>
-                        <td className="px-5 py-3"><StatusBadge tone={payoutTone[row.status] ?? "neutral"}>{row.status}</StatusBadge></td>
-                        <td className="px-5 py-3 font-mono text-xs">{row.mpesa_receipt || "—"}</td>
-                        <td className="max-w-48 truncate px-5 py-3 text-xs text-muted-foreground" title={row.last_error}>{row.last_error || "—"}</td>
+                        <td className="px-5 py-3 text-right">
+                          <span className="font-semibold tabular tracking-tight">{money(row.amount)}</span>
+                        </td>
+                        <td className="px-5 py-3">
+                          <StatusBadge tone={payoutTone[row.status] ?? "neutral"}>{row.status}</StatusBadge>
+                        </td>
+                        <td className="max-w-36 px-5 py-3">
+                          <ReceiptChip value={row.mpesa_receipt} />
+                        </td>
+                        <td
+                          className="max-w-48 truncate px-5 py-3 text-xs text-muted-foreground"
+                          title={row.last_error}
+                        >
+                          {row.last_error || "—"}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -424,12 +745,15 @@ export function GatewayLedgerPage() {
           ) : null}
 
           {tab === "ledger" ? (
-            <section className="card mt-4 overflow-hidden">
-              <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><ScrollText className="h-4 w-4" /></span>
-                <h2 className="text-sm font-semibold">Pool ledger</h2>
-                <p className="ml-auto text-xs text-muted-foreground">Append-only — corrections appear as new entries</p>
-              </header>
+            <section
+              className="card mt-4 overflow-hidden"
+              style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}
+            >
+              <PanelHeader
+                icon={ScrollText}
+                title="Pool ledger"
+                subtitle="Append-only — corrections appear as new entries"
+              />
               <div className="overflow-x-auto">
                 <table className="data-table min-w-[40rem]">
                   <thead>
@@ -441,18 +765,31 @@ export function GatewayLedgerPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {entries === null ? <LoadingRow cols={4} /> : null}
+                    {entries === null ? <SkeletonRows cols={4} /> : null}
                     {entries !== null && entries.length === 0 ? (
-                      <tr><td colSpan={4} className="px-5 py-10 text-center text-muted-foreground">The ledger is empty — it fills as payments confirm.</td></tr>
+                      <EmptyCell cols={4}>
+                        <EmptyState
+                          icon={<ScrollText className="h-5 w-5" />}
+                          title="Ledger is empty"
+                          description="Entries appear here as payments confirm into the pool."
+                        />
+                      </EmptyCell>
                     ) : null}
                     {(entries ?? []).map((row) => (
                       <tr key={row.id}>
-                        <td className="whitespace-nowrap px-5 py-3 tabular">{row.created_at}</td>
+                        <WhenCell createdAt={row.created_at} />
                         <td className="px-5 py-3">
-                          {ledgerLabel[row.type] ?? row.type}
-                          {row.mpesa_receipt ? <div className="font-mono text-xs text-muted-foreground">{row.mpesa_receipt}</div> : null}
+                          <p className="font-medium">{ledgerLabel[row.type] ?? row.type}</p>
+                          {row.mpesa_receipt ? (
+                            <p className="mt-0.5 font-mono text-xs text-muted-foreground">{row.mpesa_receipt}</p>
+                          ) : null}
                         </td>
-                        <td className={`px-5 py-3 text-right font-semibold tabular ${Number(row.amount) < 0 ? "text-destructive" : "text-success"}`}>
+                        <td
+                          className={cn(
+                            "px-5 py-3 text-right font-semibold tabular tracking-tight",
+                            Number(row.amount) < 0 ? "text-destructive" : "text-success",
+                          )}
+                        >
                           {signedMoney(row.amount)}
                         </td>
                         <td className="px-5 py-3 text-right tabular">{money(row.balance_after)}</td>
@@ -465,11 +802,15 @@ export function GatewayLedgerPage() {
           ) : null}
 
           {tab === "notices" ? (
-            <section className="card mt-4 overflow-hidden">
-              <header className="flex flex-wrap items-center gap-2.5 border-b border-border px-5 py-4">
-                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary/10 text-primary"><BellRing className="h-4 w-4" /></span>
-                <h2 className="text-sm font-semibold">Gateway notices</h2>
-              </header>
+            <section
+              className="card mt-4 overflow-hidden"
+              style={{ animation: "port-rise 480ms var(--ease-out) 60ms both" }}
+            >
+              <PanelHeader
+                icon={BellRing}
+                title="Gateway notices"
+                subtitle="Settlement alerts and gateway messages"
+              />
               <div className="overflow-x-auto">
                 <table className="data-table min-w-[44rem]">
                   <thead>
@@ -480,21 +821,27 @@ export function GatewayLedgerPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {notices === null ? <LoadingRow cols={3} /> : null}
+                    {notices === null ? <SkeletonRows cols={3} /> : null}
                     {notices !== null && notices.length === 0 ? (
-                      <tr><td colSpan={3} className="px-5 py-10 text-center text-muted-foreground">No gateway notices yet.</td></tr>
+                      <EmptyCell cols={3}>
+                        <EmptyState
+                          icon={<BellRing className="h-5 w-5" />}
+                          title="No notices"
+                          description="Gateway notices about your collections and settlements appear here."
+                        />
+                      </EmptyCell>
                     ) : null}
                     {(notices ?? []).map((row) => (
                       <tr key={row.id}>
-                        <td className="whitespace-nowrap px-5 py-3 tabular">{row.created_at}</td>
+                        <WhenCell createdAt={row.created_at} />
                         <td className="whitespace-nowrap px-5 py-3">
-                          <span className="inline-flex items-center rounded-md bg-surface-muted px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-                            {row.kind}
-                          </span>
+                          <MetaChip>{row.kind}</MetaChip>
                         </td>
                         <td className="px-5 py-3">
                           <p className="font-medium">{row.subject}</p>
-                          {row.detail ? <p className="mt-0.5 text-xs text-muted-foreground">{row.detail}</p> : null}
+                          {row.detail ? (
+                            <p className="mt-0.5 text-xs text-muted-foreground">{row.detail}</p>
+                          ) : null}
                         </td>
                       </tr>
                     ))}
@@ -503,23 +850,18 @@ export function GatewayLedgerPage() {
               </div>
             </section>
           ) : null}
-
         </>
       ) : null}
-    </div>
-  );
-}
 
-function LoadingRow({ cols }: { cols: number }) {
-  return (
-    <tr>
-      <td colSpan={cols} className="px-5 py-6">
-        <div className="grid gap-2.5" aria-hidden="true">
-          <div className="skeleton h-4 w-1/3" />
-          <div className="skeleton h-4 w-3/5" />
-          <div className="skeleton h-4 w-2/5" />
+      {!summary && !message ? (
+        <div className="card mt-5 overflow-hidden">
+          <div className="grid gap-3 px-5 py-6" aria-hidden="true">
+            <div className="skeleton h-5 w-1/3" />
+            <div className="skeleton h-10 w-2/5" />
+            <div className="skeleton h-4 w-3/5" />
+          </div>
         </div>
-      </td>
-    </tr>
+      ) : null}
+    </div>
   );
 }

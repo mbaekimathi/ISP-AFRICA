@@ -1,4 +1,4 @@
-import { Plus, Send, Timer, Trash2 } from "lucide-react";
+import { Check, Landmark, Loader2, Plus, Send, Timer, Trash2, XCircle } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { SettingsVerificationGate } from "@/components/auth/SettingsVerificationGate";
 import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
@@ -6,6 +6,7 @@ import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { apiRequest } from "@/lib/api";
+import { cn } from "@/lib/cn";
 
 type SettlementMode = "immediate" | "delayed" | "transactions" | "scheduled";
 
@@ -76,6 +77,8 @@ export function GatewaySettingsPage() {
   const [everyNTx, setEveryNTx] = useState("");
   const [periods, setPeriods] = useState<{ day: string; time: string }[]>([]);
   const [minPayout, setMinPayout] = useState("");
+  const [checkState, setCheckState] = useState<"idle" | "checking" | "ok" | "failed">("idle");
+  const [checks, setChecks] = useState<{ key: string; ok: boolean; detail: string }[]>([]);
 
   const apply = useCallback((body: { settings: PayoutSettings; readOnly: boolean }) => {
     setSettings(body.settings);
@@ -136,6 +139,23 @@ export function GatewaySettingsPage() {
       .finally(() => setPending(false));
   }
 
+  function runCheck(thenOptIn: boolean) {
+    setError("");
+    setCheckState("checking");
+    apiRequest<{ ok: boolean; checks: { key: string; ok: boolean; detail: string }[] }>(
+      "/api/gateway/settings/check",
+    )
+      .then((body) => {
+        setChecks(body.checks);
+        setCheckState(body.ok ? "ok" : "failed");
+        if (body.ok && thenOptIn) save({ gatewayMode: "company_gateway" });
+      })
+      .catch((cause: unknown) => {
+        setCheckState("failed");
+        setError(cause instanceof Error ? cause.message : "The gateway check could not be completed.");
+      });
+  }
+
   const destinationDigits = destinationValue.replace(/\D/g, "");
   const destinationValid =
     !destinationValue.trim() ||
@@ -145,6 +165,7 @@ export function GatewaySettingsPage() {
   const completePeriods = periods.filter((period) => period.day && period.time);
   const needsEveryNTx = settleMode === "transactions" && !(Number(everyNTx) >= 1);
   const needsPeriod = settleMode === "scheduled" && !completePeriods.length;
+  const pooled = settings?.gateway_mode === "company_gateway";
 
   return (
     <div className="page-shell py-6 sm:py-8">
@@ -201,6 +222,97 @@ export function GatewaySettingsPage() {
             />
           ) : (
             <div className="mt-4 grid gap-4">
+              <div className="grid gap-4 border-t border-border pt-4 first:border-0 first:pt-0">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary"
+                    aria-hidden="true"
+                  >
+                    <Landmark className="h-4 w-4" />
+                  </span>
+                  <div className="grid gap-0.5">
+                    <h3 className="text-sm font-semibold text-foreground">How you collect</h3>
+                    <p className="text-sm text-muted-foreground">
+                      {pooled
+                        ? "Payments pool through the company shortcode and settle to the destination below."
+                        : "Payments go through your own Daraja API — opt in to have the company collect for you instead."}
+                    </p>
+                  </div>
+                </div>
+                <div
+                  className={cn(
+                    "grid gap-3 rounded-xl border p-4",
+                    pooled
+                      ? "border-success-border/60 bg-success-soft/50"
+                      : "border-border bg-surface-muted/40",
+                  )}
+                >
+                  {pooled ? (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm font-medium text-foreground">
+                        Collections are pooled through the company shortcode.
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <SecondaryButton
+                          type="button"
+                          disabled={readOnly || pending || checkState === "checking"}
+                          onClick={() => runCheck(false)}
+                        >
+                          {checkState === "checking" ? "Checking…" : "Test connection"}
+                        </SecondaryButton>
+                        <SecondaryButton
+                          type="button"
+                          disabled={readOnly || pending || !password}
+                          onClick={() => save({ gatewayMode: "own_daraja" })}
+                        >
+                          Switch back to my Daraja
+                        </SecondaryButton>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-sm text-muted-foreground">
+                        Check the connection — if everything is set up you're opted in automatically
+                        and subscribers start paying the company shortcode.
+                      </p>
+                      <PrimaryButton
+                        type="button"
+                        disabled={readOnly || pending || !password || checkState === "checking"}
+                        onClick={() => runCheck(true)}
+                      >
+                        {checkState === "checking" ? (
+                          <span className="inline-flex items-center gap-2">
+                            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                            Checking…
+                          </span>
+                        ) : (
+                          "Check connection & opt in"
+                        )}
+                      </PrimaryButton>
+                    </div>
+                  )}
+                  {checks.length ? (
+                    <ul className="grid gap-1.5">
+                      {checks.map((check) => (
+                        <li key={check.key} className="flex items-start gap-2 text-sm">
+                          {check.ok ? (
+                            <Check className="mt-0.5 h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+                          ) : (
+                            <XCircle
+                              className="mt-0.5 h-4 w-4 shrink-0 text-destructive"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className={check.ok ? "text-foreground" : "text-destructive"}>
+                            {check.detail}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              </div>
+
               <div className="grid gap-4 border-t border-border pt-4 first:border-0 first:pt-0">
                 <div className="flex items-center gap-2.5">
                   <span

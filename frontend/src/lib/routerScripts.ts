@@ -533,20 +533,40 @@ export function buildMikrotikSetupScript(input: { identity: string; dns?: string
     if (!WINBOX_PASSWORD.test(winbox.password)) {
       return script([':error "Enter a Winbox password of 12 to 64 letters, numbers, or @ . _ -. No changes were made.";'], false, "Enter a Winbox password of 12 to 64 letters, numbers, or @ . _ -.");
     }
-    lines.push(`/user set [find where name="isp-centric"] password="${winbox.password}";`);
+    lines.push(`/user set [find where name="isp-centric"] password="${winbox.password}" disabled=no;`);
   }
   if (lines.length === 1) return script([':error "No registered details were changed. No changes were made.";'], false, "No registered details were changed.");
   return script(lines, true);
 }
 
-export function buildRecoveryScripts(input: { backup: string; password: string }) {
+export function buildRecoveryScripts(input: { backup: string; password: string; tunnelIp?: string }) {
   const backup = TOKEN.test(input.backup) || /^isp-[A-Za-z0-9_-]{1,12}$/.test(input.backup) ? input.backup : "";
   const password = /^[A-Za-z0-9@._-]{12,64}$/.test(input.password) ? input.password : "";
+  const octets = (input.tunnelIp ?? "").split(".");
+  const tunnelNet =
+    octets.length === 4 && octets.every((o) => /^\d+$/.test(o) && Number(o) <= 255)
+      ? `${octets.slice(0, 3).join(".")}.0/24`
+      : "";
+  const allowed = `10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16${tunnelNet ? `,${tunnelNet}` : ""}`;
   const restore = backup
     ? script(
         [
           "# Restores the backup saved during onboarding and reboots this router.",
+          "# A one-shot scheduler runs the load outside the console so it never asks Restore-and-reboot y/N.",
+          "# If the backup was saved with a password that load fails silently — after the wait",
+          "# the script says so and re-runs the load on the console, where RouterOS asks for it.",
+          ':do { /system scheduler remove [find where name=isp-centric-restore] } on-error={};',
+          `:if ([:len [/file find where name="${backup}.backup"]] = 0) do={`,
+          `  :put "[ISP CENTRIC FAIL] ${backup}.backup is not on this router — nothing was restored";`,
+          "} else={",
+          `  :put "[ISP CENTRIC] Restoring ${backup}.backup — the router reboots in a few seconds";`,
+          `/system scheduler add name=isp-centric-restore policy=reboot,read,write,policy,test,password,sensitive on-event=":do { /system scheduler remove [find where name=isp-centric-restore] } on-error={} ; :do { /system backup load name=${backup} password=${backup} } on-error={ :log error \\"[ISP CENTRIC] restore failed — bad password or unreadable backup\\" }";`,
+          "/system scheduler run [find where name=isp-centric-restore];",
+          ":delay 15s;",
+          `:put "[ISP CENTRIC] The quick restore did not finish — this backup was probably saved with a password";`,
+          `:put "[ISP CENTRIC] Type that password below (press Enter if it had none), then answer y — details: /log print";`,
           `/system backup load name=${backup};`,
+          "};",
         ],
         true,
       )
@@ -555,10 +575,20 @@ export function buildRecoveryScripts(input: { backup: string; password: string }
     ? script(
         [
           "# Recreates the API user that can change PPPoE enforcement, and allows WinBox only from the management tunnel.",
+          "# Also revives a disabled api user, clears a stale allowed-address pin, and re-enables the api service.",
           ':if ([:len [/user group find where name="isp-centric-api"]] = 0) do={ /user group add name=isp-centric-api policy=read,write,api,winbox,test,ftp,reboot } else={ /user group set [find where name="isp-centric-api"] policy=read,write,api,winbox,test,ftp,reboot };',
-          `:if ([:len [/user find where name="isp-centric"]] = 0) do={ /user add name=isp-centric group=isp-centric-api password="${password}" } else={ /user set [find where name="isp-centric"] group=isp-centric-api password="${password}" };`,
-          "/ip service set winbox disabled=no;",
+          `:if ([:len [/user find where name="isp-centric"]] = 0) do={ /user add name=isp-centric group=isp-centric-api password="${password}" } else={ /user set [find where name="isp-centric"] group=isp-centric-api password="${password}" disabled=no };`,
+          `:do { /user set [find where name="isp-centric"] allowed-address=${allowed} } on-error={};`,
+          `:do { /ip service set [find where name="api"] disabled=no port=8728 address=${allowed} } on-error={};`,
+          `/ip service set winbox disabled=no port=8291 address=${allowed};`,
           ':local inAnchor ""; :do { :set inAnchor [:pick [/ip firewall filter find where chain=input action=drop] 0] } on-error={};',
+          ':if ([:len [/ip firewall filter find where comment="isp-centric-conntrack"]] = 0) do={ :do { /ip firewall filter add chain=input action=accept connection-state=established,related comment=isp-centric-conntrack place-before=$inAnchor } on-error={ /ip firewall filter add chain=input action=accept connection-state=established,related comment=isp-centric-conntrack } };',
+          ':if ([:len [/ip firewall filter find where comment="isp-centric-api"]] = 0) do={ :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8728 in-interface=isp-centric comment=isp-centric-api place-before=$inAnchor } on-error={ /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8728 in-interface=isp-centric comment=isp-centric-api } };',
+          ...(tunnelNet
+            ? [
+                `:if ([:len [/ip firewall filter find where comment="isp-centric-api-net"]] = 0) do={ :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8728 src-address=${tunnelNet} comment=isp-centric-api-net place-before=$inAnchor } on-error={ /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8728 src-address=${tunnelNet} comment=isp-centric-api-net } };`,
+              ]
+            : []),
           ':if ([:len [/ip firewall filter find where comment="isp-centric-winbox"]] = 0) do={ :do { /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8291 in-interface=isp-centric comment=isp-centric-winbox place-before=$inAnchor } on-error={ /ip firewall filter add chain=input action=accept protocol=tcp dst-port=8291 in-interface=isp-centric comment=isp-centric-winbox } };',
         ],
         true,

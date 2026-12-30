@@ -89,11 +89,11 @@ export function OnboardMikrotikPage() {
   const [pending, setPending] = useState(false);
   const [device, setDevice] = useState<DeviceRecord | null>(null);
   const [apiPassword, setApiPassword] = useState("");
-  const [authorized, setAuthorized] = useState(false);
+  const [authorized, setAuthorized] = useState(true);
   const [copied, setCopied] = useState(false);
   const [copyFailed, setCopyFailed] = useState(false);
-  const [backupSaved, setBackupSaved] = useState(false);
-  const [winboxConnects, setWinboxConnects] = useState(false);
+  const [backupSaved, setBackupSaved] = useState(true);
+  const [winboxConnects, setWinboxConnects] = useState(true);
   const [finished, setFinished] = useState(false);
 
   useEffect(() => {
@@ -218,14 +218,15 @@ export function OnboardMikrotikPage() {
       await navigator.clipboard.writeText(buildWinboxScript(device, apiPassword).script);
       setCopied(true);
       setCopyFailed(false);
+      await finish(true);
     } catch {
       setCopyFailed(true);
       setError("The script could not be copied automatically. Select it in the box, copy it, then confirm below.");
     }
   }
 
-  async function finish() {
-    if (!device || !backupSaved || !winboxConnects || !authorized || !copied) return;
+  async function finish(confirmed = copied) {
+    if (!device || !backupSaved || !winboxConnects || !authorized || !confirmed) return;
     setPending(true);
     setError("");
     try {
@@ -253,7 +254,7 @@ export function OnboardMikrotikPage() {
   }
 
   const built = device && apiPassword ? buildWinboxScript(device, apiPassword) : null;
-  const readyToFinish = Boolean(built?.applicable) && authorized && copied && backupSaved && winboxConnects;
+  const readyToFinish = Boolean(built?.applicable) && authorized && backupSaved && winboxConnects;
   const localOnly = Boolean(device && !device.endpoint.trim() && !device.serverPublicKey.trim());
   const connection = device && finished && !localOnly ? linkState(device) : null;
   const passedCount = device ? observed.filter((item) => device.checks[item.key]).length : 0;
@@ -363,11 +364,11 @@ export function OnboardMikrotikPage() {
               <div>
                 <h2 className="text-xl font-semibold">{device.name}</h2>
                 <p className="mt-2 text-sm leading-6 text-muted-foreground">
-                  Open WinBox, choose New Terminal, paste, and press Enter. Each step prints OK or FAIL. Pasting again replaces only the isp-centric tunnel. RouterOS 7 with WireGuard continues. RouterOS 6 stops before any change.
+                  Open WinBox, choose New Terminal, paste, and press Enter. Each step prints OK, WARN, or FAIL — read any WARN line before leaving the terminal. Pasting again replaces only the isp-centric tunnel. RouterOS 7 with WireGuard continues. RouterOS 6 stops before any change.
                 </p>
               </div>
               <ul className="grid gap-2 text-sm leading-6 text-muted-foreground">
-                <li>Saves a backup, then replaces the previous isp-centric tunnel.</li>
+                <li>Saves a backup first — warns and continues if flash is full — then replaces the previous isp-centric tunnel.</li>
                 <li>Leaves subscriber ports, bridges, and hotspot clients in place.</li>
                 {built.local ? (
                   <li>Leaves the VPS peer out until that key is set. Paste the script again then to add it.</li>
@@ -383,56 +384,59 @@ export function OnboardMikrotikPage() {
               ) : null}
               <pre className="overflow-x-auto rounded-xl bg-surface-muted p-4 text-xs leading-6">{built.script}</pre>
               <p className="text-sm leading-6 text-muted-foreground">
-                Leave this page open until the script is pasted. The private key is not stored. If the paste fails, run <span className="font-mono text-xs">/system backup load name={backupName(device.name)}</span> in that terminal. This page has not run that restore on the router.
+                Leave this page open until the script is pasted. The private key is not stored. If the paste fails, run <span className="font-mono text-xs">/system backup load name={backupName(device.name)}</span> in that terminal — or restore the copy you exported if the backup step warned it could not save. This page has not run that restore on the router.
               </p>
-              <label className="flex items-start gap-2 text-sm">
-                <input type="checkbox" className="mt-1" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)} />
-                <span>I have read this script and I authorize running it on the live router.</span>
-              </label>
-              <PrimaryButton type="button" onClick={() => void copyScript()} disabled={!authorized || !built.applicable}>
-                {copied ? "Copied" : "Copy script"}
-              </PrimaryButton>
-              {copyFailed && built.applicable ? (
-                <label className="flex items-start gap-2 text-sm">
-                  <input type="checkbox" className="mt-1" checked={copied} onChange={(event) => setCopied(event.target.checked)} />
-                  <span>I copied the script from the box above.</span>
+              <div className="grid gap-3 border-t border-border pt-4 text-sm">
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1" checked={authorized} onChange={(event) => setAuthorized(event.target.checked)} />
+                  <span>I have read this script and I authorize running it on the live router.</span>
                 </label>
-              ) : null}
-              {copied ? (
-                <div className="grid gap-3 border-t border-border pt-4 text-sm">
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1" checked={backupSaved} onChange={(event) => setBackupSaved(event.target.checked)} />
+                  <span>I copied {backupName(device.name)}.backup out of WinBox Files, and I can restore it with the command above.</span>
+                </label>
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" className="mt-1" checked={winboxConnects} onChange={(event) => setWinboxConnects(event.target.checked)} />
+                  <span>WinBox still connects to the router after the paste.</span>
+                </label>
+                {copyFailed && built.applicable ? (
                   <label className="flex items-start gap-2">
-                    <input type="checkbox" className="mt-1" checked={backupSaved} onChange={(event) => setBackupSaved(event.target.checked)} />
-                    <span>I copied {backupName(device.name)}.backup out of WinBox Files, and I can restore it with the command above.</span>
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={copied}
+                      onChange={(event) => {
+                        setCopied(event.target.checked);
+                        if (event.target.checked) void finish(true);
+                      }}
+                    />
+                    <span>I copied the script from the box above.</span>
                   </label>
-                  <label className="flex items-start gap-2">
-                    <input type="checkbox" className="mt-1" checked={winboxConnects} onChange={(event) => setWinboxConnects(event.target.checked)} />
-                    <span>WinBox still connects to the router after the paste.</span>
-                  </label>
-                  <SecondaryButton type="button" onClick={() => void finish()} disabled={!readyToFinish || pending || finished} className="gap-2">
-                    {finished && localOnly ? "Saved for local testing" : null}
-                    {finished && !localOnly && device?.checks.ready ? (
-                      <>
-                        <Check className="h-4 w-4 text-success" aria-hidden="true" />
-                        Router connected
-                      </>
-                    ) : null}
-                    {finished && !localOnly && !device?.checks.ready && device?.tunnelStatus === "down" ? (
-                      <>
-                        <X className="h-4 w-4 text-destructive" aria-hidden="true" />
-                        Connection failed
-                      </>
-                    ) : null}
-                    {finished && !localOnly && !device?.checks.ready && device?.tunnelStatus !== "down" ? (
-                      <>
-                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
-                        Listening for the router…
-                      </>
-                    ) : null}
-                    {!finished && pending ? "Saving…" : null}
-                    {!finished && !pending ? "Finish" : null}
-                  </SecondaryButton>
-                </div>
-              ) : null}
+                ) : null}
+                <PrimaryButton type="button" onClick={() => void copyScript()} disabled={!readyToFinish || pending || finished} className="gap-2">
+                  {finished && localOnly ? "Saved for local testing" : null}
+                  {finished && !localOnly && device?.checks.ready ? (
+                    <>
+                      <Check className="h-4 w-4 text-success" aria-hidden="true" />
+                      Router connected
+                    </>
+                  ) : null}
+                  {finished && !localOnly && !device?.checks.ready && device?.tunnelStatus === "down" ? (
+                    <>
+                      <X className="h-4 w-4 text-destructive" aria-hidden="true" />
+                      Connection failed
+                    </>
+                  ) : null}
+                  {finished && !localOnly && !device?.checks.ready && device?.tunnelStatus !== "down" ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      Listening for the router…
+                    </>
+                  ) : null}
+                  {!finished && pending ? "Saving…" : null}
+                  {!finished && !pending ? (copied ? "Finish" : "Copy script") : null}
+                </PrimaryButton>
+              </div>
               {finished && localOnly ? (
                 <div className="grid gap-3">
                   <p className="rounded-xl border border-border bg-surface-muted px-4 py-3 text-sm leading-6">

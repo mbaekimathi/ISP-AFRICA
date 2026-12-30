@@ -308,9 +308,9 @@ export const hotspotNotificationEvents: NotificationEventItem<IspHotspotNotifica
     label: "A hotspot payment is received",
     detail: "Confirm the payment by SMS and include the voucher code(s) for the paid device slots.",
     channel: "sms",
-    placeholders: ["package", "amount", "voucher", "vouchers"],
+    placeholders: ["name", "phone", "package", "amount", "voucher", "vouchers", "receipt", "link", "partners", "company", "thanks"],
     defaultMessage:
-      "Payment received for {package} (KSh {amount}). Voucher: {voucher}. Enter a voucher under Have a voucher? to connect.",
+      "Payment received for {package} (KSh {amount}).\n\nVouchers: {vouchers}\n{receipt}\n\n{partners}\n\n{thanks}",
     group: "Billing",
   },
   {

@@ -3,6 +3,7 @@ import {
   ArrowDownToLine,
   ArrowUpFromLine,
   CalendarX2,
+  CircleDashed,
   CloudOff,
   HeartPulse,
   Router,
@@ -52,6 +53,7 @@ type Summary = {
       total: number;
       online: number;
       offline: number;
+      unknown: number;
       healthy: number;
       unhealthy: number;
       tunnelDown: number;
@@ -212,7 +214,7 @@ export function NetworkAnalysis() {
             {summary ? `Saved at ${summary.generatedAt}. ${routers?.total ?? 0} routers.` : loading ? "Loading router analysis." : "Router analysis is unavailable."}
           </p>
         </div>
-        <div className="mt-3 grid grid-cols-3 gap-1.5 sm:gap-3">
+        <div className="mt-3 grid grid-cols-4 gap-1.5 sm:gap-3">
           <Metric
             label="Online"
             value={routers ? String(routers.online) : "—"}
@@ -225,14 +227,18 @@ export function NetworkAnalysis() {
           <Metric
             label="Offline"
             value={routers ? String(routers.offline) : "—"}
-            detail={
-              routers
-                ? `${routers.tunnelDown} down · ${routers.tunnelUnknown} unknown`
-                : "Tunnel down"
-            }
+            detail="Tunnel is down"
             to={home("/mikrotiks")}
             tone="critical"
             icon={CloudOff}
+          />
+          <Metric
+            label="Unknown"
+            value={routers ? String(routers.tunnelUnknown) : "—"}
+            detail="Awaiting tunnel probe"
+            to={home("/mikrotiks")}
+            tone="muted"
+            icon={CircleDashed}
           />
           <Metric
             label="Health"
@@ -353,7 +359,12 @@ function RouterUsageList({
     <ol className="mt-3 flex snap-x snap-mandatory gap-3 overflow-x-auto pb-2">
       {routers.map((router) => {
         const total = router.bytesIn + router.bytesOut;
-        const online = router.tunnelStatus === "up";
+        const tunnel =
+          router.tunnelStatus === "up"
+            ? { label: "Online", tone: "online" as const }
+            : router.tunnelStatus === "down"
+              ? { label: "Offline", tone: "offline" as const }
+              : { label: "Unknown", tone: "due" as const };
         return (
           <li key={router.id} className="w-64 shrink-0 snap-start">
             <Link
@@ -362,7 +373,7 @@ function RouterUsageList({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="truncate text-sm font-semibold">{router.name}</p>
-                <StatusBadge tone={online ? "online" : "offline"}>{online ? "Online" : "Offline"}</StatusBadge>
+                <StatusBadge tone={tunnel.tone}>{tunnel.label}</StatusBadge>
               </div>
               <p className="mt-1 text-xs leading-5 text-muted-foreground">
                 {router.site ? `${router.site} · ` : ""}

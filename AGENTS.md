@@ -184,8 +184,9 @@ client-notification key (toggle + template under Notification settings).
 MIKROTIK DOWN notification) are only written through `_probe_failed()`: a
 device goes down after `ISP_TUNNEL_DOWN_AFTER` (default 3) failed probes
 spanning `ISP_TUNNEL_DOWN_SECONDS` (default 120). Single live-read failures
-and the every-10s list poll (`probe_mikrotik_tunnels`, TCP connect to
-`tunnel_ip:8728`, `ISP_TUNNEL_LIST_PROBE_TIMEOUT` default 2.0s) feed the
+and the every-10s polls that run `probe_mikrotik_tunnels` (the router list
+and `/api/dashboard/summary` — TCP connect to `tunnel_ip:8728`,
+`ISP_TUNNEL_LIST_PROBE_TIMEOUT` default 2.0s) feed the
 counter but never alert on their own. `_record_tunnel_down/_up` own the
 status flag + event insert/close; mid-session socket drops surface as
 `RouterError("The management session was interrupted.")` — never as a dead
@@ -196,6 +197,18 @@ sync: `winboxScript.ts` (WinBox paste) and `routeros_api.watchdog_source()`
 — `reconcile_device` pushes it via `ensure_tunnel_watchdog` at most every
 `ISP_WATCHDOG_REFRESH_SECONDS` (default 1800), so onboarded routers pick up
 watchdog updates without a re-paste.
+
+The paste script (`buildWinboxScript`) is bootstrap-only — management comment
+tags `isp-centric-api-lan`/`-api`/`-api-net`/`-icmp`/`-coa`/`-wg-udp`/`-conntrack`,
+`isp-centric-no-nat`, `isp-centric-hotspot-bypass`; cleanup removes by comment so
+re-pastes are idempotent and never touch the forward chain or subscriber config.
+Guards: backup save is best-effort (warns, never aborts), `/user set` carries
+`disabled=no` + an `allowed-address` reset, the api service accepts only private
+ranges + the tunnel net, WG `mtu=1380`, and the endpoint is `:resolve`d so a
+missing `/ip dns` is a WARN not a dead tunnel. `buildRecoveryScripts` (recovery
+page) re-asserts the same user/service/filter state and the
+`isp-centric-api-net` rule when `tunnelIp` is passed — keep it in sync with the
+paste script's access pieces.
 
 ## Performance
 
@@ -447,3 +460,29 @@ destinations. `{password, code}` consumes the code
 (`{password, ...fields}`) still need the password AND a consumed code within
 `SETTINGS_UNLOCK_MINUTES` (30 min) — `settings_verified_recently` — so a
 stolen password alone cannot move payout settings.
+
+The `gateway_mode` switch (`company_gateway` ↔ `own_daraja`, a plain
+`{gatewayMode}` field on `POST /api/gateway/settings`) is offered on both
+pages — the "Company gateway" card on `/account/settings/isp-payments` and
+the "How you collect" section on `/billings/gateway/settings`. Opting in
+runs `GET /api/gateway/settings/check` (`gateway_precheck`) first and only
+saves `company_gateway` when every check passes; opting out saves
+`own_daraja` directly with no preflight.
+
+## Hotspot receipt & adverts
+
+`/thank-you?purchase=<id>` (`portal_server.thankyou_hotspot_page`) is the paid
+hotspot receipt — ordered vouchers → partner adverts (`adverts_html`: icon +
+name-caption cards) → `thanks_html` appreciation (`client_company`: saved
+company name, owner-name fallback). The page never navigates or self-closes:
+`connect=1` arms `connect_script`, which waits `HOTSPOT_CONNECT_DELAY` then
+POSTs `/hotspot/connect` (or `/hotspot/redeem` with a voucher code) to
+authorize in the background. A partner tap while still captive runs the
+connect first (`advgo`) then opens the site; the OS may still dismiss the
+captive window once the grant lands — the `Receipt:` link in the payment SMS
+reopens the same page in a normal browser. The `paymentReceived` SMS
+(`hotspot_payment_sms_text`) is sectioned payment line → vouchers →
+`{receipt}` → `{partners}` → `{thanks}`; those three are pre-composed
+fragments that resolve empty and collapse the blank runs, and the safety
+append still forces every voucher code into custom templates. Placeholders +
+default mirror in `notificationMessages.ts` (hotspot `paymentReceived`).

@@ -1,8 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { HeartPulse, MapPin, Router, Wifi, WifiOff } from "lucide-react";
-import { PageHeader } from "@/components/ui/DetailGrid";
-import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
-import { StatusBadge } from "@/components/ui/StatusBadge";
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import {
+  Activity,
+  ChevronLeft,
+  ChevronRight,
+  CirclePause,
+  CirclePlay,
+  CirclePlus,
+  HeartPulse,
+  MapPin,
+  Router,
+  Trash2,
+  Upload,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { DestructiveButton, PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { StatusBadge, type StatusTone } from "@/components/ui/StatusBadge";
 import { usePageMeta } from "@/hooks/usePageMeta";
 import { useSavedQuery } from "@/hooks/useSavedQuery";
 import { apiRequest } from "@/lib/api";
@@ -45,40 +59,48 @@ type LocationGroup = {
   devices: Device[];
 };
 
+type StatusFilter = "all" | "up" | "down" | "suspended";
+
 /** Nearby routers share one category: every 0.10° of lat/lon is one cell (~11 km). */
 const LOCATION_STEP = 0.1;
 
-function connectionState(tunnelStatus: Device["tunnelStatus"]) {
-  if (tunnelStatus === "up") {
-    return {
-      label: "Online",
-      Icon: Wifi,
-      iconClass: "bg-success-soft text-success",
-    };
-  }
-  if (tunnelStatus === "down") {
-    return {
-      label: "Offline",
-      Icon: WifiOff,
-      iconClass: "bg-destructive-soft text-destructive",
-    };
-  }
-  return {
-    label: "Unknown",
-    Icon: WifiOff,
-    iconClass: "bg-warning-soft text-warning",
-  };
+function connectionState(tunnelStatus: Device["tunnelStatus"]): { label: string; tone: StatusTone } {
+  if (tunnelStatus === "up") return { label: "Online", tone: "online" };
+  if (tunnelStatus === "down") return { label: "Offline", tone: "critical" };
+  return { label: "Unknown", tone: "due" };
 }
 
-function healthTone(percent: number, liveDown?: boolean) {
-  if (liveDown) return "text-destructive";
+function deviceTile(device: Device) {
+  if (device.status === "suspended") return "icon-tile-warning";
+  if (device.tunnelStatus === "up") return "icon-tile-success";
+  if (device.tunnelStatus === "down") return "icon-tile-danger";
+  return "icon-tile-muted";
+}
+
+function deviceEdge(device: Device) {
+  if (device.status === "suspended") return "bg-warning/70";
+  if (device.tunnelStatus === "up") return "bg-success/60";
+  if (device.tunnelStatus === "down") return "bg-destructive/60";
+  return "bg-border";
+}
+
+function deviceStatusLabel(status: string) {
+  if (status === "identity") return "Setting up";
+  if (status === "waiting") return "Awaiting router";
+  return status;
+}
+
+function healthTone(percent: number, tunnelStatus: Device["tunnelStatus"]) {
+  if (tunnelStatus === "down") return "text-destructive";
+  if (tunnelStatus !== "up") return "text-muted-foreground";
   if (percent >= 90) return "text-success";
   if (percent >= 70) return "text-warning";
   return "text-destructive";
 }
 
-function healthTrack(percent: number, liveDown?: boolean) {
-  if (liveDown) return "stroke-destructive";
+function healthTrack(percent: number, tunnelStatus: Device["tunnelStatus"]) {
+  if (tunnelStatus === "down") return "stroke-destructive";
+  if (tunnelStatus !== "up") return "stroke-muted-foreground/40";
   if (percent >= 90) return "stroke-success";
   if (percent >= 70) return "stroke-warning";
   return "stroke-destructive";
@@ -107,7 +129,7 @@ function HealthMeter({
     ? `Live check: tunnel down · ${value}% uptime over the last 24 hours`
     : liveUp
       ? `Live check: online · ${value}% uptime over the last 24 hours`
-      : `Health ${value}% over the last 24 hours`;
+      : `Tunnel not verified yet · ${value}% uptime over the last 24 hours`;
   return (
     <div
       className="flex shrink-0 flex-col items-center gap-1"
@@ -132,7 +154,7 @@ function HealthMeter({
             cy="22"
             r={radius}
             fill="none"
-            className={cn("transition-[stroke-dashoffset] duration-500 ease-out", healthTrack(value, liveDown))}
+            className={cn("transition-[stroke-dashoffset] duration-500 ease-out", healthTrack(value, tunnelStatus))}
             strokeWidth="4"
             strokeLinecap="round"
             strokeDasharray={circumference}
@@ -155,7 +177,7 @@ function HealthMeter({
         <span
           className={cn(
             "absolute inset-0 flex items-center justify-center text-[0.7rem] font-bold tabular",
-            healthTone(value, liveDown),
+            healthTone(value, tunnelStatus),
           )}
         >
           {value}%
@@ -226,6 +248,13 @@ function deviceHealth(device: Device) {
   return typeof device.healthPercent === "number" ? device.healthPercent : 100;
 }
 
+function matchesStatus(device: Device, filter: StatusFilter) {
+  if (filter === "suspended") return device.status === "suspended";
+  if (filter === "up") return device.tunnelStatus === "up";
+  if (filter === "down") return device.tunnelStatus === "down";
+  return true;
+}
+
 function groupByLocation(devices: Device[]): LocationGroup[] {
   const buckets = new Map<string, Device[]>();
   for (const device of devices) {
@@ -255,12 +284,47 @@ function groupByLocation(devices: Device[]): LocationGroup[] {
   return groups;
 }
 
+function roleChips(role?: string) {
+  return (role || "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function CardSkeleton() {
+  return (
+    <div className="card relative overflow-hidden p-4 pl-5 sm:p-5 sm:pl-6" aria-hidden="true">
+      <span className="absolute inset-y-0 left-0 w-1 bg-border" />
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="skeleton h-11 w-11 rounded-2xl" />
+          <div className="grid gap-2">
+            <div className="skeleton h-4 w-32" />
+            <div className="skeleton h-3.5 w-20" />
+          </div>
+        </div>
+        <div className="skeleton h-12 w-12 rounded-full" />
+      </div>
+      <div className="mt-4 flex gap-1.5">
+        <div className="skeleton h-5 w-16 rounded-full" />
+        <div className="skeleton h-5 w-20 rounded-full" />
+      </div>
+      <div className="mt-5 flex gap-2">
+        <div className="skeleton h-10 w-24 rounded-lg" />
+        <div className="skeleton h-10 w-24 rounded-lg" />
+        <div className="skeleton h-10 w-24 rounded-lg" />
+      </div>
+    </div>
+  );
+}
+
 export function MikrotiksPage() {
   usePageMeta("Mikrotiks — ISP CENTRIC", "Saved MikroTik records.");
   const { user } = useAuth();
   const [offset, setOffset] = useState(0);
   const [reload, setReload] = useState(0);
   const [locationFilter, setLocationFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const saved = useSavedQuery<DevicePage>(`/api/mikrotiks?limit=50&offset=${offset}&reload=${reload}`);
   const page = saved.data;
   const [actionError, setActionError] = useState("");
@@ -272,10 +336,22 @@ export function MikrotiksPage() {
   const href = (path: string) => (user ? clientPage(user, path) : path);
 
   const groups = useMemo(() => groupByLocation(page?.devices ?? []), [page?.devices]);
-  const visibleGroups = useMemo(
-    () => (locationFilter === "all" ? groups : groups.filter((group) => group.key === locationFilter)),
-    [groups, locationFilter],
-  );
+  const counts = useMemo(() => {
+    const devices = page?.devices ?? [];
+    return {
+      up: devices.filter((device) => device.tunnelStatus === "up").length,
+      down: devices.filter((device) => device.tunnelStatus === "down").length,
+      suspended: devices.filter((device) => device.status === "suspended").length,
+    };
+  }, [page?.devices]);
+  const visibleGroups = useMemo(() => {
+    const byLocation =
+      locationFilter === "all" ? groups : groups.filter((group) => group.key === locationFilter);
+    if (statusFilter === "all") return byLocation;
+    return byLocation
+      .map((group) => ({ ...group, devices: group.devices.filter((device) => matchesStatus(device, statusFilter)) }))
+      .filter((group) => group.devices.length > 0);
+  }, [groups, locationFilter, statusFilter]);
 
   useEffect(() => {
     if (locationFilter !== "all" && !groups.some((group) => group.key === locationFilter)) {
@@ -297,6 +373,12 @@ export function MikrotiksPage() {
     const timer = window.setInterval(() => setHealthChecking(true), 9000);
     return () => window.clearInterval(timer);
   }, [page]);
+
+  function changePage(nextOffset: number) {
+    setLocationFilter("all");
+    setStatusFilter("all");
+    setOffset(nextOffset);
+  }
 
   async function setSuspended(device: Device, suspended: boolean) {
     setActionError("");
@@ -358,46 +440,120 @@ export function MikrotiksPage() {
     }
   }
 
+  const stats: { id: StatusFilter; label: string; value: number | null; icon: typeof Wifi; tile: string }[] = [
+    { id: "all", label: "Routers", value: page ? page.total : null, icon: Router, tile: "icon-tile-primary" },
+    { id: "up", label: "Online", value: page ? counts.up : null, icon: Wifi, tile: "icon-tile-success" },
+    { id: "down", label: "Offline", value: page ? counts.down : null, icon: WifiOff, tile: "icon-tile-danger" },
+    { id: "suspended", label: "Suspended", value: page ? counts.suspended : null, icon: CirclePause, tile: "icon-tile-warning" },
+  ];
+
+  let cardIndex = 0;
+
   return (
-    <div className="page-shell py-5 sm:py-8">
-      <PageHeader title="Mikrotiks" description={page ? `${page.total} routers.` : "Loading routers."} />
+    <div className="page-shell py-6 sm:py-8">
+      {/* ---- fleet hero ---- */}
+      <section className="hero-panel animate-rise p-5 sm:p-7">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:gap-6">
+          <span
+            className="icon-tile icon-tile-primary h-14 w-14 rounded-2xl ring-1 ring-inset ring-primary/20"
+            aria-hidden="true"
+          >
+            <Router className="h-7 w-7" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-semibold uppercase tracking-[0.16em] text-accent">Network fleet</p>
+            <h1 className="mt-1 text-2xl font-bold tracking-tight sm:text-3xl">MikroTik routers</h1>
+            <p className="mt-1.5 max-w-xl text-sm leading-6 text-muted-foreground">
+              {page
+                ? `${page.total} router${page.total === 1 ? "" : "s"} across ${groups.length} location${groups.length === 1 ? "" : "s"}`
+                : "Loading your routers…"}
+              {page?.generatedAt ? ` — tunnels checked ${page.generatedAt}` : ""}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <SecondaryButton to={href("/mikrotiks/import-clients")}>
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              Import clients
+            </SecondaryButton>
+            <PrimaryButton to={href("/mikrotiks/onboard")}>
+              <CirclePlus className="h-4 w-4" aria-hidden="true" />
+              Onboard MikroTik
+            </PrimaryButton>
+          </div>
+        </div>
+      </section>
+
+      {/* ---- fleet status ---- */}
+      <section className="mt-5 grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label="Fleet status">
+        {stats.map((stat, index) => {
+          const active = statusFilter === stat.id;
+          return (
+            <button
+              key={stat.id}
+              type="button"
+              aria-pressed={active}
+              onClick={() => setStatusFilter(stat.id)}
+              title={stat.id === "all" ? "Show every router" : `Show only ${stat.label.toLowerCase()} routers`}
+              className="stat-tile animate-rise"
+              data-active={active}
+              style={{ "--rise-delay": `${60 + index * 50}ms` } as CSSProperties}
+            >
+              <span className={cn("icon-tile h-10 w-10", stat.tile)} aria-hidden="true">
+                <stat.icon className="h-5 w-5" />
+              </span>
+              <span className="min-w-0">
+                <span className="block text-xl font-bold tracking-tight tabular">
+                  {stat.value === null ? "—" : stat.value}
+                </span>
+                <span className="block truncate text-caption font-semibold uppercase tracking-wide text-muted-foreground">
+                  {stat.label}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </section>
+
       {saved.error || actionError ? (
-        <p className="notice mt-4" role="alert">
+        <p className="notice notice-destructive mt-5" role="alert">
           {saved.error || actionError}
         </p>
       ) : null}
       {actionNote ? (
-        <p className="mt-4 rounded-xl border border-success-border/60 bg-success-soft/70 px-4 py-3 text-sm text-success" role="status">
+        <p
+          className="notice mt-5 border-success-border/60 bg-success-soft/70 text-success"
+          role="status"
+        >
           {actionNote}
         </p>
       ) : null}
 
       {page?.devices.length === 0 ? (
-        <p className="panel mt-6 px-4 py-10 text-center text-sm text-muted-foreground">No routers are saved yet.</p>
+        <div className="mt-6">
+          <EmptyState
+            icon={<Router />}
+            title="No routers are saved yet"
+            description="Onboard your first MikroTik to manage tunnels, PPPoE, and hotspot access from here."
+            action={
+              <PrimaryButton to={href("/mikrotiks/onboard")}>
+                <CirclePlus className="h-4 w-4" aria-hidden="true" />
+                Onboard MikroTik
+              </PrimaryButton>
+            }
+          />
+        </div>
       ) : null}
 
       {!page && !saved.error ? (
         <div className="mt-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-3" aria-hidden="true">
-          {Array.from({ length: 3 }).map((_, index) => (
-            <div key={index} className="card p-5">
-              <div className="flex items-start justify-between gap-3">
-                <div className="grid flex-1 gap-2">
-                  <div className="skeleton h-4 w-1/2" />
-                  <div className="skeleton h-3 w-1/3" />
-                </div>
-                <div className="skeleton h-10 w-10 rounded-xl" />
-              </div>
-              <div className="mt-5 flex gap-2">
-                <div className="skeleton h-9 w-24" />
-                <div className="skeleton h-9 w-24" />
-              </div>
-            </div>
+          {Array.from({ length: 6 }).map((_, index) => (
+            <CardSkeleton key={index} />
           ))}
         </div>
       ) : null}
 
       {page && page.devices.length > 0 ? (
-        <div className="mt-4 grid gap-5 sm:mt-6 sm:gap-6">
+        <div className="mt-5 grid gap-5 sm:mt-6 sm:gap-6">
           {groups.length > 1 ? (
             <div className="flex flex-wrap gap-2" aria-label="Location categories">
               <button
@@ -410,7 +566,7 @@ export function MikrotiksPage() {
                     : "border-border bg-surface text-muted-foreground hover:border-primary/50 hover:text-foreground",
                 )}
               >
-                All
+                All locations
                 <span
                   className={cn(
                     "inline-flex min-h-4 min-w-4 items-center justify-center rounded-full px-1 text-[0.6rem] font-bold leading-none",
@@ -450,55 +606,69 @@ export function MikrotiksPage() {
             </div>
           ) : null}
 
+          {page.devices.length > 0 && visibleGroups.length === 0 ? (
+            <EmptyState
+              icon={<WifiOff />}
+              title="No routers match this filter"
+              description="Try a different status or location to see more routers."
+              action={
+                <SecondaryButton
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter("all");
+                    setLocationFilter("all");
+                  }}
+                >
+                  Clear filters
+                </SecondaryButton>
+              }
+            />
+          ) : null}
+
           {visibleGroups.map((group) => (
             <section key={group.key} className="grid gap-3">
-              <div className="flex flex-wrap items-end justify-between gap-2">
-                <div className="min-w-0">
-                  <h2 className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                    <MapPin className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="truncate">{group.label}</span>
-                  </h2>
-                  <p className="mt-0.5 text-xs text-muted-foreground">
-                    {group.devices.length} router{group.devices.length === 1 ? "" : "s"}
-                    {group.key !== "unlocated" ? " in this area" : ""}
-                  </p>
-                </div>
+              <div className="section-heading">
+                <h2 className="inline-flex items-center gap-2">
+                  <MapPin className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+                  {group.label}
+                </h2>
+                <span className="section-count">{group.devices.length}</span>
               </div>
               <ul className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
                 {group.devices.map((device) => {
+                  const index = cardIndex++;
                   const suspended = device.status === "suspended";
                   const busy = busyId === device.id;
                   const connection = connectionState(device.tunnelStatus);
-                  const StatusIcon = connection.Icon;
                   const healthPercent = typeof device.healthPercent === "number" ? device.healthPercent : 100;
+                  const roles = roleChips(device.role);
                   return (
                     <li key={device.id} className="min-w-0">
-                      <article className="card flex h-full flex-col p-4 transition-transform duration-fast ease-out hover:-translate-y-0.5 sm:p-5">
-                        <div className="flex flex-wrap items-start justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-border bg-surface-muted text-muted-foreground">
-                                <Router className="h-4 w-4" aria-hidden="true" />
+                      <article
+                        className="card hover-lift animate-rise relative flex h-full flex-col overflow-hidden"
+                        style={{ "--rise-delay": `${Math.min(index, 12) * 40}ms` } as CSSProperties}
+                      >
+                        <span
+                          className={cn("absolute inset-y-0 left-0 w-1", deviceEdge(device))}
+                          aria-hidden="true"
+                        />
+                        <div className="flex flex-1 flex-col p-4 pl-5 sm:p-5 sm:pl-6">
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex min-w-0 items-start gap-3">
+                              <span
+                                className={cn("icon-tile h-11 w-11 rounded-2xl", deviceTile(device))}
+                                aria-hidden="true"
+                              >
+                                <Router className="h-5 w-5" />
                               </span>
                               <div className="min-w-0">
-                                <h3 className="truncate text-base font-semibold">{device.name}</h3>
-                                {device.site ? <p className="mt-0.5 truncate text-sm text-muted-foreground">{device.site}</p> : null}
+                                <h3 className="truncate text-base font-semibold tracking-tight">{device.name}</h3>
+                                <p className="mt-0.5 flex min-w-0 items-center gap-1.5 text-sm text-muted-foreground">
+                                  <MapPin className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                                  <span className="truncate">{device.site || "No site set"}</span>
+                                </p>
                               </div>
                             </div>
-                            <div className="mt-3 flex flex-wrap items-center gap-2">
-                              {suspended ? <StatusBadge tone="suspended">Suspended</StatusBadge> : null}
-                              {device.pendingAction ? (
-                                <StatusBadge tone="pending">
-                                  {device.pendingAction.action === "delete" ? "Delete emailed" : "Suspend emailed"}
-                                </StatusBadge>
-                              ) : null}
-                              {device.routerosVersion ? (
-                                <span className="text-xs text-muted-foreground">RouterOS {device.routerosVersion}</span>
-                              ) : null}
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-start gap-2">
                             <HealthMeter
                               percent={healthPercent}
                               tunnelStatus={device.tunnelStatus}
@@ -506,72 +676,83 @@ export function MikrotiksPage() {
                               tick={healthTick}
                               checkedAt={page.generatedAt}
                             />
-                            <div
-                              className={cn(
-                                "relative flex flex-col items-center gap-1 rounded-xl px-2.5 py-2 text-center",
-                                connection.iconClass,
-                              )}
-                              title={
-                                page.generatedAt
-                                  ? `${connection.label} · Live check ${page.generatedAt}`
-                                  : connection.label
-                              }
-                            >
-                              {device.tunnelStatus === "up" ? (
-                                <span className="live-dot absolute right-1.5 top-1.5 scale-75" aria-hidden="true" />
-                              ) : null}
-                              <StatusIcon
-                                className={cn("h-5 w-5", healthChecking && device.tunnelStatus === "unknown" && "animate-pulse")}
-                                aria-hidden="true"
-                              />
-                              <span className="text-[0.65rem] font-semibold uppercase tracking-wide">{connection.label}</span>
-                              <span className="sr-only">
-                                {device.name} is {connection.label.toLowerCase()}
-                              </span>
-                            </div>
                           </div>
-                        </div>
 
-                        {device.pendingAction ? (
-                          <p className="mt-4 rounded-xl border border-info-border/60 bg-info-soft/70 px-3 py-2 text-xs text-info">
-                            Confirm {device.pendingAction.action} in the email sent to {device.pendingAction.email}
-                            {device.pendingAction.expiresAt ? ` · expires ${device.pendingAction.expiresAt}` : ""}.
-                          </p>
-                        ) : null}
+                          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+                            <StatusBadge tone={connection.tone}>{connection.label}</StatusBadge>
+                            {device.status !== "active" ? (
+                              <StatusBadge tone={suspended ? "suspended" : "pending"}>
+                                {suspended ? "Suspended" : deviceStatusLabel(device.status)}
+                              </StatusBadge>
+                            ) : null}
+                            {device.pendingAction ? (
+                              <StatusBadge tone="pending">
+                                {device.pendingAction.action === "delete" ? "Delete emailed" : "Suspend emailed"}
+                              </StatusBadge>
+                            ) : null}
+                            {roles.map((role) => (
+                              <span
+                                key={role}
+                                className="inline-flex items-center rounded-full border border-border bg-surface-muted px-2 py-0.5 text-caption font-semibold capitalize text-muted-foreground"
+                              >
+                                {role}
+                              </span>
+                            ))}
+                            {device.routerosVersion ? (
+                              <span className="text-caption font-medium tabular text-muted-foreground">
+                                RouterOS {device.routerosVersion}
+                              </span>
+                            ) : null}
+                          </div>
 
-                        <div className="mt-auto flex flex-wrap gap-2 pt-5">
-                          <PrimaryButton to={href(`/mikrotiks/${device.id}`)} className="max-sm:flex-1">
-                            View live
-                          </PrimaryButton>
                           {device.pendingAction ? (
-                            <SecondaryButton
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void cancelPending(device)}
-                              className="max-sm:flex-1"
-                            >
-                              {busy ? "Cancelling…" : "Cancel email"}
-                            </SecondaryButton>
-                          ) : (
-                            <>
+                            <p className="mt-4 rounded-xl border border-info-border/60 bg-info-soft/70 px-3 py-2 text-xs text-info">
+                              Confirm {device.pendingAction.action} in the email sent to {device.pendingAction.email}
+                              {device.pendingAction.expiresAt ? ` · expires ${device.pendingAction.expiresAt}` : ""}.
+                            </p>
+                          ) : null}
+
+                          <div className="mt-auto flex flex-wrap gap-2 pt-5">
+                            <PrimaryButton to={href(`/mikrotiks/${device.id}`)} className="max-sm:flex-1">
+                              <Activity className="h-4 w-4" aria-hidden="true" />
+                              View live
+                            </PrimaryButton>
+                            {device.pendingAction ? (
                               <SecondaryButton
                                 type="button"
                                 disabled={busy}
-                                onClick={() => void setSuspended(device, !suspended)}
+                                onClick={() => void cancelPending(device)}
                                 className="max-sm:flex-1"
                               >
-                                {suspended ? "Unsuspend" : busy ? "Emailing…" : "Suspend"}
+                                {busy ? "Cancelling…" : "Cancel email"}
                               </SecondaryButton>
-                              <SecondaryButton
-                                type="button"
-                                disabled={busy || busyId !== null}
-                                onClick={() => void requestDelete(device)}
-                                className="max-sm:flex-1"
-                              >
-                                {busy ? "Emailing…" : "Delete"}
-                              </SecondaryButton>
-                            </>
-                          )}
+                            ) : (
+                              <>
+                                <SecondaryButton
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void setSuspended(device, !suspended)}
+                                  className="max-sm:flex-1"
+                                >
+                                  {suspended ? (
+                                    <CirclePlay className="h-4 w-4" aria-hidden="true" />
+                                  ) : (
+                                    <CirclePause className="h-4 w-4" aria-hidden="true" />
+                                  )}
+                                  {suspended ? "Unsuspend" : busy ? "Emailing…" : "Suspend"}
+                                </SecondaryButton>
+                                <DestructiveButton
+                                  type="button"
+                                  disabled={busy || busyId !== null}
+                                  onClick={() => void requestDelete(device)}
+                                  className="max-sm:flex-1"
+                                >
+                                  <Trash2 className="h-4 w-4" aria-hidden="true" />
+                                  {busy ? "Emailing…" : "Delete"}
+                                </DestructiveButton>
+                              </>
+                            )}
+                          </div>
                         </div>
                       </article>
                     </li>
@@ -584,27 +765,28 @@ export function MikrotiksPage() {
       ) : null}
 
       {page && page.total > page.limit ? (
-        <div className="mt-4 flex gap-3">
-          <PrimaryButton
-            type="button"
-            disabled={offset === 0}
-            onClick={() => {
-              setLocationFilter("all");
-              setOffset(Math.max(0, offset - page.limit));
-            }}
-          >
-            Previous
-          </PrimaryButton>
-          <PrimaryButton
-            type="button"
-            disabled={offset + page.limit >= page.total}
-            onClick={() => {
-              setLocationFilter("all");
-              setOffset(offset + page.limit);
-            }}
-          >
-            Next
-          </PrimaryButton>
+        <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-caption text-muted-foreground">
+            Showing {offset + 1}–{Math.min(offset + page.limit, page.total)} of {page.total} routers
+          </p>
+          <div className="flex gap-2">
+            <SecondaryButton
+              type="button"
+              disabled={offset === 0}
+              onClick={() => changePage(Math.max(0, offset - page.limit))}
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+              Previous
+            </SecondaryButton>
+            <SecondaryButton
+              type="button"
+              disabled={offset + page.limit >= page.total}
+              onClick={() => changePage(offset + page.limit)}
+            >
+              Next
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </SecondaryButton>
+          </div>
         </div>
       ) : null}
     </div>

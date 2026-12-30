@@ -1750,8 +1750,10 @@ ISP_HOTSPOT_NOTIFICATION_DEFAULT_MESSAGES = {
     "sessionEnding": "Hi {name}, your hotspot session ends at {expiry}. Buy more time to stay online.",
     "sessionExpired": "Hi {name}, your hotspot session has expired. Purchase a new voucher to reconnect.",
     "paymentReceived": (
-        "Payment received for {package} (KSh {amount}). Voucher: {voucher}. "
-        "Enter a voucher under Have a voucher? to connect."
+        "Payment received for {package} (KSh {amount}).\n\n"
+        "Vouchers: {vouchers}\n{receipt}\n\n"
+        "{partners}\n\n"
+        "{thanks}"
     ),
     "voucherActivated": "Hi {name}, voucher {voucher} for {package} is active until {expiry}. Enjoy your session.",
     "maintenance": (
@@ -8153,23 +8155,32 @@ document.getElementById('pay').onclick=async function(){{
         client_id = self.require_client(cursor, token)
         cursor.execute(
             """
-            SELECT
-              COUNT(*) AS total,
-              SUM(status = 'active') AS active_count,
-              SUM(status = 'waiting') AS waiting_count,
-              SUM(status = 'identity') AS identity_count,
-              SUM(tunnel_status = 'up') AS tunnel_up,
-              SUM(tunnel_status = 'down') AS tunnel_down,
-              SUM(tunnel_status = 'unknown') AS tunnel_unknown
+            SELECT id, status, tunnel_ip, tunnel_status
             FROM isp_mikrotik_devices
             WHERE client_id = %s
             """,
             (client_id,),
         )
-        row = cursor.fetchone()
-        total = int(row["total"] or 0)
-        online = int(row["tunnel_up"] or 0)
-        offline = int(row["tunnel_down"] or 0) + int(row["tunnel_unknown"] or 0)
+        devices = list(cursor.fetchall())
+        # Same read-only TCP probe as the router list — the cards must show
+        # the live tunnel state, not whatever the last sweep left behind.
+        probe_mikrotik_tunnels(cursor, client_id, devices)
+        total = len(devices)
+        status_counts = {"active": 0, "waiting": 0, "identity": 0}
+        online = 0
+        tunnel_down = 0
+        for device in devices:
+            status = device.get("status") or ""
+            if status in status_counts:
+                status_counts[status] += 1
+            tunnel = device.get("tunnel_status") or "unknown"
+            if tunnel == "up":
+                online += 1
+            elif tunnel == "down":
+                tunnel_down += 1
+        tunnel_unknown = total - online - tunnel_down
+        # Healthy means verified good: tunnel confirmed up and no open issue.
+        # A router still awaiting a probe result is unknown, never healthy.
         cursor.execute(
             """
             SELECT COUNT(*) AS unhealthy
@@ -8178,7 +8189,7 @@ document.getElementById('pay').onclick=async function(){{
                 WHERE client_id = %s AND ended_at IS NULL
                 UNION
                 SELECT id FROM isp_mikrotik_devices
-                WHERE client_id = %s AND tunnel_status = 'down'
+                WHERE client_id = %s AND tunnel_status <> 'up'
             ) flagged
             """,
             (client_id, client_id),
@@ -8370,14 +8381,15 @@ document.getElementById('pay').onclick=async function(){{
             "source": "database",
             "routers": {
                 "total": total,
-                "active": int(row["active_count"] or 0),
-                "waiting": int(row["waiting_count"] or 0),
-                "identity": int(row["identity_count"] or 0),
+                "active": status_counts["active"],
+                "waiting": status_counts["waiting"],
+                "identity": status_counts["identity"],
                 "tunnelUp": online,
-                "tunnelDown": int(row["tunnel_down"] or 0),
-                "tunnelUnknown": int(row["tunnel_unknown"] or 0),
+                "tunnelDown": tunnel_down,
+                "tunnelUnknown": tunnel_unknown,
                 "online": online,
-                "offline": offline,
+                "offline": tunnel_down,
+                "unknown": tunnel_unknown,
                 "healthy": max(0, total - unhealthy),
                 "unhealthy": unhealthy,
             },
@@ -10002,7 +10014,11 @@ document.getElementById('pay').onclick=async function(){{
                 "/thank-you",
                 "Connected / thank-you page",
                 "Shown once the guest is online after a payment or voucher — it confirms the connection and lists the voucher code for each paid device slot.",
-                portal_server.thankyou_hotspot_page(receipt, portal_server.advert_rows(cursor, client_id)),
+                portal_server.thankyou_hotspot_page(
+                    receipt,
+                    portal_server.advert_rows(cursor, client_id),
+                    company=portal_server.client_company(cursor, client_id),
+                ),
             ),
             (
                 "error",
@@ -10097,7 +10113,11 @@ document.getElementById('pay').onclick=async function(){{
                 "/thank-you",
                 "Thank-you page",
                 "Shown after a payment lands — it lists the single-use voucher receipt.",
-                portal_server.thankyou_page(voucher, portal_server.advert_rows(cursor, client_id)),
+                portal_server.thankyou_page(
+                    voucher,
+                    portal_server.advert_rows(cursor, client_id),
+                    company=portal_server.client_company(cursor, client_id),
+                ),
             ),
             (
                 "error",
@@ -10136,7 +10156,11 @@ document.getElementById('pay').onclick=async function(){{
                 ],
             }
             return PreviewPage(
-                portal_server.thankyou_hotspot_page(receipt, portal_server.advert_rows(cursor, client_id)).decode("utf-8")
+                portal_server.thankyou_hotspot_page(
+                    receipt,
+                    portal_server.advert_rows(cursor, client_id),
+                    company=portal_server.client_company(cursor, client_id),
+                ).decode("utf-8")
             )
         voucher = (pppoe_store.voucher_detail(cursor, code, client_id) if code else None) or {
             "first_name": "Amina",
@@ -10148,7 +10172,11 @@ document.getElementById('pay').onclick=async function(){{
             "pppoe_username": "amina.wanjiku",
         }
         return PreviewPage(
-            portal_server.thankyou_page(voucher, portal_server.advert_rows(cursor, client_id)).decode("utf-8")
+            portal_server.thankyou_page(
+                voucher,
+                portal_server.advert_rows(cursor, client_id),
+                company=portal_server.client_company(cursor, client_id),
+            ).decode("utf-8")
         )
 
     def preview_support_phone(self, cursor, client_id):

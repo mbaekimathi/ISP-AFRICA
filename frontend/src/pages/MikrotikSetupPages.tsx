@@ -1398,7 +1398,7 @@ export function MikrotikRecoveryPage() {
   const { device, error } = useRouterRecord(deviceId);
   const [password, setPassword] = useState("");
   const backup = device ? backupName(device.name) : "";
-  const built = buildRecoveryScripts({ backup, password });
+  const built = buildRecoveryScripts({ backup, password, tunnelIp: device?.tunnelIp });
   return (
     <SetupFrame
       title="WinBox recovery"
@@ -1407,7 +1407,7 @@ export function MikrotikRecoveryPage() {
       {error ? <p className="mb-4 notice" role="alert">{error}</p> : null}
       <section className="rounded-xl border border-border bg-surface p-5">
         <h2 className="font-semibold">Restore the onboarding backup</h2>
-        <p className="mt-2 text-sm text-muted-foreground">This loads {backup || "the saved backup"} and restarts the router.</p>
+        <p className="mt-2 text-sm text-muted-foreground">This loads {backup || "the saved backup"} and restarts the router. If the backup was saved with a password, the script asks you to type it in the terminal.</p>
         <ScriptBox script={built.restore.script} reason={built.restore.applicable ? "" : built.restore.reason} />
       </section>
       <section className="mt-4 rounded-xl border border-border bg-surface p-5">

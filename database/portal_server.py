@@ -162,12 +162,16 @@ button:disabled{background:#c7d2e0;box-shadow:none;cursor:default;transform:none
 .voucher code{display:inline-block;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:21px;font-weight:800;letter-spacing:.12em;color:#1d4ed8;background:#eef2f7;padding:4px 12px;border-radius:8px}
 .vcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:700;letter-spacing:.08em;color:#1d4ed8}
 .foot{margin-top:16px;text-align:center;font-size:11px;font-weight:600;letter-spacing:.08em;color:rgba(255,255,255,.5)}
-.advs{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
-.adv{width:62px;height:62px;border-radius:14px;border:1px solid #e2e8f0;background:#f8fafc;overflow:hidden;display:flex;align-items:center;justify-content:center;text-decoration:none;color:#1d4ed8;transition:border-color .15s,box-shadow .15s}
+.advs{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+.adv{width:78px;min-height:86px;padding:9px 6px 8px;border-radius:14px;border:1px solid #e2e8f0;background:#f8fafc;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-decoration:none;color:#1d4ed8;transition:border-color .15s,box-shadow .15s}
 .adv:hover{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
-.adv img{display:block;width:100%;height:100%;object-fit:cover}
+.adv img{display:block;width:52px;height:52px;border-radius:10px;object-fit:cover}
+.adv i{display:block;width:100%;font-style:normal;font-size:9.5px;font-weight:700;line-height:1.25;text-align:center;word-break:break-word;color:#334155}
 .adv span{display:block;padding:6px;font-size:9.5px;font-weight:700;line-height:1.25;text-align:center;word-break:break-word}
 .advcta{text-align:center;font-size:11.5px;color:#94a3b8;margin-top:9px;transition:color .3s}
+.thanks{margin-top:22px;padding:16px 14px;border-radius:14px;background:linear-gradient(135deg,#eff6ff,#f0fdf4);border:1px solid #dbeafe;text-align:center}
+.thanks b{display:block;font-size:14.5px;color:#0b1220}
+.thanks small{display:block;margin-top:5px;font-size:12px;line-height:1.55;color:#475569}
 @keyframes advping{0%,100%{transform:translateY(0);box-shadow:0 0 0 0 rgba(37,99,235,.32)}50%{transform:translateY(-4px);box-shadow:0 0 0 7px rgba(37,99,235,.13)}}
 #partners.call .adv{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12);animation:advping 1.1s ease-in-out 5}
 #partners.call .adv:nth-child(2){animation-delay:.15s}
@@ -909,14 +913,16 @@ def advert_rows(cursor, client_id):
 
 
 def adverts_html(adverts):
-    """Clickable partner icons along the foot of the thank-you pages — each
-    one opens the partner's website."""
+    """Clickable partner icons with name captions — each one opens the
+    partner's website. While a router grant is still pending the click
+    finishes the connect first so the link actually resolves."""
     if not adverts:
         return ""
     cards = "".join(
-        f'<a class=adv href="{esc(advert["website"])}" target="_blank" rel="noopener" title="{esc(advert["partner_name"])}">'
+        f'<a class=adv href="{esc(advert["website"])}" target="_blank" rel="noopener" title="{esc(advert["partner_name"])}"'
+        ' onclick="return advgo(event,this.href)">'
         + (
-            f'<img src="{esc(advert["image_data_url"])}" alt="{esc(advert["partner_name"])}">'
+            f'<img src="{esc(advert["image_data_url"])}" alt="{esc(advert["partner_name"])}"><i>{esc(advert["partner_name"])}</i>'
             if advert.get("image_data_url")
             else f'<span>{esc(advert["partner_name"])}</span>'
         )
@@ -933,8 +939,43 @@ def adverts_html(adverts):
         'function advnudge(){var p=document.getElementById("partners");if(!p)return;'
         'try{p.scrollIntoView({behavior:"smooth",block:"center"});}catch(e){p.scrollIntoView();}'
         'setTimeout(function(){p.classList.add("call");},700);}'
+        'function advgo(e,u){'
+        'if(window.ispOnline||!window.link){return true;}'
+        'e.preventDefault();'
+        'link(function(){window.open(u,"_blank","noopener");});'
+        'return false;}'
         '</script>'
     )
+
+
+def thanks_html(company):
+    """Closing appreciation block on the thank-you pages — sits under the
+    partner links so the page ends on the ISP's brand."""
+    name = str(company or "").strip()
+    return (
+        '<div class=thanks>'
+        f'<b>Thank you for choosing {esc(name) if name else "us"}.</b>'
+        '<small>Keep this page open — your vouchers and partner links stay here whenever you need them.</small>'
+        '</div>'
+    )
+
+
+def client_company(cursor, client_id):
+    """Trading name for the appreciation lines — the saved company name,
+    else the account owner's name."""
+    cursor.execute(
+        "SELECT company_name FROM isp_company_settings WHERE client_id = %s",
+        (client_id,),
+    )
+    name = str((cursor.fetchone() or {}).get("company_name") or "").strip()
+    if not name:
+        cursor.execute(
+            "SELECT first_name, last_name FROM isp_clients WHERE id = %s",
+            (client_id,),
+        )
+        owner = cursor.fetchone() or {}
+        name = f"{owner.get('first_name') or ''} {owner.get('last_name') or ''}".strip()
+    return name
 
 
 def partners_nudge():
@@ -945,15 +986,15 @@ def partners_nudge():
     return '<script>setTimeout(function(){if(window.advnudge)advnudge();},1500);</script>'
 
 
-def thankyou_page(voucher, adverts=None):
+def thankyou_page(voucher, adverts=None, company=""):
     if not voucher:
         return page(
             "Thank you",
             f"""<div class=okpage>{DONE_ICON}
 <span class="badge ok">Paid</span>
 <h1>Thank you for your payment</h1>
-<p class=sub>Your payment was received and your internet is reconnecting now.</p>
-<p class=hint>You can close this window and start browsing.</p></div>{adverts_html(adverts)}{partners_nudge()}""",
+<p class=sub>Your payment was received and your internet is reconnecting now.</p></div>
+{adverts_html(adverts)}{thanks_html(company)}{partners_nudge()}""",
         )
     name = esc(f"{voucher['first_name']} {voucher['last_name']}".strip()) or "Customer"
     used = voucher["status"] == "used"
@@ -993,8 +1034,8 @@ def thankyou_page(voucher, adverts=None):
 {days_row}{until_row}<div class=row><span>Account</span><span>{esc(voucher['pppoe_username'])}</span></div>
 <p class=note>{state} Keep it as your receipt.</p>
 {adverts_html(adverts)}
-{partners_nudge()}
-<p class=hint style="text-align:center">You can close this window and start browsing.</p>""",
+{thanks_html(company)}
+{partners_nudge()}""",
     )
 
 
@@ -1010,19 +1051,20 @@ def connect_script(connect):
     body = json.dumps(connect).replace("</", "<\\/")
     endpoint = "/hotspot/redeem" if connect.get("code") else "/hotspot/connect"
     delay = max(1, HOTSPOT_CONNECT_DELAY) * 1000
-    return f"""<p class="hint" id="cstate" style="text-align:center"><span class=spin></span> Switching your internet on — keep this window open.</p>
+    return f"""<p class="hint" id="cstate" style="text-align:center"><span class=spin></span> Switching your internet on — keep this page open.</p>
 <script>
 const LINK={body};
 const cs=document.getElementById('cstate');
 function online(){{
- cs.textContent='You are online — keep this window open or start browsing.';
+ window.ispOnline=true;
+ cs.textContent='You are online — this page stays open for your vouchers and our partners below.';
  if(window.advnudge)advnudge();
 }}
-async function link(){{
+async function link(cb){{
  try{{
   const r=await fetch('{endpoint}',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify(LINK)}});
   const b=await r.json();
-  if(b.state==='connected'){{online();return;}}
+  if(b.state==='connected'){{online();if(cb)cb();return;}}
   cs.innerHTML=(b.error||'Could not connect yet.')+' <a href="#" onclick="link();return false">Try again</a>';
  }}catch(e){{cs.innerHTML='Could not reach the router — <a href="#" onclick="link();return false">Try again</a>';}}
 }}
@@ -1030,7 +1072,7 @@ setTimeout(link,{delay});
 </script>"""
 
 
-def thankyou_hotspot_page(receipt, adverts=None, connect=None):
+def thankyou_hotspot_page(receipt, adverts=None, connect=None, company=""):
     # A pending grant fires the partner nudge from its connect callback; an
     # already-online receipt view pulses the partners a beat after load.
     link = connect_script(connect) if connect else partners_nudge()
@@ -1040,8 +1082,8 @@ def thankyou_hotspot_page(receipt, adverts=None, connect=None):
             f"""<div class=okpage>{DONE_ICON}
 <span class="badge ok">Paid</span>
 <h1>Thank you for your payment</h1>
-<p class=sub>Your payment was received and this device is connected.</p>
-<p class=hint>You can close this window and start browsing.</p></div>{adverts_html(adverts)}{link}""",
+<p class=sub>Your payment was received and this device is connected.</p></div>
+{adverts_html(adverts)}{thanks_html(company)}{link}""",
         )
     vouchers = receipt["vouchers"]
     listing = "".join(
@@ -1058,12 +1100,13 @@ def thankyou_hotspot_page(receipt, adverts=None, connect=None):
         "Thank you",
         f"""<div class=okpage>{DONE_ICON}
 <span class="badge ok">Payment successful</span>
-<h1>Thank you — you're online</h1>
+<h1>You're online — vouchers ready</h1>
 <p class=sub>Your {esc(receipt['package_name'])} is active on this device.</p></div>
 <p class=sect>Voucher{'' if len(vouchers) == 1 else 's'} for this purchase</p>
 {listing}
 <p class=hint style=text-align:center>{share}A code is spent once its device starts surfing and cannot be used again.</p>
 {adverts_html(adverts)}
+{thanks_html(company)}
 {link}""",
     )
 
@@ -1739,8 +1782,9 @@ def hotspot_pending_from_row(row):
     }
 
 
-def hotspot_payment_sms_text(pending, vouchers, template=None):
-    """Payment-received SMS body — always includes every issued voucher code."""
+def hotspot_payment_sms_text(pending, vouchers, template=None, adverts=None, company="", link=""):
+    """Payment-received SMS body — vouchers first, then the partner links,
+    then the thank-you. Every issued voucher code is always included."""
     codes = [str(voucher.get("code") or "").strip() for voucher in (vouchers or []) if str(voucher.get("code") or "").strip()]
     package = str(pending.get("package_name") or "").strip() or "hotspot package"
     try:
@@ -1759,6 +1803,16 @@ def hotspot_payment_sms_text(pending, vouchers, template=None):
         voucher = ""
         vouchers_text = ""
         voucher_line = "Your hotspot access is ready."
+    partner_lines = []
+    for advert in adverts or []:
+        site = str(advert.get("website") or "").strip()
+        if not site:
+            continue
+        label = str(advert.get("partner_name") or "").strip()
+        partner_lines.append(f"{label}: {site}" if label else site)
+    partner_lines = partner_lines[:4]
+    company = str(company or "").strip()
+    url = str(link or "").strip()
     values = {
         "package": package,
         "amount": amount,
@@ -1766,23 +1820,37 @@ def hotspot_payment_sms_text(pending, vouchers, template=None):
         "vouchers": vouchers_text or voucher or "ready",
         "name": str(pending.get("customer_name") or pending.get("name") or "").strip() or "customer",
         "phone": str(pending.get("phone") or "").strip(),
+        "company": company,
+        "link": url,
+        "receipt": f"Receipt: {url}" if url else "",
+        "partners": ("Our partners:\n" + "\n".join(partner_lines)) if partner_lines else "",
+        "thanks": f"Thank you for choosing {company}." if company else "Thank you for choosing us.",
     }
     if template:
         try:
             import api as api_mod
 
-            filled = api_mod.fill_notification_message(template, values).strip()
+            filled = api_mod.fill_notification_message(template, values)
+            # Sections that resolved empty leave runs of blank lines — collapse them.
+            filled = re.sub(r"(\n[ \t]*){3,}", "\n\n", filled).strip()
             if filled:
                 # Keep voucher codes in the SMS even if the custom template omitted them.
                 if codes and not any(code in filled for code in codes):
-                    return f"{filled} {voucher_line}."
+                    return f"{filled}\n\n{voucher_line}."
                 return filled
         except Exception:
             pass
-    return (
-        f"Payment received for {package} (KSh {amount}). {voucher_line}. "
-        "Enter a voucher under Have a voucher? to connect."
-    )
+    lines = [
+        f"Payment received for {package} (KSh {amount}).",
+        "",
+        f"{voucher_line}.",
+    ]
+    if url:
+        lines.append(f"Receipt: {url}")
+    if partner_lines:
+        lines += ["", "Our partners:", *partner_lines]
+    lines += ["", values["thanks"]]
+    return "\n".join(lines)
 
 
 def notify_hotspot_payment_received(cursor, pending, vouchers):
@@ -1834,7 +1902,19 @@ def notify_hotspot_payment_received(cursor, pending, vouchers):
         client_id=client_id,
         audience="hotspot",
     )
-    message = hotspot_payment_sms_text(pending, vouchers, template=template)
+    try:
+        adverts = advert_rows(cursor, client_id)
+        company = client_company(cursor, client_id)
+    except Exception:
+        adverts, company = [], ""
+    message = hotspot_payment_sms_text(
+        pending,
+        vouchers,
+        template=template,
+        adverts=adverts,
+        company=company,
+        link=thankyou_url(purchase_id),
+    )
     result = api_mod.send_sms(sms, phone, message)
     api_mod.log_communication_dispatch(
         cursor, client_id, "sms", mode, phone, "Payment received", message, result
@@ -2815,6 +2895,7 @@ class PortalHandler(BaseHTTPRequestHandler):
                 voucher = pppoe_store.voucher_detail(cursor, code) if code else None
                 client_id = (receipt or {}).get("client_id") or (voucher or {}).get("client_id")
                 adverts = advert_rows(cursor, client_id) if client_id else []
+                company = client_company(cursor, client_id) if client_id else ""
         finally:
             db.close()
         if purchase:
@@ -2829,8 +2910,8 @@ class PortalHandler(BaseHTTPRequestHandler):
                     }
                 else:
                     connect = {"purchase": purchase}
-            return self._send(thankyou_hotspot_page(receipt, adverts, connect))
-        return self._send(thankyou_page(voucher, adverts))
+            return self._send(thankyou_hotspot_page(receipt, adverts, connect, company))
+        return self._send(thankyou_page(voucher, adverts, company))
 
     def pay_offers(self):
         """Fresh offer fingerprint for an open pay page — the page reloads
