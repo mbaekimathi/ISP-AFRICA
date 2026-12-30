@@ -1,5 +1,6 @@
+import { useEffect } from "react";
 import { Boxes, UserRound } from "lucide-react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { ClientLayout } from "@/components/layout/ClientLayout";
 import { EmployeeLayout } from "@/components/layout/EmployeeLayout";
 import { InstallAppBanner } from "@/components/layout/InstallAppBanner";
@@ -76,9 +77,29 @@ import { HowItWorksPage } from "@/pages/public/HowItWorksPage";
 import { SolutionsPage } from "@/pages/public/SolutionsPage";
 import { TopPage } from "@/pages/public/TopPage";
 import { DemoPage, PrivacyPage, TermsPage } from "@/pages/SitePages";
+import { getPwa } from "@/lib/pwa";
 import { AuthProvider } from "@/providers/AuthProvider";
 import { EmployeeAuthProvider } from "@/providers/EmployeeAuthProvider";
 import { TunnelAlertProvider } from "@/providers/TunnelAlertProvider";
+
+/* The OS bakes a launch URL into each installed copy at install time (and iOS
+   home-screen apps keep the page open at add-time), so a stale start_url can
+   still land here long after the manifest moved to /login — on first load an
+   installed session opens on the login page instead of the landing page. */
+function InstalledAppEntry() {
+  const navigate = useNavigate();
+  const { pathname } = useLocation();
+
+  useEffect(() => {
+    if (!getPwa().installed) return;
+    if (pathname === "/" || pathname === "/top") {
+      navigate("/login", { replace: true });
+    }
+    // Launch-path check only — later in-app visits to /top stay allowed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return null;
+}
 
 const portalRoles = ["isp-technician", "isp-customercare", "isp-manager", "isp-sales"] as const;
 
@@ -291,6 +312,7 @@ export function App() {
           </Route>
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
+        <InstalledAppEntry />
         <InstallAppBanner />
         </TunnelAlertProvider>
         </EmployeeAuthProvider>
