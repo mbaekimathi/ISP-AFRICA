@@ -717,16 +717,18 @@ class HotspotVoucherTests(unittest.TestCase):
             ],
         }
         body = portal_server.thankyou_hotspot_page(receipt).decode()
+        self.assertIn("Payment successful", body)
+        self.assertIn("You're online", body)
         self.assertIn("4821K", body)
         self.assertIn("7359M", body)
         self.assertIn("Used", body)
         self.assertIn("Ready", body)
-        self.assertIn("Weekend bundle", body)
-        self.assertIn("cannot be used again", body)
+        self.assertIn("Each code connects one more device", body)
 
     def test_thankyou_hotspot_page_handles_unknown_purchase(self):
         body = portal_server.thankyou_hotspot_page(None).decode()
-        self.assertIn("Thank you for your payment", body)
+        self.assertIn("Payment successful", body)
+        self.assertIn("You're online", body)
 
 
 class IdentifyCursor:

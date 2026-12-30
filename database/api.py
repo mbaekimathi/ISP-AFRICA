@@ -3782,6 +3782,50 @@ def next_tunnel_ip(cursor):
     raise ApiError(409, f"No free tunnel addresses are left in {network}.")
 
 
+def delete_mikrotik_records(cursor, client_id, device_id, router_name):
+    """Full teardown shared by the manual delete and the stale-onboarding
+    reaper — both must leave no device row, peer, or linked record behind."""
+    pppoe_store.disconnect_router_clients(
+        cursor, client_id, device_id, client_id, f"Router {router_name} was deleted."
+    )
+    cursor.execute("SELECT nasname FROM isp_radius_nas WHERE router_id = %s", (device_id,))
+    nas = cursor.fetchone()
+    if nas and nas.get("nasname"):
+        cursor.execute("DELETE FROM nas WHERE nasname = %s AND description = %s", (nas["nasname"], device_id))
+    cursor.execute("DELETE FROM isp_radius_nas WHERE router_id = %s", (device_id,))
+    radius_server.nas_cache_clear()
+    cursor.execute(
+        "DELETE FROM isp_mikrotik_health_events WHERE device_id = %s AND client_id = %s",
+        (device_id, client_id),
+    )
+    cursor.execute("DELETE FROM isp_wan_uplinks WHERE device_id = %s AND client_id = %s", (device_id, client_id))
+    cursor.execute("DELETE FROM isp_wan_audit WHERE device_id = %s AND client_id = %s", (device_id, client_id))
+    cursor.execute("DELETE FROM isp_wan_settings WHERE device_id = %s AND client_id = %s", (device_id, client_id))
+    cursor.execute("DELETE FROM isp_router_jobs WHERE device_id = %s AND client_id = %s", (device_id, client_id))
+    cursor.execute(
+        "DELETE FROM isp_mikrotik_action_confirms WHERE device_id = %s AND client_id = %s",
+        (device_id, client_id),
+    )
+    cursor.execute(
+        "SELECT id, availability_routers FROM isp_packages WHERE client_id = %s",
+        (client_id,),
+    )
+    for package in cursor.fetchall():
+        routers = load_offer_names(package.get("availability_routers"))
+        if device_id not in routers:
+            continue
+        remaining = [item for item in routers if item != device_id]
+        cursor.execute(
+            "UPDATE isp_packages SET availability_routers = %s WHERE id = %s AND client_id = %s",
+            (json.dumps(remaining) if remaining else None, package["id"], client_id),
+        )
+    cursor.execute(
+        "DELETE FROM isp_mikrotik_devices WHERE id = %s AND client_id = %s",
+        (device_id, client_id),
+    )
+    publish_tunnel_peers(cursor)
+
+
 # Sites whose location was not picked from a map result land on Nairobi.
 DEFAULT_SITE_LATITUDE = -1.2921
 DEFAULT_SITE_LONGITUDE = 36.8219
@@ -9359,46 +9403,7 @@ document.getElementById('pay').onclick=async function(){{
 
     def apply_mikrotik_delete(self, cursor, client_id, device_id, router_name=""):
         router = self.mikrotik_row(cursor, device_id, client_id)
-        name = router_name or router["name"]
-        pppoe_store.disconnect_router_clients(
-            cursor, client_id, device_id, client_id, f"Router {name} was deleted."
-        )
-        cursor.execute("SELECT nasname FROM isp_radius_nas WHERE router_id = %s", (device_id,))
-        nas = cursor.fetchone()
-        if nas and nas.get("nasname"):
-            cursor.execute("DELETE FROM nas WHERE nasname = %s AND description = %s", (nas["nasname"], device_id))
-        cursor.execute("DELETE FROM isp_radius_nas WHERE router_id = %s", (device_id,))
-        radius_server.nas_cache_clear()
-        cursor.execute(
-            "DELETE FROM isp_mikrotik_health_events WHERE device_id = %s AND client_id = %s",
-            (device_id, client_id),
-        )
-        cursor.execute("DELETE FROM isp_wan_uplinks WHERE device_id = %s AND client_id = %s", (device_id, client_id))
-        cursor.execute("DELETE FROM isp_wan_audit WHERE device_id = %s AND client_id = %s", (device_id, client_id))
-        cursor.execute("DELETE FROM isp_wan_settings WHERE device_id = %s AND client_id = %s", (device_id, client_id))
-        cursor.execute("DELETE FROM isp_router_jobs WHERE device_id = %s AND client_id = %s", (device_id, client_id))
-        cursor.execute(
-            "DELETE FROM isp_mikrotik_action_confirms WHERE device_id = %s AND client_id = %s",
-            (device_id, client_id),
-        )
-        cursor.execute(
-            "SELECT id, availability_routers FROM isp_packages WHERE client_id = %s",
-            (client_id,),
-        )
-        for package in cursor.fetchall():
-            routers = load_offer_names(package.get("availability_routers"))
-            if device_id not in routers:
-                continue
-            remaining = [item for item in routers if item != device_id]
-            cursor.execute(
-                "UPDATE isp_packages SET availability_routers = %s WHERE id = %s AND client_id = %s",
-                (json.dumps(remaining) if remaining else None, package["id"], client_id),
-            )
-        cursor.execute(
-            "DELETE FROM isp_mikrotik_devices WHERE id = %s AND client_id = %s",
-            (device_id, client_id),
-        )
-        publish_tunnel_peers(cursor)
+        delete_mikrotik_records(cursor, client_id, device_id, router_name or router["name"])
         return {"ok": True}
 
     def pending_billing_reset(self, cursor, client_id):
@@ -13934,6 +13939,7 @@ def push_dispatch_loop():
 
 
 def reconcile_all(connect):
+    reap_stale_onboardings(connect)
     with connect() as db:
         with db.cursor() as cursor:
             cursor.execute(
@@ -13947,6 +13953,36 @@ def reconcile_all(connect):
             devices = list(cursor.fetchall())
     for device in devices:
         reconcile_device(connect, device)
+
+
+# A device row must exist while the paste is attempted — it owns the WireGuard
+# peer and the sealed API password the observe poll logs in with. So a failed
+# onboarding is cleaned up instead of never being written: any identity/waiting
+# row still not active this long after its last step is torn down.
+_ONBOARDING_TTL = max(300, int(os.environ.get("ISP_ONBOARDING_TTL_SECONDS", "1800")))
+
+
+def reap_stale_onboardings(connect):
+    stale = []
+    try:
+        with connect() as db:
+            with db.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id, client_id, name FROM isp_mikrotik_devices
+                    WHERE status IN ('identity', 'waiting')
+                      AND COALESCE(authorized_at, created_at) < (NOW() - INTERVAL %s SECOND)
+                    """,
+                    (_ONBOARDING_TTL,),
+                )
+                stale = cursor.fetchall()
+                for row in stale:
+                    delete_mikrotik_records(cursor, row["client_id"], row["id"], row["name"])
+    except Exception as error:
+        print(f"event=onboarding-reap error={error}", flush=True)
+        return
+    for row in stale:
+        print(f"event=onboarding-reap router={row['name']} id={row['id']}", flush=True)
 
 
 def _mark_tunnel(connect, device, status):

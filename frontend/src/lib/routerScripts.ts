@@ -575,10 +575,10 @@ export function buildRecoveryScripts(input: { backup: string; password: string; 
     ? script(
         [
           "# Recreates the API user that can change PPPoE enforcement, and allows WinBox only from the management tunnel.",
-          "# Also revives a disabled api user, clears a stale allowed-address pin, and re-enables the api service.",
+          "# Also revives a disabled api user, clears a stale address pin, and re-enables the api service.",
           ':if ([:len [/user group find where name="isp-centric-api"]] = 0) do={ /user group add name=isp-centric-api policy=read,write,api,winbox,test,ftp,reboot } else={ /user group set [find where name="isp-centric-api"] policy=read,write,api,winbox,test,ftp,reboot };',
           `:if ([:len [/user find where name="isp-centric"]] = 0) do={ /user add name=isp-centric group=isp-centric-api password="${password}" } else={ /user set [find where name="isp-centric"] group=isp-centric-api password="${password}" disabled=no };`,
-          `:do { /user set [find where name="isp-centric"] allowed-address=${allowed} } on-error={};`,
+          `:do { /user set [find where name="isp-centric"] address=${allowed} } on-error={};`,
           `:do { /ip service set [find where name="api"] disabled=no port=8728 address=${allowed} } on-error={};`,
           `/ip service set winbox disabled=no port=8291 address=${allowed};`,
           ':local inAnchor ""; :do { :set inAnchor [:pick [/ip firewall filter find where chain=input action=drop] 0] } on-error={};',

@@ -5,7 +5,7 @@ import { PrimaryButton, SecondaryButton } from "@/components/ui/Buttons";
 import { PageHeader } from "@/components/ui/DetailGrid";
 import { FormField } from "@/components/ui/FormField";
 import { usePageMeta } from "@/hooks/usePageMeta";
-import { apiRequest } from "@/lib/api";
+import { apiRequest, ApiRequestError } from "@/lib/api";
 import { cn } from "@/lib/cn";
 import { DEFAULT_LOCATION, locationSearchSource, resolveLocation, searchLocations, type LocationSuggestion } from "@/lib/places";
 import { buildWinboxScript, backupName } from "@/lib/winboxScript";
@@ -108,7 +108,11 @@ export function OnboardMikrotikPage() {
         .then((body) => {
           if (!stopped) setDevice((current) => (current ? { ...body.device, privateKey: current.privateKey } : body.device));
         })
-        .catch(() => undefined);
+        .catch((cause) => {
+          if (!stopped && cause instanceof ApiRequestError && /not found/i.test(cause.message)) {
+            setError("This router was removed — the onboarding window expired before it connected. Start it again.");
+          }
+        });
     };
     refresh();
     const timer = window.setInterval(refresh, ready ? 15000 : 4000);

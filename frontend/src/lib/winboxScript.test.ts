@@ -23,6 +23,8 @@ assert.ok(ready.script.includes('address=10.88.0.8/24 interface=isp-centric'));
 assert.equal(ready.script.includes('address=10.88.0.8/32'), false);
 assert.ok(ready.script.includes("Step 1/8 cleanup"));
 assert.ok(ready.script.includes("address=10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,10.88.0.0/24"));
+assert.ok(ready.script.includes('/user set [find where name="isp-centric"] address='));
+assert.equal(ready.script.includes("] allowed-address="), false);
 assert.equal(ready.script.includes("0.0.0.0/0"), false);
 assert.ok(ready.script.includes("mtu=1380"));
 assert.ok(ready.script.includes('password="Abcdefghij1234567890" disabled=no'));

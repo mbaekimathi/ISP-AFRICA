@@ -189,7 +189,8 @@ assert.ok(recovery.restore.script.includes("/system backup load name=isp-Tower")
 assert.ok(recovery.access.script.includes("in-interface=isp-centric"));
 assert.equal(recovery.access.script.includes("0.0.0.0/0"), false);
 assert.ok(recovery.access.script.includes('password="Abcdefghij1234567890" disabled=no'));
-assert.ok(recovery.access.script.includes("allowed-address=10.0.0.0/8,100.64.0.0/10"));
+assert.ok(recovery.access.script.includes('] address=10.0.0.0/8,100.64.0.0/10'));
+assert.equal(recovery.access.script.includes("] allowed-address="), false);
 assert.ok(recovery.access.script.includes('ip service set [find where name="api"] disabled=no port=8728'));
 assert.ok(recovery.access.script.includes("comment=isp-centric-conntrack"));
 const recoveryTunneled = buildRecoveryScripts({ backup: "isp-Tower", password: "Abcdefghij1234567890", tunnelIp: "10.90.0.7" });

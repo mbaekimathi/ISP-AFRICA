@@ -111,10 +111,12 @@ export function buildWinboxScript(device: ScriptDevice, apiPassword: string) {
       ':local natAnchor ""; :do { :set natAnchor [:pick [/ip firewall nat find where chain=srcnat] 0] } on-error={};',
       ':put "[ISP CENTRIC] Step 2/8 management";',
       ':if ([:len [/user group find where name="isp-centric-api"]] = 0) do={ /user group add name=isp-centric-api policy=read,write,api,test,ftp,reboot } else={ /user group set [find where name="isp-centric-api"] policy=read,write,api,test,ftp,reboot };',
-      // disabled=no revives a manually-disabled api user; the allowed-address
-      // reset clears a stale pin that would refuse logins from the tunnel IP.
+      // disabled=no revives a manually-disabled api user; the address reset
+      // clears a stale pin that would refuse logins from the tunnel IP.
+      // /user takes address= on RouterOS 7 — allowed-address= is the ROS 6
+      // spelling and fails to parse, which aborts the whole {…} paste block.
       `:if ([:len [/user find where name="isp-centric"]] = 0) do={ /user add name=isp-centric group=isp-centric-api password="${password}" } else={ /user set [find where name="isp-centric"] group=isp-centric-api password="${password}" disabled=no };`,
-      `:do { /user set [find where name="isp-centric"] allowed-address=10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,${tunnelNetwork} } on-error={};`,
+      `:do { /user set [find where name="isp-centric"] address=10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,${tunnelNetwork} } on-error={};`,
       // The tunnel network is listed explicitly so a WG subnet outside RFC1918
       // still passes the service filter; 100.64.0.0/10 covers CGNAT LANs.
       `:do { /ip service set [find where name="api"] disabled=no port=8728 address=10.0.0.0/8,100.64.0.0/10,172.16.0.0/12,192.168.0.0/16,${tunnelNetwork} } on-error={:put "[ISP CENTRIC FAIL] Could not enable the API service"};`,
@@ -136,10 +138,10 @@ export function buildWinboxScript(device: ScriptDevice, apiPassword: string) {
             // A hostname endpoint needs working router DNS — resolve it now so a
             // missing /ip dns is a visible WARN, not a tunnel that silently
             // never comes up. An IPv6 answer is flagged too: the output allow
-            // rule is IPv4-only.
-            ':local resolved "";',
-            `:do { :set resolved [:tostr [:resolve "${endpoint}"]] } on-error={ :set resolved "" };`,
-            `:if ([:len $resolved] > 0) do={ :put ("[ISP CENTRIC OK] Server resolves to " . $resolved) ; :if ([:typeof [:find $resolved ":"]] = "num") do={ :put "[ISP CENTRIC WARN] The endpoint resolved to IPv6 — prefer an IPv4 endpoint if the tunnel stays down" } } else={ :put "[ISP CENTRIC WARN] ${endpoint} did not resolve — check /ip dns or use an IP endpoint" };`,
+            // rule is IPv4-only. Single self-contained line: a :local set in an
+            // earlier pasted line is not guaranteed to survive to the next, and
+            // one syntax error inside the {…} block aborts the whole paste.
+            `:do { :local resolved [:resolve "${endpoint}"] ; :put ("[ISP CENTRIC OK] Server resolves to " . $resolved) ; :if ([:typeof $resolved] = "ip6") do={ :put "[ISP CENTRIC WARN] ${endpoint} resolved to IPv6 — prefer an IPv4 endpoint if the tunnel stays down" } } on-error={ :put "[ISP CENTRIC WARN] ${endpoint} did not resolve — check /ip dns or use an IP endpoint" };`,
           ]),
       ...(routerKey
         ? [

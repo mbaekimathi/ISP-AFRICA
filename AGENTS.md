@@ -203,12 +203,25 @@ tags `isp-centric-api-lan`/`-api`/`-api-net`/`-icmp`/`-coa`/`-wg-udp`/`-conntrac
 `isp-centric-no-nat`, `isp-centric-hotspot-bypass`; cleanup removes by comment so
 re-pastes are idempotent and never touch the forward chain or subscriber config.
 Guards: backup save is best-effort (warns, never aborts), `/user set` carries
-`disabled=no` + an `allowed-address` reset, the api service accepts only private
-ranges + the tunnel net, WG `mtu=1380`, and the endpoint is `:resolve`d so a
-missing `/ip dns` is a WARN not a dead tunnel. `buildRecoveryScripts` (recovery
-page) re-asserts the same user/service/filter state and the
-`isp-centric-api-net` rule when `tunnelIp` is passed — keep it in sync with the
-paste script's access pieces.
+`disabled=no` + an `address` reset (RouterOS 7 `/user` takes `address=` —
+`allowed-address=` is the ROS 6 spelling and fails to parse), the api service
+accepts only private ranges + the tunnel net, WG `mtu=1380`, and the endpoint is
+`:resolve`d so a missing `/ip dns` is a WARN not a dead tunnel. One syntax error
+anywhere in the `{…}` paste aborts the WHOLE script before anything runs (no
+backup, cleanup, or user) — the tail lines then execute bare at the prompt with
+`$inAnchor`/`$outAnchor`/`$natAnchor` undefined, so firewall accepts land at the
+chain tail behind any drop. `buildRecoveryScripts` (recovery page) re-asserts
+the same user/service/filter state and the `isp-centric-api-net` rule when
+`tunnelIp` is passed — keep it in sync with the paste script's access pieces.
+
+A failed onboarding must not leave a router row behind: `reap_stale_onboardings`
+(runs inside `reconcile_all`, every `ISP_RECONCILE_SECONDS`) deletes
+`identity`/`waiting` devices whose `COALESCE(authorized_at, created_at)` is
+older than `ISP_ONBOARDING_TTL_SECONDS` (default 1800, floor 300) — the row has
+to exist during the attempt (WG peer + sealed `api_secret`), so teardown is the
+"not saved" path. It shares `delete_mikrotik_records` with the manual delete,
+which also republishes WireGuard peers. The onboarding page shows an error when
+its 4s `GET /api/mikrotiks/:id` poll starts 404ing after a reap.
 
 ## Performance
 
