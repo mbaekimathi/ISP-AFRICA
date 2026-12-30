@@ -57,11 +57,10 @@ PROBE_GRACE = int(os.environ.get("ISP_PROBE_GRACE") or 180)
 # the device online itself — the fallback for a popup that closed before the
 # buyer could tap Done.
 HOTSPOT_CONNECT_GRACE = int(os.environ.get("ISP_HOTSPOT_CONNECT_GRACE") or 90)
-# Seconds the thank-you page shows the receipt before it fires the router
-# grant. The page loads while the device is still captive — the OS cannot
-# close the captive window yet — then asks to connect; once online the
-# window may close whenever it wants, with the voucher codes already seen.
-HOTSPOT_CONNECT_DELAY = int(os.environ.get("ISP_HOTSPOT_CONNECT_DELAY") or 8)
+# Seconds the receipt page waits before it fires the router grant. The wait
+# only covers the render — the grant then runs in the background and the OS
+# may close the captive window whenever it wants once the device is online.
+HOTSPOT_CONNECT_DELAY = int(os.environ.get("ISP_HOTSPOT_CONNECT_DELAY") or 2)
 PROBE_RESTART = int(os.environ.get("ISP_PROBE_RESTART") or 900)
 PROBE_SEEN = {}
 PROBE_LOCK = threading.Lock()
@@ -1039,9 +1038,9 @@ def thankyou_page(voucher, adverts=None, company=""):
 def connect_script(connect):
     """Delayed router grant fired from the thank-you page itself.
 
-    The page renders while the device is still captive, so the receipt and
-    voucher codes are guaranteed on screen before the grant flips the phone
-    to 'connected' — the moment the OS closes the captive window on its own.
+    The receipt page renders while the device is still captive, so the voucher
+    codes are on screen before the grant flips the phone to 'connected' — the
+    moment the OS may close the captive window on its own.
     """
     if not connect:
         return ""
@@ -1582,6 +1581,32 @@ function legacy(t){{
  document.body.removeChild(ta);
 }}
 let connecting=false;
+let connStarted=false;
+async function bgconnect(){{
+ // The router grant fires in the background while the receipt is already on
+ // screen — no navigation; the page stays until the OS dismisses the window
+ // itself once the device is online.
+ if(connStarted||!paidBody||!paidBody.purchase)return;
+ connStarted=true;
+ const st=document.getElementById('cmsg');
+ if(st)st.innerHTML='<span class=spin></span> Switching your internet on…';
+ try{{
+  const r=await fetch('/hotspot/connect',{{method:'POST',headers:{{'Content-Type':'application/json'}},body:JSON.stringify({{purchase:paidBody.purchase}})}});
+  const b=await r.json();
+  if(b.state==='connected'){{
+   window.ispOnline=true;
+   if(st)st.textContent='You are online.';
+   const btn=document.getElementById('donebtn');
+   if(btn){{btn.disabled=false;btn.textContent='Receipt and voucher codes';}}
+   return;
+  }}
+  connStarted=false;
+  if(st)st.innerHTML=(b.error||'Could not connect yet.')+' <a href="#" onclick="bgconnect();return false">Try again</a>';
+ }}catch(e){{
+  connStarted=false;
+  if(st)st.innerHTML='Could not reach the router — <a href="#" onclick="bgconnect();return false">Try again</a>';
+ }}
+}}
 function go(){{
  if(connecting)return;
  const b=paidBody||{{}};
@@ -1608,6 +1633,7 @@ function paid(b){{
  }}
  html+='<button type=button id=donebtn onclick="go()">Done — connect</button><p class=hint id=cmsg></p></div>';
  card.innerHTML=BRAND+html;
+ if(b.connect)setTimeout(bgconnect,2000);
 }}
 async function redeem(){{
  const code=document.getElementById('vcode').value.trim();

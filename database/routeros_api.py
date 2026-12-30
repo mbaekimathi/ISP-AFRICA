@@ -2954,7 +2954,7 @@ def authorize_hotspot_client(host, password, ip, mac, username, secret, profile,
         profile_words = [f"=shared-users={max(1, int(shared_users or 1))}"]
         if rate_limit:
             profile_words.append(f"=rate-limit={rate_limit}")
-        profiles = talk(sock, reader, ["/ip/hotspot/user/profile/print"])
+        profiles = talk(sock, reader, ["/ip/hotspot/user/profile/print", f"?name={profile}"])
         matched = [row for row in profiles if row.get("name") == profile and _row_id(row)]
         if matched:
             for row in matched:
@@ -2972,7 +2972,7 @@ def authorize_hotspot_client(host, password, ip, mac, username, secret, profile,
         ]
         if int(limit_bytes or 0) > 0:
             user_words.append(f"=limit-bytes-total={int(limit_bytes)}")
-        users = talk(sock, reader, ["/ip/hotspot/user/print"])
+        users = talk(sock, reader, ["/ip/hotspot/user/print", f"?name={username}"])
         matched = [row for row in users if row.get("name") == username and _row_id(row)]
         if matched:
             for row in matched:
@@ -2980,7 +2980,7 @@ def authorize_hotspot_client(host, password, ip, mac, username, secret, profile,
         else:
             talk(sock, reader, ["/ip/hotspot/user/add", f"=name={username}"] + user_words)
         try:
-            for row in talk(sock, reader, ["/ip/hotspot/active/print"]):
+            for row in talk(sock, reader, ["/ip/hotspot/active/print", f"?user={username}"]):
                 other = str(row.get("mac-address") or "").upper()
                 if row.get("user") == username and other != lock and _row_id(row):
                     talk(sock, reader, ["/ip/hotspot/active/remove", f"=.id={_row_id(row)}"])

@@ -486,13 +486,19 @@ saves `company_gateway` when every check passes; opting out saves
 
 `/thank-you?purchase=<id>` (`portal_server.thankyou_hotspot_page`) is the paid
 hotspot receipt — ordered vouchers → partner adverts (`adverts_html`: icon +
-name-caption cards) → `thanks_html` appreciation (`client_company`: saved
+name-caption cards grouped per `category` into labelled horizontal `.advgroup`
+rows; `category` is a free-text column on both `isp_client_adverts` and
+`company_adverts`, `''` renders unlabelled first) → `thanks_html` appreciation
+(`client_company`: saved
 company name, owner-name fallback). The page never navigates or self-closes:
-`connect=1` arms `connect_script`, which waits `HOTSPOT_CONNECT_DELAY` then
-POSTs `/hotspot/connect` (or `/hotspot/redeem` with a voucher code) to
-authorize in the background. A partner tap while still captive runs the
-connect first (`advgo`) then opens the site; the OS may still dismiss the
-captive window once the grant lands — the `Receipt:` link in the payment SMS
+the paid screen on the shop page fires the grant itself — `paid()` arms a
+background `POST /hotspot/connect` (`bgconnect`) ~2s after the receipt is on
+screen, and `connect=1` on `/thank-you` arms `connect_script`, which waits
+`HOTSPOT_CONNECT_DELAY` then POSTs `/hotspot/connect` (or `/hotspot/redeem`
+with a voucher code) — the endpoint is idempotent, so the second caller just
+gets `connected` back. A partner tap while still captive runs the connect
+first (`advgo`) then opens the site; the OS may still dismiss the captive
+window once the grant lands — the `Receipt:` link in the payment SMS
 reopens the same page in a normal browser. The `paymentReceived` SMS
 (`hotspot_payment_sms_text`) is sectioned payment line → vouchers →
 `{receipt}` → `{partners}` → `{thanks}`; those three are pre-composed
