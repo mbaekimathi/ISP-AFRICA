@@ -169,9 +169,8 @@ button:disabled{background:#c7d2e0;box-shadow:none;cursor:default;transform:none
 .adv i{display:block;width:100%;font-style:normal;font-size:9.5px;font-weight:700;line-height:1.25;text-align:center;word-break:break-word;color:#334155}
 .adv span{display:block;padding:6px;font-size:9.5px;font-weight:700;line-height:1.25;text-align:center;word-break:break-word}
 .advcta{text-align:center;font-size:11.5px;color:#94a3b8;margin-top:9px;transition:color .3s}
-.thanks{margin-top:22px;padding:16px 14px;border-radius:14px;background:linear-gradient(135deg,#eff6ff,#f0fdf4);border:1px solid #dbeafe;text-align:center}
+.thanks{margin-top:16px;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,#eff6ff,#f0fdf4);border:1px solid #dbeafe;text-align:center}
 .thanks b{display:block;font-size:14.5px;color:#0b1220}
-.thanks small{display:block;margin-top:5px;font-size:12px;line-height:1.55;color:#475569}
 @keyframes advping{0%,100%{transform:translateY(0);box-shadow:0 0 0 0 rgba(37,99,235,.32)}50%{transform:translateY(-4px);box-shadow:0 0 0 7px rgba(37,99,235,.13)}}
 #partners.call .adv{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12);animation:advping 1.1s ease-in-out 5}
 #partners.call .adv:nth-child(2){animation-delay:.15s}
@@ -933,7 +932,6 @@ def adverts_html(adverts):
         '<div id=partners>'
         '<p class=sect style="text-align:center;margin-top:22px">Our partners</p>'
         f'<div class=advs>{cards}</div>'
-        '<p class=advcta>Tap a partner to visit — your internet stays on.</p>'
         '</div>'
         '<script>'
         'function advnudge(){var p=document.getElementById("partners");if(!p)return;'
@@ -955,7 +953,6 @@ def thanks_html(company):
     return (
         '<div class=thanks>'
         f'<b>Thank you for choosing {esc(name) if name else "us"}.</b>'
-        '<small>Keep this page open — your vouchers and partner links stay here whenever you need them.</small>'
         '</div>'
     )
 
@@ -1057,7 +1054,7 @@ const LINK={body};
 const cs=document.getElementById('cstate');
 function online(){{
  window.ispOnline=true;
- cs.textContent='You are online — this page stays open for your vouchers and our partners below.';
+ cs.textContent='You are online.';
  if(window.advnudge)advnudge();
 }}
 async function link(cb){{
@@ -1079,10 +1076,9 @@ def thankyou_hotspot_page(receipt, adverts=None, connect=None, company=""):
     if not receipt:
         return page(
             "Thank you",
-            f"""<div class=okpage>{DONE_ICON}
-<span class="badge ok">Paid</span>
-<h1>Thank you for your payment</h1>
-<p class=sub>Your payment was received and this device is connected.</p></div>
+            f"""<div class=okpage>
+<span class="badge ok">Payment successful</span>
+<h1>You're online</h1></div>
 {adverts_html(adverts)}{thanks_html(company)}{link}""",
         )
     vouchers = receipt["vouchers"]
@@ -1091,20 +1087,19 @@ def thankyou_hotspot_page(receipt, adverts=None, connect=None, company=""):
         f'<span>{"Used" if voucher["status"] == "used" else "Ready"}</span></div>'
         for voucher in vouchers
     ) or "<p class=note>No vouchers were issued for this purchase.</p>"
-    share = (
-        "Share the ready codes — each one connects one more device. "
+    note = (
+        '<p class=hint style=text-align:center>Each code connects one more device — spent once it starts surfing.</p>'
         if len(vouchers) > 1
         else ""
     )
     return page(
         "Thank you",
-        f"""<div class=okpage>{DONE_ICON}
+        f"""<div class=okpage>
 <span class="badge ok">Payment successful</span>
-<h1>You're online — vouchers ready</h1>
-<p class=sub>Your {esc(receipt['package_name'])} is active on this device.</p></div>
+<h1>You're online</h1></div>
 <p class=sect>Voucher{'' if len(vouchers) == 1 else 's'} for this purchase</p>
 {listing}
-<p class=hint style=text-align:center>{share}A code is spent once its device starts surfing and cannot be used again.</p>
+{note}
 {adverts_html(adverts)}
 {thanks_html(company)}
 {link}""",
