@@ -162,6 +162,9 @@ button:disabled{background:#c7d2e0;box-shadow:none;cursor:default;transform:none
 .vcode{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:14px;font-weight:700;letter-spacing:.08em;color:#1d4ed8}
 .foot{margin-top:16px;text-align:center;font-size:11px;font-weight:600;letter-spacing:.08em;color:rgba(255,255,255,.5)}
 .advs{display:flex;flex-wrap:wrap;justify-content:center;gap:12px}
+.advgroup+.advgroup{margin-top:16px}
+.advcat{margin:0 0 9px;font-size:10.5px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;color:#94a3b8;text-align:center}
+#partners.call .advcat{color:#1d4ed8}
 .adv{width:78px;min-height:86px;padding:9px 6px 8px;border-radius:14px;border:1px solid #e2e8f0;background:#f8fafc;overflow:hidden;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;text-decoration:none;color:#1d4ed8;transition:border-color .15s,box-shadow .15s}
 .adv:hover{border-color:#1d4ed8;box-shadow:0 0 0 3px rgba(37,99,235,.12)}
 .adv img{display:block;width:52px;height:52px;border-radius:10px;object-fit:cover}
@@ -890,20 +893,20 @@ def advert_rows(cursor, client_id):
         return []
     cursor.execute(
         """
-        SELECT partner_name, website, image_data_url FROM isp_client_adverts
+        SELECT partner_name, category, website, image_data_url FROM isp_client_adverts
         WHERE client_id = %s AND enabled = 1
-        ORDER BY partner_name
+        ORDER BY category, partner_name
         """,
         (client_id,),
     )
     adverts = list(cursor.fetchall())
     cursor.execute(
         """
-        SELECT c.partner_name, c.website, c.image_data_url FROM company_adverts c
+        SELECT c.partner_name, c.category, c.website, c.image_data_url FROM company_adverts c
         LEFT JOIN isp_client_advert_overrides o
           ON o.advert_id = c.id AND o.client_id = %s
         WHERE c.enabled = 1 AND (o.enabled IS NULL OR o.enabled = 1)
-        ORDER BY c.partner_name
+        ORDER BY c.category, c.partner_name
         """,
         (client_id,),
     )
@@ -911,26 +914,37 @@ def advert_rows(cursor, client_id):
 
 
 def adverts_html(adverts):
-    """Clickable partner icons with name captions — each one opens the
-    partner's website. While a router grant is still pending the click
-    finishes the connect first so the link actually resolves."""
+    """Clickable partner icons grouped under their category — each row is a
+    horizontal strip of adverts, each icon opens the partner's website. While
+    a router grant is still pending the click finishes the connect first so
+    the link actually resolves."""
     if not adverts:
         return ""
-    cards = "".join(
-        f'<a class=adv href="{esc(advert["website"])}" target="_blank" rel="noopener" title="{esc(advert["partner_name"])}"'
-        ' onclick="return advgo(event,this.href)">'
-        + (
-            f'<img src="{esc(advert["image_data_url"])}" alt="{esc(advert["partner_name"])}"><i>{esc(advert["partner_name"])}</i>'
-            if advert.get("image_data_url")
-            else f'<span>{esc(advert["partner_name"])}</span>'
+    groups = {}
+    for advert in adverts:
+        groups.setdefault(str(advert.get("category") or "").strip(), []).append(advert)
+
+    def card(advert):
+        return (
+            f'<a class=adv href="{esc(advert["website"])}" target="_blank" rel="noopener" title="{esc(advert["partner_name"])}"'
+            ' onclick="return advgo(event,this.href)">'
+            + (
+                f'<img src="{esc(advert["image_data_url"])}" alt="{esc(advert["partner_name"])}"><i>{esc(advert["partner_name"])}</i>'
+                if advert.get("image_data_url")
+                else f'<span>{esc(advert["partner_name"])}</span>'
+            )
+            + "</a>"
         )
-        + "</a>"
-        for advert in adverts
+
+    sections = "".join(
+        f'<div class=advgroup>{f"<p class=advcat>{esc(category)}</p>" if category else ""}'
+        f'<div class=advs>{"".join(card(advert) for advert in items)}</div></div>'
+        for category, items in groups.items()
     )
     return (
         '<div id=partners>'
         '<p class=sect style="text-align:center;margin-top:22px">Our partners</p>'
-        f'<div class=advs>{cards}</div>'
+        f'{sections}'
         '</div>'
         '<script>'
         'function advnudge(){var p=document.getElementById("partners");if(!p)return;'
@@ -1614,9 +1628,8 @@ function go(){{
  connecting=true;
  const btn=document.getElementById('donebtn');
  if(btn){{btn.disabled=true;btn.textContent='Opening your receipt…';}}
- // The thank-you page asks for the router grant a few seconds after it
- // renders — authorizing here would let the OS close the captive window
- // before the receipt and voucher codes are ever seen.
+ // The thank-you page re-arms the connect — idempotent, it returns at once
+ // when the background grant already put the device online.
  location.href='/thank-you?purchase='+encodeURIComponent(b.purchase)+'&connect=1';
 }}
 function paid(b){{

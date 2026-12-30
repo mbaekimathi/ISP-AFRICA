@@ -23,9 +23,13 @@ columns on both tables, entries in `ISP_PACKAGE_COLUMNS` /
 
 ## Director client controls
 
-`/director/:code/dashboard` (`IspClientsPage`) can suspend, edit, or delete an
-ISP client account — `POST /api/director/clients/{status,update,delete}`, all
-behind `require_reviewer`. `isp_clients.status` is `pending|approved|suspended`;
+`/director/:code/dashboard` (`IspClientsPage`) can suspend, edit, delete, or
+toggle adverts on an ISP client account — `POST
+/api/director/clients/{status,update,delete,adverts}`, all behind
+`require_reviewer`. `adverts` flips `isp_clients.adverts_enabled` (the same
+flag the company-adverts page sets through `save_advert_client` — when off,
+`require_advert_client` blocks every `/api/adverts` call and the portal shows
+no adverts). `isp_clients.status` is `pending|approved|suspended`;
 suspend kills every `isp_sessions` row + open `isp_staff_signins` and `login`
 rejects owner and staff sign-ins (reactivate goes back through `approve_client`
 so a client_code + default packages always exist). `update_client_account` is

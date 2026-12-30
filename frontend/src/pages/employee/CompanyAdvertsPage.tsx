@@ -14,6 +14,7 @@ import { useEmployeeAuth } from "@/providers/EmployeeAuthProvider";
 type Advert = {
   id: string;
   name: string;
+  category: string;
   website: string;
   imageDataUrl: string;
   enabled: boolean;
@@ -33,11 +34,12 @@ type AdvertsPayload = {
 
 type AdvertDraft = {
   name: string;
+  category: string;
   website: string;
   imageDataUrl: string;
 };
 
-const emptyDraft: AdvertDraft = { name: "", website: "", imageDataUrl: "" };
+const emptyDraft: AdvertDraft = { name: "", category: "", website: "", imageDataUrl: "" };
 
 export function CompanyAdvertsPage() {
   const { employee, ready } = useEmployeeAuth();
@@ -220,6 +222,28 @@ export function CompanyAdvertsPage() {
               onChange={(event) => update("website", event.target.value)}
             />
           </FormField>
+          <FormField
+            id="advert-category"
+            label="Category"
+            hint="Groups the partner row on client portals — e.g. Food & dining, Shopping, Services."
+          >
+            <input
+              id="advert-category"
+              className="field"
+              list="advert-category-options"
+              placeholder="Food & dining"
+              maxLength={60}
+              value={draft.category}
+              onChange={(event) => update("category", event.target.value)}
+            />
+            <datalist id="advert-category-options">
+              {[...new Set(adverts.map((advert) => advert.category).filter(Boolean))]
+                .sort()
+                .map((category) => (
+                  <option key={category} value={category} />
+                ))}
+            </datalist>
+          </FormField>
         </div>
         <FormField id="advert-image" label="Advert image" hint="JPEG, PNG, or WebP — saved as a 640 × 360 banner.">
           <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
@@ -300,6 +324,11 @@ export function CompanyAdvertsPage() {
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-base font-semibold">{advert.name}</h3>
+                        {advert.category ? (
+                          <span className="rounded-full border border-border bg-surface-muted px-2.5 py-0.5 text-caption font-semibold text-muted-foreground">
+                            {advert.category}
+                          </span>
+                        ) : null}
                         <StatusBadge tone={advert.enabled ? "active" : "disabled"}>
                           {advert.enabled ? "Enabled" : "Disabled"}
                         </StatusBadge>
@@ -321,7 +350,12 @@ export function CompanyAdvertsPage() {
                       disabled={busyId === advert.id}
                       onClick={() => {
                         setEditingId(advert.id);
-                        setDraft({ name: advert.name, website: advert.website, imageDataUrl: advert.imageDataUrl });
+                        setDraft({
+                          name: advert.name,
+                          category: advert.category,
+                          website: advert.website,
+                          imageDataUrl: advert.imageDataUrl,
+                        });
                       }}
                     >
                       Edit

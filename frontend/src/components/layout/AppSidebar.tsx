@@ -68,6 +68,7 @@ const ITEM_ICONS: Record<string, { icon: LucideIcon; chip: string }> = {
   WhatsApp: { icon: MessageCircle, chip: "bg-emerald-500/15 text-emerald-400" },
   Email: { icon: Mail, chip: "bg-amber-500/15 text-amber-400" },
   Adverts: { icon: Megaphone, chip: "bg-rose-500/15 text-rose-400" },
+  "Register partner": { icon: CirclePlus, chip: "bg-rose-500/15 text-rose-400" },
   Notifications: { icon: Bell, chip: "bg-amber-500/15 text-amber-400" },
   Settings: { icon: SlidersHorizontal, chip: "bg-slate-500/20 text-slate-300" },
   Live: { icon: Radio, chip: "bg-rose-500/15 text-rose-400" },

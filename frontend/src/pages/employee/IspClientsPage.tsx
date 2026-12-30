@@ -15,6 +15,7 @@ import {
   fileToProfilePhoto,
   listAccountsForReview,
   setAccountStatus,
+  setClientAdverts,
   updateClientAccount,
   type AccountInput,
   type PublicAccount,
@@ -257,6 +258,7 @@ export function IspClientsPage() {
   const [message, setMessage] = useState("");
   const [openingId, setOpeningId] = useState("");
   const [approvingId, setApprovingId] = useState("");
+  const [advertsId, setAdvertsId] = useState("");
   const [dialog, setDialog] = useState<ClientDialog | null>(null);
   const [dialogError, setDialogError] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState("");
@@ -313,6 +315,19 @@ export function IspClientsPage() {
         setOpeningId("");
         setMessage(error instanceof Error ? error.message : "Could not open that portal.");
       });
+  }
+
+  function toggleAdverts(client: PublicAccount) {
+    setAdvertsId(client.id);
+    setMessage("");
+    setClientAdverts(client.id, !client.advertsEnabled)
+      .then((account) =>
+        setClients((current) => current.map((item) => (item.id === account.id ? account : item))),
+      )
+      .catch((error: unknown) => {
+        setMessage(error instanceof Error ? error.message : "Could not change adverts for that client.");
+      })
+      .finally(() => setAdvertsId(""));
   }
 
   async function suspendClient(client: PublicAccount) {
@@ -398,6 +413,9 @@ export function IspClientsPage() {
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold">{client.firstName} {client.lastName}</h2>
                       <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
+                      <StatusBadge tone={client.advertsEnabled ? "active" : "disabled"}>
+                        {client.advertsEnabled ? "Adverts on" : "Adverts off"}
+                      </StatusBadge>
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -420,6 +438,13 @@ export function IspClientsPage() {
                         Reactivate
                       </PrimaryButton>
                     ) : null}
+                    <SecondaryButton
+                      type="button"
+                      disabled={advertsId === client.id}
+                      onClick={() => toggleAdverts(client)}
+                    >
+                      {advertsId === client.id ? "Updating…" : client.advertsEnabled ? "Disable adverts" : "Enable adverts"}
+                    </SecondaryButton>
                     <SecondaryButton type="button" onClick={() => openDialog({ kind: "edit", client })}>
                       Edit
                     </SecondaryButton>

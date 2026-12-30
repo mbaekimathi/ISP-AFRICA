@@ -46,6 +46,7 @@ const advertsLink = { label: "Adverts", to: "/account/settings/isp-adverts" };
 
 const advertLinks = [
   { label: "Adverts", to: "/account/settings/isp-adverts" },
+  { label: "Register partner", to: "/account/settings/isp-adverts?add=1" },
 ];
 
 const ispCompanyLinks = [

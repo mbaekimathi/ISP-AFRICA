@@ -133,6 +133,14 @@ export async function setAccountStatus(id: string, status: "approved" | "suspend
   return withProfilePhoto(body.account);
 }
 
+export async function setClientAdverts(id: string, enabled: boolean): Promise<PublicAccount> {
+  const body = await apiRequest<{ account: PublicAccount }>("/api/director/clients/adverts", {
+    method: "POST",
+    body: JSON.stringify({ id, enabled }),
+  });
+  return withProfilePhoto(body.account);
+}
+
 export async function updateClientAccount(id: string, input: AccountInput): Promise<PublicAccount> {
   const body = await apiRequest<{ account: PublicAccount }>("/api/director/clients/update", {
     method: "POST",

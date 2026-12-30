@@ -83,7 +83,7 @@ type CompanyPackage = {
 
 type PackageClient = { id: string; name: string; routerCount: number };
 
-type Advert = { id: string; name: string; website: string; imageDataUrl: string; enabled: boolean };
+type Advert = { id: string; name: string; category: string; website: string; imageDataUrl: string; enabled: boolean };
 
 type FeedItem = {
   id: string;
@@ -814,6 +814,11 @@ export function SalesDashboardPage() {
                   )}
                   <div className="flex items-center justify-between gap-2 p-3.5">
                     <div className="min-w-0">
+                      {advert.category ? (
+                        <p className="truncate text-[0.6rem] font-bold uppercase tracking-[0.12em] text-muted-foreground/80">
+                          {advert.category}
+                        </p>
+                      ) : null}
                       <p className="truncate text-sm font-semibold">{advert.name}</p>
                       <p className="mt-0.5 inline-flex items-center gap-1 truncate text-xs text-muted-foreground">
                         <Wifi className="h-3 w-3 shrink-0" aria-hidden="true" />

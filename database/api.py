@@ -1930,10 +1930,13 @@ def public_company(row):
 
 def clean_advert(payload):
     name = str(payload.get("name", "")).strip()
+    category = str(payload.get("category", "")).strip()
     website = str(payload.get("website", "")).strip()
     image = str(payload.get("imageDataUrl", "") or "")
     if not name or len(name) > 120:
         raise ApiError(400, "Enter the partner name.")
+    if len(category) > 60:
+        raise ApiError(400, "Keep the advert category under 60 characters.")
     if website and "://" not in website:
         website = f"https://{website}"
     if not website or len(website) > 255 or not website.lower().startswith(("http://", "https://")):
@@ -1942,13 +1945,14 @@ def clean_advert(payload):
         raise ApiError(400, "Enter the partner website link.")
     if not image.startswith("data:image/") or len(image) > 200_000:
         raise ApiError(400, "Choose an image for the advert.")
-    return {"name": name, "website": website, "image": image}
+    return {"name": name, "category": category, "website": website, "image": image}
 
 
 def public_advert(row):
     return {
         "id": row["id"],
         "name": row["partner_name"],
+        "category": str(row.get("category") or ""),
         "website": row["website"],
         "imageDataUrl": row.get("image_data_url") or "",
         "enabled": bool(row["enabled"]),
@@ -3495,6 +3499,7 @@ def ensure_schema():
                 CREATE TABLE IF NOT EXISTS company_adverts (
                   id CHAR(36) NOT NULL PRIMARY KEY,
                   partner_name VARCHAR(120) NOT NULL,
+                  category VARCHAR(60) NOT NULL DEFAULT '',
                   website VARCHAR(255) NOT NULL DEFAULT '',
                   image_data_url MEDIUMTEXT NULL,
                   enabled TINYINT NOT NULL DEFAULT 1,
@@ -3509,6 +3514,7 @@ def ensure_schema():
                   id CHAR(36) NOT NULL PRIMARY KEY,
                   client_id CHAR(36) NOT NULL,
                   partner_name VARCHAR(120) NOT NULL,
+                  category VARCHAR(60) NOT NULL DEFAULT '',
                   website VARCHAR(255) NOT NULL DEFAULT '',
                   image_data_url MEDIUMTEXT NULL,
                   enabled TINYINT NOT NULL DEFAULT 1,
@@ -3518,6 +3524,12 @@ def ensure_schema():
                 )
                 """
             )
+            for table in ("company_adverts", "isp_client_adverts"):
+                cursor.execute(f"SHOW COLUMNS FROM {table} LIKE 'category'")
+                if cursor.fetchone() is None:
+                    cursor.execute(
+                        f"ALTER TABLE {table} ADD COLUMN category VARCHAR(60) NOT NULL DEFAULT ''"
+                    )
             cursor.execute(
                 """
                 CREATE TABLE IF NOT EXISTS isp_client_advert_overrides (
@@ -5888,6 +5900,15 @@ class Handler(BaseHTTPRequestHandler):
                     str(payload.get("status", "")).strip(),
                 )
             }, None
+        if method == "POST" and path == "/api/director/clients/adverts":
+            require_reviewer(cursor, token.get("isp_employee_session"))
+            return {
+                "account": self.set_client_adverts(
+                    cursor,
+                    str(payload.get("id", "")),
+                    bool(payload.get("enabled")),
+                )
+            }, None
         if method == "POST" and path == "/api/director/clients/update":
             require_reviewer(cursor, token.get("isp_employee_session"))
             return {"account": self.update_client_account(cursor, str(payload.get("id", "")), payload)}, None
@@ -6538,6 +6559,18 @@ document.getElementById('pay').onclick=async function(){{
             return public_client(account)
         cursor.execute("UPDATE isp_clients SET status = 'suspended' WHERE id = %s", (account_id,))
         self.sign_out_client(cursor, account_id)
+        cursor.execute("SELECT * FROM isp_clients WHERE id = %s", (account_id,))
+        return public_client(cursor.fetchone())
+
+    def set_client_adverts(self, cursor, account_id, enabled):
+        cursor.execute("SELECT * FROM isp_clients WHERE id = %s", (account_id,))
+        account = cursor.fetchone()
+        if not account:
+            raise ApiError(404, "That account was not found.")
+        cursor.execute(
+            "UPDATE isp_clients SET adverts_enabled = %s WHERE id = %s",
+            (1 if enabled else 0, account_id),
+        )
         cursor.execute("SELECT * FROM isp_clients WHERE id = %s", (account_id,))
         return public_client(cursor.fetchone())
 
@@ -10885,7 +10918,7 @@ document.getElementById('pay').onclick=async function(){{
     def read_adverts(self, cursor, token):
         client_id = self.require_advert_client(cursor, token)
         cursor.execute(
-            "SELECT * FROM isp_client_adverts WHERE client_id = %s ORDER BY partner_name",
+            "SELECT * FROM isp_client_adverts WHERE client_id = %s ORDER BY category, partner_name",
             (client_id,),
         )
         adverts = [public_advert(row) for row in cursor.fetchall()]
@@ -10896,7 +10929,7 @@ document.getElementById('pay').onclick=async function(){{
             LEFT JOIN isp_client_advert_overrides o
               ON o.advert_id = c.id AND o.client_id = %s
             WHERE c.enabled = 1
-            ORDER BY c.partner_name
+            ORDER BY c.category, c.partner_name
             """,
             (client_id,),
         )
@@ -10914,10 +10947,10 @@ document.getElementById('pay').onclick=async function(){{
         advert_id = str(uuid.uuid4())
         cursor.execute(
             """
-            INSERT INTO isp_client_adverts (id, client_id, partner_name, website, image_data_url)
-            VALUES (%s, %s, %s, %s, %s)
+            INSERT INTO isp_client_adverts (id, client_id, partner_name, category, website, image_data_url)
+            VALUES (%s, %s, %s, %s, %s, %s)
             """,
-            (advert_id, client_id, fields["name"], fields["website"], fields["image"]),
+            (advert_id, client_id, fields["name"], fields["category"], fields["website"], fields["image"]),
         )
         return public_advert(self.isp_advert_row(cursor, client_id, advert_id))
 
@@ -10932,10 +10965,10 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 UPDATE isp_client_adverts
-                SET partner_name = %s, website = %s, image_data_url = %s
+                SET partner_name = %s, category = %s, website = %s, image_data_url = %s
                 WHERE id = %s AND client_id = %s
                 """,
-                (fields["name"], fields["website"], fields["image"], advert_id, client_id),
+                (fields["name"], fields["category"], fields["website"], fields["image"], advert_id, client_id),
             )
             return {"advert": public_advert(self.isp_advert_row(cursor, client_id, advert_id))}, None
         if action in ("enable", "disable"):
@@ -12555,7 +12588,7 @@ document.getElementById('pay').onclick=async function(){{
 
     def read_company_adverts(self, cursor, token):
         self.require_company_employee(cursor, token, "company adverts")
-        cursor.execute("SELECT * FROM company_adverts ORDER BY partner_name")
+        cursor.execute("SELECT * FROM company_adverts ORDER BY category, partner_name")
         adverts = [public_advert(row) for row in cursor.fetchall()]
         cursor.execute(
             """
@@ -12581,10 +12614,10 @@ document.getElementById('pay').onclick=async function(){{
         advert_id = str(uuid.uuid4())
         cursor.execute(
             """
-            INSERT INTO company_adverts (id, partner_name, website, image_data_url)
-            VALUES (%s, %s, %s, %s)
+            INSERT INTO company_adverts (id, partner_name, category, website, image_data_url)
+            VALUES (%s, %s, %s, %s, %s)
             """,
-            (advert_id, fields["name"], fields["website"], fields["image"]),
+            (advert_id, fields["name"], fields["category"], fields["website"], fields["image"]),
         )
         return public_advert(self.company_advert_row(cursor, advert_id))
 
@@ -12597,10 +12630,10 @@ document.getElementById('pay').onclick=async function(){{
             cursor.execute(
                 """
                 UPDATE company_adverts
-                SET partner_name = %s, website = %s, image_data_url = %s
+                SET partner_name = %s, category = %s, website = %s, image_data_url = %s
                 WHERE id = %s
                 """,
-                (fields["name"], fields["website"], fields["image"], advert_id),
+                (fields["name"], fields["category"], fields["website"], fields["image"], advert_id),
             )
             return {"advert": public_advert(self.company_advert_row(cursor, advert_id))}, None
         if action in ("enable", "disable"):
